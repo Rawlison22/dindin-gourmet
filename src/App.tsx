@@ -24,7 +24,8 @@ import {
   X,
   ExternalLink,
   AlertTriangle,
-  XCircle
+  XCircle,
+  ImagePlus
 } from 'lucide-react';
 import type { Product, CartItem, CustomerProfile, Order, OrderStatus } from './types';
 import { INITIAL_PRODUCTS } from './data/mockProducts';
@@ -138,6 +139,8 @@ export function App() {
   const [productDraft, setProductDraft] = useState<ProductDraft | null>(null);
   const [savingProduct, setSavingProduct] = useState<boolean>(false);
   const [adminMessage, setAdminMessage] = useState<string>('');
+  const [imageError, setImageError] = useState<string>('');
+  const [processingImage, setProcessingImage] = useState<boolean>(false);
 
   // Estados principais
   const [activeTab, setActiveTab] = useState<'shop' | 'cart' | 'orders' | 'admin'>('shop');
@@ -328,9 +331,13 @@ export function App() {
     setActiveTab('shop');
   };
 
-  const openNewProduct = () => setProductDraft(emptyDraft());
+  const openNewProduct = () => {
+    setImageError('');
+    setProductDraft(emptyDraft());
+  };
 
-  const openEditProduct = (p: Product) =>
+  const openEditProduct = (p: Product) => {
+    setImageError('');
     setProductDraft({
       id: p.id,
       name: p.name,
@@ -340,9 +347,69 @@ export function App() {
       badge: p.badge || '',
       available: p.available,
     });
+  };
 
   const setDraft = (patch: Partial<ProductDraft>) =>
     setProductDraft((d) => (d ? { ...d, ...patch } : d));
+
+  const handleGalleryUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setImageError('');
+    if (!file.type.startsWith('image/')) {
+      setImageError('Selecione um arquivo de imagem válido.');
+      return;
+    }
+
+    setProcessingImage(true);
+    const reader = new FileReader();
+
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const maxWidth = 700;
+        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          setImageError('Não foi possível processar a imagem.');
+          setProcessingImage(false);
+          return;
+        }
+
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const compressedBase64 = canvas.toDataURL('image/jpeg', 0.75);
+
+        if (compressedBase64.length > 900_000) {
+          setImageError('Imagem muito grande mesmo após compressão. Escolha outra foto.');
+          setProcessingImage(false);
+          return;
+        }
+
+        setDraft({ image: compressedBase64 });
+        setProcessingImage(false);
+      };
+
+      img.onerror = () => {
+        setImageError('Falha ao carregar a imagem escolhida.');
+        setProcessingImage(false);
+      };
+
+      img.src = String(reader.result || '');
+    };
+
+    reader.onerror = () => {
+      setImageError('Não foi possível ler o arquivo da galeria.');
+      setProcessingImage(false);
+    };
+
+    reader.readAsDataURL(file);
+  };
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -365,9 +432,10 @@ export function App() {
         available: productDraft.available,
       });
       setProductDraft(null);
+      setImageError('');
       setAdminMessage('Produto salvo!');
     } catch {
-      setAdminMessage('Não foi possível salvar. Confira o login e as regras do Firestore.');
+      setAdminMessage('Não foi possível salvar. Confira o login, o tamanho da foto e as regras do Firestore.');
     } finally {
       setSavingProduct(false);
     }
@@ -1372,7 +1440,14 @@ export function App() {
               <h3 className="font-extrabold text-base text-slate-800">
                 {productDraft.id ? 'Editar produto' : 'Novo produto'}
               </h3>
-              <button type="button" onClick={() => setProductDraft(null)} aria-label="Fechar">
+              <button
+                type="button"
+                onClick={() => {
+                  setImageError('');
+                  setProductDraft(null);
+                }}
+                aria-label="Fechar"
+              >
                 <X className="w-5 h-5 text-slate-400" />
               </button>
             </div>
@@ -1402,14 +1477,52 @@ export function App() {
               onChange={(e) => setDraft({ price: e.target.value })}
               className="w-full bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-sm"
             />
-            <input
-              type="url"
-              maxLength={500}
-              placeholder="Link da foto (https://...)"
-              value={productDraft.image}
-              onChange={(e) => setDraft({ image: e.target.value })}
-              className="w-full bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-sm"
-            />
+
+            {/* Escolher foto da galeria + URL + Prévia */}
+            <div className="space-y-2">
+              <label className="w-full bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold py-2.5 px-3.5 rounded-2xl text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors">
+                <ImagePlus className="w-4 h-4 text-rose-500" />
+                <span>
+                  {processingImage
+                    ? 'Processando foto...'
+                    : 'Escolher foto da galeria'}
+                </span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handleGalleryUpload}
+                  disabled={processingImage}
+                  className="hidden"
+                />
+              </label>
+
+              <input
+                type="url"
+                maxLength={1000000}
+                placeholder="Ou cole um link da foto (https://...)"
+                value={productDraft.image.startsWith('data:') ? '' : productDraft.image}
+                onChange={(e) => {
+                  setImageError('');
+                  setDraft({ image: e.target.value });
+                }}
+                className="w-full bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-sm"
+              />
+
+              {productDraft.image && (
+                <div className="rounded-2xl overflow-hidden border border-slate-200 h-32 bg-slate-100">
+                  <img
+                    src={productDraft.image}
+                    alt="Prévia do sabor"
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+              )}
+
+              {imageError && (
+                <p className="text-xs text-rose-600 font-medium">{imageError}</p>
+              )}
+            </div>
+
             <input
               type="text"
               maxLength={30}
@@ -1428,7 +1541,7 @@ export function App() {
             </label>
             <button
               type="submit"
-              disabled={savingProduct}
+              disabled={savingProduct || processingImage}
               className="w-full bg-rose-500 text-white font-bold py-3 rounded-full text-sm disabled:opacity-50"
             >
               {savingProduct ? 'Salvando...' : 'Salvar produto'}
