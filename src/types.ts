@@ -3,7 +3,7 @@ export interface Product {
   name: string;
   description: string;
   price: number;
-  category: 'Gourmet' | 'Caseiro' | 'Combos' | 'Adicionais';
+  category?: string;
   image: string;
   badge?: string;
   available: boolean;
@@ -27,7 +27,14 @@ export interface CustomerProfile {
   distanceKm: number;
 }
 
-export type OrderStatus = 'Recebido' | 'Em Preparo' | 'Saiu para Entrega' | 'Entregue';
+export type OrderStatus =
+  | 'Aguardando Pagamento'
+  | 'Recebido'
+  | 'Em Preparo'
+  | 'Saiu para Entrega'
+  | 'Entregue'
+  | 'Cancelado'
+  | 'Expirado';
 
 export interface Order {
   id: string;
@@ -38,6 +45,9 @@ export interface Order {
   total: number;
   paymentMethod: 'pix' | 'credit_card' | 'cash';
   changeFor?: string;
+  checkoutUrl?: string;
+  expiresAt?: number;
   status: OrderStatus;
   createdAt: string;
+  createdAtTimestamp?: number;
 }

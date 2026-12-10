@@ -4,6 +4,9 @@ const ORIGIN_COORDS = {
   lon: -34.8468,
 };
 
+const FREE_RADIUS_KM = 1;
+const EXTRA_FEE_PER_KM = 2;
+
 export interface ShippingResult {
   street: string;
   neighborhood: string;
@@ -61,9 +64,10 @@ export async function calculateShippingByCep(rawCep: string): Promise<ShippingRe
     }
   }
 
-  // Regra de negócio: Até 4 km = Grátis. Acima de 4 km = R$ 2,00 por km excedente.
-  const extraKm = Math.max(0, Math.ceil(distanceKm - 4));
-  const fee = extraKm * 2;
+  // Regra de negócio: Até 1 km = Grátis. Acima de 1 km = R$ 2,00 por km excedente.
+  const extraKm = Math.max(0, distanceKm - FREE_RADIUS_KM);
+  const fee =
+    distanceKm <= FREE_RADIUS_KM ? 0 : Number((extraKm * EXTRA_FEE_PER_KM).toFixed(2));
 
   return {
     street,
