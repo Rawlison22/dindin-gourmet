@@ -1,0 +1,33 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Só a conta do administrador (identificada pelo UID) pode alterar o cardápio.
+    // Troque COLE_AQUI_O_UID_DO_ADMIN pelo UID da sua conta (Authentication > Usuários).
+    function isAdmin() {
+      return request.auth != null && request.auth.uid == 'COLE_AQUI_O_UID_DO_ADMIN';
+    }
+
+    function validProduct(d) {
+      return d.keys().hasOnly(['name', 'description', 'price', 'category', 'image', 'badge', 'available'])
+        && d.name is string && d.name.size() > 0 && d.name.size() <= 80
+        && d.description is string && d.description.size() <= 300
+        && d.price is number && d.price >= 0 && d.price <= 1000
+        && d.category in ['Gourmet', 'Caseiro', 'Combos', 'Adicionais']
+        && d.image is string && d.image.size() <= 500
+        && d.available is bool
+        && (!('badge' in d) || (d.badge is string && d.badge.size() <= 30));
+    }
+
+    match /products/{productId} {
+      allow read: if true;
+      allow create, update: if isAdmin() && validProduct(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // Todo o resto fica bloqueado por padrão.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
