@@ -4,11 +4,19 @@ import { sendAlert } from './_messages.js';
 
 const HANDLE = (process.env.INFINITEPAY_HANDLE || process.env.VITE_INFINITEPAY_HANDLE || '').replace(/^\$/, '').trim();
 
+// Aceita o JSON puro ou em base64. Tolera aspas em volta e texto/cópia extra depois do "}" final
+// (a chave de serviço não tem chaves aninhadas), que é um erro comum ao colar no painel da Vercel.
+export function parseServiceAccount(rawValue) {
+  let raw = String(rawValue || '').trim().replace(/^["']|["']$/g, '').trim();
+  if (!raw.startsWith('{')) raw = Buffer.from(raw, 'base64').toString('utf8').trim();
+  const end = raw.indexOf('}');
+  if (raw.startsWith('{') && end !== -1) raw = raw.slice(0, end + 1);
+  return JSON.parse(raw);
+}
+
 function app() {
   if (!getApps().length) {
-    const raw = (process.env.FIREBASE_SERVICE_ACCOUNT || '').trim();
-    const json = raw.startsWith('{') ? raw : Buffer.from(raw, 'base64').toString('utf8');
-    initializeApp({ credential: cert(JSON.parse(json)) });
+    initializeApp({ credential: cert(parseServiceAccount(process.env.FIREBASE_SERVICE_ACCOUNT)) });
   }
   return getApps()[0];
 }
