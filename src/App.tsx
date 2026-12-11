@@ -42,6 +42,7 @@ import {
   subscribeAllOrders,
   subscribeGuestOrders,
 } from './services/orderService';
+import { notifyOrder } from './services/notifyService';
 
 const CONSENT_KEY = 'dindin_cookie_consent';
 const SAVED_KEYS = [
@@ -207,7 +208,8 @@ export function App() {
 
   // Retorno da InfinitePay após pagamento
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
+    // a InfinitePay pode acrescentar os parâmetros com "?" em vez de "&": normalizamos
+    const params = new URLSearchParams(window.location.search.replace(/\?/g, '&'));
     const returnedOrderId = params.get('order_id');
     const isPaid = params.get('paid') === '1';
 
@@ -222,7 +224,14 @@ export function App() {
           )
         );
         if (firebaseReady) {
-          void updateOrderStatusInFirestore(returnedOrderId, 'Recebido').catch(() => {});
+          void updateOrderStatusInFirestore(returnedOrderId, 'Recebido')
+            .catch(() => {})
+            .then(() =>
+              notifyOrder(returnedOrderId, {
+                transactionNsu: params.get('transaction_nsu') || '',
+                slug: params.get('slug') || '',
+              })
+            );
         }
       }
       window.history.replaceState({}, document.title, window.location.pathname);
@@ -560,6 +569,8 @@ export function App() {
 
       if (firebaseReady) {
         await createOrderInFirestore(newOrder);
+        // dinheiro: já está confirmado. Pix/cartão: o aviso sai quando o pagamento for conferido.
+        if (newOrder.status === 'Recebido') void notifyOrder(newOrder.id);
       }
 
       setGuestOrders((prev) => [newOrder, ...prev]);

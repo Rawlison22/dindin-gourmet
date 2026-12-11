@@ -68,6 +68,7 @@ export async function createInfinitePayCheckout({
       handle,
       order_nsu: cleanOrderNsu,
       redirect_url: redirectUrl,
+      webhook_url: `${window.location.origin}/api/infinitepay-webhook`,
       items: lineItems,
     }),
   });
