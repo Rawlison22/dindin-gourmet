@@ -777,7 +777,7 @@ export function App() {
                   Entrega Rápida
                 </span>
                 <h2 className="font-bold text-slate-800 text-sm sm:text-base">
-                  Frete GRÁTIS até 1 km do Bosque Tropical!
+                  Frete GRÁTIS até 1 km de Muçumago, João Pessoa/PB!
                 </h2>
                 <p className="text-xs text-slate-600">
                   Acima de 1 km, apenas R$ 2,00 por km adicional.
