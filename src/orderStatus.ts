@@ -23,3 +23,4 @@ const LEGACY: Record<string, OrderStatus> = {
 export const normalizeStatus = (status: string): OrderStatus => LEGACY[status] ?? (status as OrderStatus);
 
 export const normalizeOrder = (order: Order): Order => ({ ...order, status: normalizeStatus(order.status) });
+ 
