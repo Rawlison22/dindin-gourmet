@@ -11,6 +11,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import type { Order, OrderStatus } from '../types';
+import { normalizeOrder } from '../orderStatus';
 
 const ORDERS_COLLECTION = 'orders';
 
@@ -47,7 +48,7 @@ export function subscribeAllOrders(
   return onSnapshot(
     q,
     (snapshot) => {
-      const list = snapshot.docs.map((d) => d.data() as Order);
+      const list = snapshot.docs.map((d) => normalizeOrder(d.data() as Order));
       onData(list);
     },
     onError
@@ -68,7 +69,7 @@ export function subscribeGuestOrders(
     q,
     (snapshot) => {
       const list = snapshot.docs
-        .map((d) => d.data() as Order)
+        .map((d) => normalizeOrder(d.data() as Order))
         .sort((a, b) => (b.createdAtTimestamp || 0) - (a.createdAtTimestamp || 0));
       onData(list);
     },

@@ -29,9 +29,10 @@ export interface CustomerProfile {
 
 export type OrderStatus =
   | 'Aguardando Pagamento'
-  | 'Recebido'
-  | 'Em Preparo'
+  | 'Pedido Recebido'
+  | 'Separado para Entrega'
   | 'Saiu para Entrega'
+  | 'Pronto para Retirada'
   | 'Entregue'
   | 'Cancelado'
   | 'Expirado';

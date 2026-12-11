@@ -43,6 +43,7 @@ import {
   subscribeGuestOrders,
 } from './services/orderService';
 import { notifyOrder } from './services/notifyService';
+import { ADMIN_STATUS_BUTTONS, isFinalStatus, normalizeOrder } from './orderStatus';
 
 const CONSENT_KEY = 'dindin_cookie_consent';
 const SAVED_KEYS = [
@@ -179,9 +180,11 @@ export function App() {
 
   // Pedidos do cliente e pedidos globais do admin
   const [guestOrders, setGuestOrders] = useState<Order[]>(() =>
-    readSaved<Order[]>('dindin_orders', true, [])
+    readSaved<Order[]>('dindin_orders', true, []).map(normalizeOrder)
   );
   const [allOrders, setAllOrders] = useState<Order[]>([]);
+  const [showGuestFinished, setShowGuestFinished] = useState<boolean>(false);
+  const [showAdminFinished, setShowAdminFinished] = useState<boolean>(false);
 
   useEffect(() => {
     localStorage.setItem('dindin_orders', JSON.stringify(guestOrders));
@@ -219,12 +222,12 @@ export function App() {
         setGuestOrders((prev) =>
           prev.map((o) =>
             o.id === returnedOrderId && o.status === 'Aguardando Pagamento'
-              ? { ...o, status: 'Recebido' }
+              ? { ...o, status: 'Pedido Recebido' }
               : o
           )
         );
         if (firebaseReady) {
-          void updateOrderStatusInFirestore(returnedOrderId, 'Recebido')
+          void updateOrderStatusInFirestore(returnedOrderId, 'Pedido Recebido')
             .catch(() => {})
             .then(() =>
               notifyOrder(returnedOrderId, {
@@ -562,7 +565,7 @@ export function App() {
         changeFor: paymentMethod === 'cash' ? changeFor : undefined,
         checkoutUrl,
         expiresAt: isOnlinePayment ? Date.now() + PAYMENT_TIMEOUT_MS : undefined,
-        status: isOnlinePayment ? 'Aguardando Pagamento' : 'Recebido',
+        status: isOnlinePayment ? 'Aguardando Pagamento' : 'Pedido Recebido',
         createdAt: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
         createdAtTimestamp: Date.now(),
       };
@@ -570,7 +573,7 @@ export function App() {
       if (firebaseReady) {
         await createOrderInFirestore(newOrder);
         // dinheiro: já está confirmado. Pix/cartão: o aviso sai quando o pagamento for conferido.
-        if (newOrder.status === 'Recebido') void notifyOrder(newOrder.id);
+        if (newOrder.status === 'Pedido Recebido') void notifyOrder(newOrder.id);
       }
 
       setGuestOrders((prev) => [newOrder, ...prev]);
@@ -625,7 +628,69 @@ export function App() {
   });
 
   const ordersToShowInAdmin = firebaseReady ? allOrders : guestOrders;
-  const visibleGuestOrders = guestOrders.filter((o) => o.status !== 'Cancelado');
+  const activeGuestOrders = guestOrders.filter((o) => !isFinalStatus(o.status));
+  const finishedGuestOrders = guestOrders.filter((o) => isFinalStatus(o.status));
+  const adminActiveOrders = ordersToShowInAdmin.filter((o) => !isFinalStatus(o.status));
+  const adminFinishedOrders = ordersToShowInAdmin.filter((o) => isFinalStatus(o.status));
+
+  const renderAdminOrder = (order: Order) => (
+                    <div
+                      key={order.id}
+                      className="bg-white rounded-3xl p-4 shadow-sm border border-slate-200 space-y-3"
+                    >
+                      <div className="flex justify-between items-start">
+                        <div>
+                          <h3 className="font-bold text-sm">
+                            {order.id} — {order.customer.name}
+                          </h3>
+                          <p className="text-xs text-slate-500">
+                            WhatsApp: {order.customer.whatsapp} | Sessão: {order.customer.guestId}
+                          </p>
+                          <p className="text-xs text-slate-600 mt-1">
+                            📍 {order.customer.street}, {order.customer.number} (
+                            {order.customer.neighborhood}) —{' '}
+                            <strong>{order.customer.distanceKm} km</strong>
+                          </p>
+                          <p className="text-xs text-slate-500 mt-1">
+                            Pagamento: <strong>{order.paymentMethod.toUpperCase()}</strong>
+                            {order.changeFor ? ` (Troco p/ ${order.changeFor})` : ''}
+                          </p>
+                        </div>
+                        <span className="font-extrabold text-rose-600 text-sm">
+                          R$ {order.total.toFixed(2).replace('.', ',')}
+                        </span>
+                      </div>
+
+                      <div className="bg-slate-50 rounded-2xl p-2.5 text-xs space-y-1">
+                        {order.items.map((item) => (
+                          <div key={item.product.id} className="flex justify-between">
+                            <span>
+                              {item.quantity}x {item.product.name}
+                            </span>
+                            <span>
+                              R$ {(item.product.price * item.quantity).toFixed(2).replace('.', ',')}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-100">
+                        {ADMIN_STATUS_BUTTONS.map((status) => (
+                          <button
+                            key={status}
+                            onClick={() => updateOrderStatus(order.id, status)}
+                            className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${
+                              order.status === status
+                                ? 'bg-emerald-500 text-white'
+                                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                            }`}
+                          >
+                            {status}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+  );
 
   return (
     <div className="min-h-screen pb-24 bg-slate-50 text-slate-800">
@@ -1060,18 +1125,20 @@ export function App() {
               <Clock className="w-5 h-5 text-rose-500" /> Meus Pedidos
             </h2>
 
-            {visibleGuestOrders.length === 0 ? (
+            {activeGuestOrders.length === 0 ? (
               <div className="bg-white rounded-3xl p-8 text-center border border-slate-100">
-                <p className="text-slate-500 text-sm">Você ainda não realizou nenhum pedido.</p>
+                <p className="text-slate-500 text-sm">
+                  {finishedGuestOrders.length === 0
+                    ? 'Você ainda não realizou nenhum pedido.'
+                    : 'Você não tem pedidos em andamento.'}
+                </p>
               </div>
             ) : (
-              visibleGuestOrders.map((order) => {
-                const steps: OrderStatus[] = [
-                  'Recebido',
-                  'Em Preparo',
-                  'Saiu para Entrega',
-                  'Entregue',
-                ];
+              activeGuestOrders.map((order) => {
+                const steps: OrderStatus[] =
+                  order.status === 'Pronto para Retirada'
+                    ? ['Pedido Recebido', 'Pronto para Retirada', 'Entregue']
+                    : ['Pedido Recebido', 'Separado para Entrega', 'Saiu para Entrega', 'Entregue'];
                 const currentStepIndex = steps.indexOf(order.status);
                 const isWaitingPayment = order.status === 'Aguardando Pagamento';
                 const isExpired = order.status === 'Expirado';
@@ -1153,7 +1220,10 @@ export function App() {
 
                     {/* Barra de Progresso */}
                     {!isWaitingPayment && !isExpired && (
-                      <div className="grid grid-cols-4 gap-1 text-center">
+                      <div
+                        className="grid gap-1 text-center"
+                        style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}
+                      >
                         {steps.map((step, idx) => {
                           const active = idx <= currentStepIndex;
                           return (
@@ -1204,6 +1274,59 @@ export function App() {
                   </div>
                 );
               })
+            )}
+
+            {finishedGuestOrders.length > 0 && (
+              <div className="space-y-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowGuestFinished((v) => !v)}
+                  className="w-full flex items-center justify-between bg-white rounded-2xl px-4 py-3 border border-slate-100 text-sm font-bold text-slate-700"
+                >
+                  <span>Pedidos finalizados ({finishedGuestOrders.length})</span>
+                  <ChevronRight
+                    className={`w-4 h-4 transition-transform ${showGuestFinished ? 'rotate-90' : ''}`}
+                  />
+                </button>
+                {showGuestFinished &&
+                  finishedGuestOrders.map((order) => (
+                    <div
+                      key={order.id}
+                      className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-2"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <span className="font-extrabold text-sm text-slate-800">{order.id}</span>
+                          <p className="text-xs text-slate-400">
+                            {order.createdAtTimestamp
+                              ? new Date(order.createdAtTimestamp).toLocaleString('pt-BR', {
+                                  day: '2-digit',
+                                  month: '2-digit',
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })
+                              : order.createdAt}
+                          </p>
+                        </div>
+                        <span
+                          className={`font-bold text-xs px-3 py-1 rounded-full ${
+                            order.status === 'Entregue'
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : 'bg-slate-200 text-slate-600'
+                          }`}
+                        >
+                          {order.status}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-500">
+                        {order.items.map((i) => `${i.quantity}x ${i.product.name}`).join(', ')}
+                      </p>
+                      <p className="text-xs font-bold text-slate-800">
+                        Total: R$ {order.total.toFixed(2).replace('.', ',')}
+                      </p>
+                    </div>
+                  ))}
+              </div>
             )}
           </div>
         )}
@@ -1355,79 +1478,29 @@ export function App() {
 
             {adminSection === 'orders' && (
               <div className="space-y-4">
-                {ordersToShowInAdmin.length === 0 ? (
+                {adminActiveOrders.length === 0 ? (
                   <p className="text-center text-sm text-slate-500 py-6">
-                    Nenhum pedido recebido ainda.
+                    {ordersToShowInAdmin.length === 0
+                      ? 'Nenhum pedido recebido ainda.'
+                      : 'Nenhum pedido em andamento.'}
                   </p>
                 ) : (
-                  ordersToShowInAdmin.map((order) => (
-                    <div
-                      key={order.id}
-                      className="bg-white rounded-3xl p-4 shadow-sm border border-slate-200 space-y-3"
-                    >
-                      <div className="flex justify-between items-start">
-                        <div>
-                          <h3 className="font-bold text-sm">
-                            {order.id} — {order.customer.name}
-                          </h3>
-                          <p className="text-xs text-slate-500">
-                            WhatsApp: {order.customer.whatsapp} | Sessão: {order.customer.guestId}
-                          </p>
-                          <p className="text-xs text-slate-600 mt-1">
-                            📍 {order.customer.street}, {order.customer.number} (
-                            {order.customer.neighborhood}) —{' '}
-                            <strong>{order.customer.distanceKm} km</strong>
-                          </p>
-                          <p className="text-xs text-slate-500 mt-1">
-                            Pagamento: <strong>{order.paymentMethod.toUpperCase()}</strong>
-                            {order.changeFor ? ` (Troco p/ ${order.changeFor})` : ''}
-                          </p>
-                        </div>
-                        <span className="font-extrabold text-rose-600 text-sm">
-                          R$ {order.total.toFixed(2).replace('.', ',')}
-                        </span>
-                      </div>
-
-                      <div className="bg-slate-50 rounded-2xl p-2.5 text-xs space-y-1">
-                        {order.items.map((item) => (
-                          <div key={item.product.id} className="flex justify-between">
-                            <span>
-                              {item.quantity}x {item.product.name}
-                            </span>
-                            <span>
-                              R$ {(item.product.price * item.quantity).toFixed(2).replace('.', ',')}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-
-                      <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-100">
-                        {(
-                          [
-                            'Aguardando Pagamento',
-                            'Recebido',
-                            'Em Preparo',
-                            'Saiu para Entrega',
-                            'Entregue',
-                            'Cancelado',
-                          ] as OrderStatus[]
-                        ).map((status) => (
-                          <button
-                            key={status}
-                            onClick={() => updateOrderStatus(order.id, status)}
-                            className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${
-                              order.status === status
-                                ? 'bg-emerald-500 text-white'
-                                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                            }`}
-                          >
-                            {status}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  ))
+                  adminActiveOrders.map(renderAdminOrder)
                 )}
+
+                {adminFinishedOrders.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAdminFinished((v) => !v)}
+                    className="w-full flex items-center justify-between bg-white rounded-2xl px-4 py-3 border border-slate-200 text-sm font-bold text-slate-700"
+                  >
+                    <span>Pedidos finalizados ({adminFinishedOrders.length})</span>
+                    <ChevronRight
+                      className={`w-4 h-4 transition-transform ${showAdminFinished ? 'rotate-90' : ''}`}
+                    />
+                  </button>
+                )}
+                {showAdminFinished && adminFinishedOrders.map(renderAdminOrder)}
               </div>
             )}
           </div>

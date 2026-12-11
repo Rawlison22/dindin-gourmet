@@ -13,7 +13,7 @@ export async function processOrder(deps, orderId, { transactionNsu = '', slug = 
     if (!paid) return { ok: true, sent, failed, skipped: ['pagamento_nao_confirmado'] };
     const patch = { paidVerified: true, paidAt: new Date().toISOString() };
     if (['Aguardando Pagamento', 'Expirado', 'Cancelado'].includes(order.status)) {
-      patch.status = 'Recebido';
+      patch.status = 'Pedido Recebido';
       if (order.status !== 'Aguardando Pagamento') patch.paidAfterExpiry = true;
     }
     await deps.updateOrder(orderId, patch);
