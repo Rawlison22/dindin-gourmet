@@ -15,7 +15,6 @@ import {
   Banknote,
   ChevronRight,
   Store,
-  Sparkles,
   User as UserIcon,
   ShieldCheck,
   Sun,
@@ -634,6 +633,7 @@ export function App() {
   const adminFinishedOrders = ordersToShowInAdmin.filter((o) => isFinalStatus(o.status));
 
   const renderAdminOrder = (order: Order) => (
+
                     <div
                       key={order.id}
                       className="bg-white rounded-3xl p-4 shadow-sm border border-slate-200 space-y-3"
@@ -690,6 +690,62 @@ export function App() {
                         ))}
                       </div>
                     </div>
+    <div
+      key={order.id}
+      className="bg-white rounded-3xl p-4 shadow-sm border border-slate-200 space-y-3"
+    >
+      <div className="flex justify-between items-start">
+        <div>
+          <h3 className="font-bold text-sm">
+            {order.id} — {order.customer.name}
+          </h3>
+          <p className="text-xs text-slate-500">
+            WhatsApp: {order.customer.whatsapp} | Sessão: {order.customer.guestId}
+          </p>
+          <p className="text-xs text-slate-600 mt-1">
+            📍 {order.customer.street}, {order.customer.number} (
+            {order.customer.neighborhood}) —{' '}
+            <strong>{order.customer.distanceKm} km</strong>
+          </p>
+          <p className="text-xs text-slate-500 mt-1">
+            Pagamento: <strong>{order.paymentMethod.toUpperCase()}</strong>
+            {order.changeFor ? ` (Troco p/ ${order.changeFor})` : ''}
+          </p>
+        </div>
+        <span className="font-extrabold text-rose-600 text-sm">
+          R$ {order.total.toFixed(2).replace('.', ',')}
+        </span>
+      </div>
+
+      <div className="bg-slate-50 rounded-2xl p-2.5 text-xs space-y-1">
+        {order.items.map((item) => (
+          <div key={item.product.id} className="flex justify-between">
+            <span>
+              {item.quantity}x {item.product.name}
+            </span>
+            <span>
+              R$ {(item.product.price * item.quantity).toFixed(2).replace('.', ',')}
+            </span>
+          </div>
+        ))}
+      </div>
+
+      <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-100">
+        {ADMIN_STATUS_BUTTONS.map((status) => (
+          <button
+            key={status}
+            onClick={() => updateOrderStatus(order.id, status)}
+            className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${
+              order.status === status
+                ? 'bg-emerald-500 text-white'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+            }`}
+          >
+            {status}
+          </button>
+        ))}
+      </div>
+    </div>
   );
 
   return (
@@ -702,8 +758,12 @@ export function App() {
               onClick={() => setActiveTab('shop')}
               className="flex items-center gap-2.5 cursor-pointer"
             >
-              <div className="bg-white/20 p-2 rounded-2xl backdrop-blur-sm">
-                <Sparkles className="w-6 h-6 text-yellow-200" />
+              <div className="bg-white/20 p-1 rounded-2xl backdrop-blur-sm overflow-hidden shrink-0">
+                <img
+                  src="/logo-sonho-realizado.png"
+                  alt="Logo Sonho Realizado"
+                  className="w-10 h-10 rounded-xl object-cover"
+                />
               </div>
               <div>
                 <h1 className="font-extrabold text-lg leading-tight tracking-tight">
