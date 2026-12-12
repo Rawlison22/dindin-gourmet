@@ -820,10 +820,10 @@ export function App() {
               />
               <div>
                 <h1 className="font-extrabold text-lg leading-tight tracking-tight">
-                  <span className="sr-only">Sonho Realizado | </span>Dindins Gourmet
+                  <span className="sr-only"></span>Dindins Gourmet | Sonho Realizado
                 </h1>
                 <p className="text-xs text-pink-100 flex items-center gap-1">
-                  <MapPin className="w-3 h-3" /> Saída: Cond. Bosque Tropical
+                  <MapPin className="w-3 h-3" /> Saída: Cond. Bosque Tropical, Muçumago, João Pessoa/PB
                 </p>
               </div>
             </div>
@@ -887,7 +887,7 @@ export function App() {
                   Entrega Rápida
                 </span>
                 <h2 className="font-bold text-slate-800 text-sm sm:text-base">
-                  Frete GRÁTIS até 1 km do Bosque Tropical!
+                  Frete GRÁTIS até 1 km de Muçumago, João Pessoa/PB
                 </h2>
                 <p className="text-xs text-slate-600">
                   Acima de 1 km, apenas R$ 2,00 por km adicional.
