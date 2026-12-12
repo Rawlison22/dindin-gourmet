@@ -18,27 +18,6 @@ const num = (v, min, max, fallback = 0) => {
 };
 const slimImage = (img) => (typeof img === 'string' && /^https?:\/\//.test(img) && img.length <= 500 ? img : '');
 
-// Combo = produto que guarda a "receita" (quais dindins e quantos). Ele não tem estoque próprio.
-function parseComponents(p, id) {
-  if (!Array.isArray(p.components) || p.components.length === 0) return null;
-  const out = new Map();
-  for (const c of p.components.slice(0, 10)) {
-    const pid = typeof c?.productId === 'string' ? c.productId : '';
-    const q = Math.floor(Number(c?.quantity));
-    if (!/^[A-Za-z0-9_-]{1,100}$/.test(pid) || pid === id || !(q >= 1 && q <= 99)) {
-      throw new OrderError(`${p.name}: combo mal configurado.`, 'invalid');
-    }
-    out.set(pid, (out.get(pid) || 0) + q);
-  }
-  return [...out].map(([productId, quantity]) => ({ productId, quantity }));
-}
-
-// O que realmente foi debitado do estoque num pedido (pedidos antigos: os próprios itens)
-const debitsOf = (o) =>
-  Array.isArray(o.stockDebits)
-    ? o.stockDebits
-    : (o.items || []).map((l) => ({ productId: l.product.id, quantity: l.quantity }));
-
 function validateInput(raw) {
   const c = raw?.customer || {};
   const orderId = str(raw?.orderId, 40);
@@ -90,80 +69,45 @@ export async function placeOrder(db, raw, { now = Date.now() } = {}) {
   return db.runTransaction(async (tx) => {
     if ((await tx.get(orderRef)).exists) throw new OrderError('Número de pedido repetido. Tente de novo.', 'id_conflict');
 
-    // 1) lê os produtos do carrinho (leituras sempre antes das escritas)
-    const cartSnaps = new Map();
-    for (const id of input.qty.keys()) cartSnaps.set(id, await tx.get(db.collection('products').doc(id)));
+    const entries = [...input.qty.entries()];
+    const snaps = [];
+    for (const [id] of entries) snaps.push(await tx.get(db.collection('products').doc(id))); // leituras antes das escritas
 
-    // 2) transforma o carrinho em "quanto de cada dindin sai do estoque" (combo vira os seus dindins)
-    const demand = new Map();
-    const firstUser = new Map();
-    const lines = [];
-    for (const [id, quantity] of input.qty) {
-      const snap = cartSnaps.get(id);
+    const items = [];
+    let subtotalCents = 0;
+    entries.forEach(([id, quantity], i) => {
+      const snap = snaps[i];
       const p = snap.exists ? snap.data() : null;
       if (!p || !p.available) throw new OrderError('Um dos produtos não está mais disponível.', 'unavailable');
-      const comps = parseComponents(p, id);
-      lines.push({ id, quantity, p });
-      for (const c of comps ?? [{ productId: id, quantity: 1 }]) {
-        demand.set(c.productId, (demand.get(c.productId) || 0) + c.quantity * quantity);
-        if (!firstUser.has(c.productId)) firstUser.set(c.productId, { name: p.name, combo: Boolean(comps) });
+      const stock = Number.isFinite(p.stock) ? p.stock : 0;
+      if (stock <= 0) throw new OrderError(`${p.name}: Estoque zerado, favor aguardar reposição.`, 'out_of_stock');
+      if (stock < quantity) {
+        throw new OrderError(`${p.name}: restam apenas ${stock} unidade(s) em estoque.`, 'out_of_stock');
       }
-    }
-
-    const stockSnaps = new Map(cartSnaps);
-    for (const pid of demand.keys()) {
-      if (!stockSnaps.has(pid)) stockSnaps.set(pid, await tx.get(db.collection('products').doc(pid)));
-    }
-
-    // 3) confere o estoque de cada dindin
-    const writes = [];
-    for (const [pid, need] of demand) {
-      const snap = stockSnaps.get(pid);
-      const sp = snap.exists ? snap.data() : null;
-      const who = firstUser.get(pid);
-      if (!sp || !sp.available) {
-        throw new OrderError(
-          who.combo ? `${who.name}: um dos dindins do combo não está disponível.` : 'Um dos produtos não está mais disponível.',
-          'unavailable'
-        );
-      }
-      if (Array.isArray(sp.components) && sp.components.length > 0) throw new OrderError(`${who.name}: combo mal configurado.`, 'invalid');
-      const stock = Number.isFinite(sp.stock) ? sp.stock : 0;
-      if (stock <= 0) throw new OrderError(`${who.name}: Estoque zerado, favor aguardar reposição.`, 'out_of_stock');
-      if (stock < need) {
-        throw new OrderError(
-          who.combo
-            ? `${who.name}: sem estoque suficiente de ${sp.name} (restam ${stock}).`
-            : `${who.name}: restam apenas ${stock} unidade(s) em estoque.`,
-          'out_of_stock'
-        );
-      }
-      writes.push({ ref: snap.ref ?? db.collection('products').doc(pid), newStock: stock - need });
-    }
-
-    // 4) monta as linhas do pedido (preço SEMPRE do banco, nunca do navegador)
-    let subtotalCents = 0;
-    const items = lines.map(({ id, quantity, p }) => {
-      const priceCents = Math.round(p.price * 100);
+      const priceCents = Math.round(p.price * 100); // preço SEMPRE do banco, nunca do navegador
       subtotalCents += priceCents * quantity;
-      return {
-        product: {
-          id,
-          name: p.name,
-          description: p.description || '',
-          price: priceCents / 100,
-          image: slimImage(p.image),
-          available: true,
-          ...(typeof p.category === 'string' ? { category: p.category } : {}),
+      items.push({
+        ref: snap.ref ?? db.collection('products').doc(id),
+        newStock: stock - quantity,
+        line: {
+          product: {
+            id,
+            name: p.name,
+            description: p.description || '',
+            price: priceCents / 100,
+            image: slimImage(p.image),
+            available: true,
+            ...(typeof p.category === 'string' ? { category: p.category } : {}),
+          },
+          quantity,
         },
-        quantity,
-      };
+      });
     });
 
     const order = {
       id: input.orderId,
       customer: input.customer,
-      items,
+      items: items.map((i) => i.line),
       subtotal: subtotalCents / 100,
       deliveryFee: input.deliveryFeeCents / 100,
       total: (subtotalCents + input.deliveryFeeCents) / 100,
@@ -172,12 +116,11 @@ export async function placeOrder(db, raw, { now = Date.now() } = {}) {
       createdAt: new Date(now).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Fortaleza' }),
       createdAtTimestamp: now,
       stockDebited: true,
-      stockDebits: [...demand].map(([productId, quantity]) => ({ productId, quantity })),
       ...(online ? { expiresAt: now + PAYMENT_TTL_MS } : {}),
       ...(input.changeFor ? { changeFor: input.changeFor } : {}),
     };
 
-    for (const w of writes) tx.update(w.ref, { stock: w.newStock });
+    for (const i of items) tx.update(i.ref, { stock: i.newStock });
     tx.create(orderRef, order);
     return order;
   });
@@ -213,13 +156,13 @@ export async function releaseOrder(db, orderId, mode, { now = Date.now() } = {})
 
     // só devolve se este pedido realmente debitou estoque (pedidos antigos não debitaram)
     const restock = o.stockDebited === true;
-    const lines = restock ? debitsOf(o) : [];
+    const lines = restock ? o.items || [] : [];
     const psnaps = [];
-    for (const line of lines) psnaps.push(await tx.get(db.collection('products').doc(line.productId)));
+    for (const line of lines) psnaps.push(await tx.get(db.collection('products').doc(line.product.id)));
 
     lines.forEach((line, i) => {
       const p = psnaps[i];
-      if (p.exists) tx.update(p.ref ?? db.collection('products').doc(line.productId), { stock: (Number.isFinite(p.data().stock) ? p.data().stock : 0) + line.quantity });
+      if (p.exists) tx.update(p.ref ?? db.collection('products').doc(line.product.id), { stock: (Number.isFinite(p.data().stock) ? p.data().stock : 0) + line.quantity });
     });
     tx.update(ref, { status: newStatus, ...(restock ? { stockReturned: true } : {}), releasedAt: now });
     return { ok: true, status: newStatus };
@@ -235,9 +178,9 @@ export async function reclaimStock(db, orderId) {
     const o = snap.data();
     if (!(o.stockDebited === true && o.stockReturned === true)) return { shortage: false };
 
-    const lines = debitsOf(o);
+    const lines = o.items || [];
     const psnaps = [];
-    for (const line of lines) psnaps.push(await tx.get(db.collection('products').doc(line.productId)));
+    for (const line of lines) psnaps.push(await tx.get(db.collection('products').doc(line.product.id)));
 
     let shortage = false;
     lines.forEach((line, i) => {
@@ -245,7 +188,7 @@ export async function reclaimStock(db, orderId) {
       if (!p.exists) return;
       const cur = Number.isFinite(p.data().stock) ? p.data().stock : 0;
       if (cur < line.quantity) shortage = true;
-      tx.update(p.ref ?? db.collection('products').doc(line.productId), { stock: Math.max(0, cur - line.quantity) });
+      tx.update(p.ref ?? db.collection('products').doc(line.product.id), { stock: Math.max(0, cur - line.quantity) });
     });
     tx.update(ref, { stockReturned: false, ...(shortage ? { stockShortage: true } : {}) });
     return { shortage };
