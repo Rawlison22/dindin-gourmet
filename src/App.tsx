@@ -15,7 +15,6 @@ import {
   Banknote,
   ChevronRight,
   Store,
-  Sparkles,
   User as UserIcon,
   ShieldCheck,
   Sun,
@@ -812,12 +811,16 @@ export function App() {
               onClick={() => setActiveTab('shop')}
               className="flex items-center gap-2.5 cursor-pointer"
             >
-              <div className="bg-white/20 p-2 rounded-2xl backdrop-blur-sm">
-                <Sparkles className="w-6 h-6 text-yellow-200" />
-              </div>
+              <img
+                src="/logo-sonho-realizado.png"
+                alt="Sonho Realizado"
+                width={63}
+                height={48}
+                className="h-12 w-auto shrink-0 drop-shadow-md"
+              />
               <div>
                 <h1 className="font-extrabold text-lg leading-tight tracking-tight">
-                  Sonho Realizado | Dindins Gourmet
+                  <span className="sr-only">Sonho Realizado | </span>Dindins Gourmet
                 </h1>
                 <p className="text-xs text-pink-100 flex items-center gap-1">
                   <MapPin className="w-3 h-3" /> Saída: Cond. Bosque Tropical
