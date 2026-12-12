@@ -1,6 +1,3 @@
-// Estoque contábil: tudo acontece dentro de transações do Firestore, então dois clientes
-// comprando ao mesmo tempo nunca passam do que existe em estoque.
-
 export class OrderError extends Error {
   constructor(message, code = 'invalid') {
     super(message);
@@ -9,14 +6,15 @@ export class OrderError extends Error {
 }
 
 const PAYMENTS = ['pix', 'credit_card', 'cash'];
-export const PAYMENT_TTL_MS = 15 * 60 * 1000; // prazo para pagar Pix/cartão
+export const PAYMENT_TTL_MS = 15 * 60 * 1000;
 
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const num = (v, min, max, fallback = 0) => {
   const n = Number(v);
   return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
 };
-const slimImage = (img) => (typeof img === 'string' && /^https?:\/\//.test(img) && img.length <= 500 ? img : '');
+const slimImage = (img) =>
+  typeof img === 'string' && /^https?:\/\//.test(img) && img.length <= 500 ? img : '';
 
 function validateInput(raw) {
   const c = raw?.customer || {};
@@ -25,9 +23,11 @@ function validateInput(raw) {
 
   const qty = new Map();
   for (const it of Array.isArray(raw?.items) ? raw.items.slice(0, 50) : []) {
-    const id = str(it?.productId, 100);
+    const id = str(it?.productId ?? it?.product?.id, 100);
     const q = Math.floor(Number(it?.quantity));
-    if (!/^[A-Za-z0-9_-]{1,100}$/.test(id) || !(q >= 1 && q <= 99)) throw new OrderError('Item inválido no carrinho.');
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(id) || !(q >= 1 && q <= 99)) {
+      throw new OrderError('Item inválido no carrinho.');
+    }
     qty.set(id, (qty.get(id) || 0) + q);
   }
   if (qty.size === 0) throw new OrderError('Carrinho vazio.');
@@ -44,7 +44,13 @@ function validateInput(raw) {
     complement: str(c.complement, 80),
     distanceKm: Math.round(num(c.distanceKm, 0, 100) * 10) / 10,
   };
-  if (!customer.guestId || !customer.name || customer.whatsapp.length < 8 || !customer.number || customer.cep.length !== 8) {
+  if (
+    !customer.guestId ||
+    !customer.name ||
+    customer.whatsapp.length < 8 ||
+    !customer.number ||
+    customer.cep.length !== 8
+  ) {
     throw new OrderError('Preencha nome, WhatsApp, CEP e número.');
   }
   const paymentMethod = PAYMENTS.includes(raw?.paymentMethod) ? raw.paymentMethod : null;
@@ -60,31 +66,36 @@ function validateInput(raw) {
   };
 }
 
-// Cria o pedido E debita o estoque na mesma transação (ou nada acontece).
 export async function placeOrder(db, raw, { now = Date.now() } = {}) {
   const input = validateInput(raw);
   const online = input.paymentMethod !== 'cash';
   const orderRef = db.collection('orders').doc(input.orderId);
 
   return db.runTransaction(async (tx) => {
-    if ((await tx.get(orderRef)).exists) throw new OrderError('Número de pedido repetido. Tente de novo.', 'id_conflict');
+    if ((await tx.get(orderRef)).exists) {
+      throw new OrderError('Número de pedido repetido. Tente de novo.', 'id_conflict');
+    }
 
     const entries = [...input.qty.entries()];
     const snaps = [];
-    for (const [id] of entries) snaps.push(await tx.get(db.collection('products').doc(id))); // leituras antes das escritas
+    for (const [id] of entries) snaps.push(await tx.get(db.collection('products').doc(id)));
 
     const items = [];
     let subtotalCents = 0;
     entries.forEach(([id, quantity], i) => {
       const snap = snaps[i];
-      const p = snap.exists ? snap.data() : null;
-      if (!p || !p.available) throw new OrderError('Um dos produtos não está mais disponível.', 'unavailable');
+      const p = snap?.exists ? snap.data() : null;
+      if (!p || !p.available) {
+        throw new OrderError('Um dos produtos não está mais disponível.', 'unavailable');
+      }
       const stock = Number.isFinite(p.stock) ? p.stock : 0;
-      if (stock <= 0) throw new OrderError(`${p.name}: Estoque zerado, favor aguardar reposição.`, 'out_of_stock');
+      if (stock <= 0) {
+        throw new OrderError(`${p.name}: Estoque zerado, favor aguardar reposição.`, 'out_of_stock');
+      }
       if (stock < quantity) {
         throw new OrderError(`${p.name}: restam apenas ${stock} unidade(s) em estoque.`, 'out_of_stock');
       }
-      const priceCents = Math.round(p.price * 100); // preço SEMPRE do banco, nunca do navegador
+      const priceCents = Math.round(p.price * 100);
       subtotalCents += priceCents * quantity;
       items.push({
         ref: snap.ref ?? db.collection('products').doc(id),
@@ -113,7 +124,11 @@ export async function placeOrder(db, raw, { now = Date.now() } = {}) {
       total: (subtotalCents + input.deliveryFeeCents) / 100,
       paymentMethod: input.paymentMethod,
       status: online ? 'Aguardando Pagamento' : 'Pedido Recebido',
-      createdAt: new Date(now).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Fortaleza' }),
+      createdAt: new Date(now).toLocaleTimeString('pt-BR', {
+        hour: '2-digit',
+        minute: '2-digit',
+        timeZone: 'America/Fortaleza',
+      }),
       createdAtTimestamp: now,
       stockDebited: true,
       ...(online ? { expiresAt: now + PAYMENT_TTL_MS } : {}),
@@ -126,22 +141,28 @@ export async function placeOrder(db, raw, { now = Date.now() } = {}) {
   });
 }
 
-// Devolve os itens ao estoque (uma única vez por pedido) e fecha o pedido.
-// modos: cancel (cliente), expire (prazo do pagamento acabou), admin, link_failed
 export async function releaseOrder(db, orderId, mode, { now = Date.now() } = {}) {
   const ref = db.collection('orders').doc(orderId);
   return db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
     if (!snap.exists) return { ok: false, reason: 'not_found' };
-    const o = snap.data();
-    if (o.stockReturned || ['Cancelado', 'Expirado'].includes(o.status)) return { ok: true, status: o.status, already: true };
+    const o = snap.data() || {};
+    if (o.stockReturned || ['Cancelado', 'Expirado'].includes(o.status)) {
+      return { ok: true, status: o.status, already: true };
+    }
 
     let newStatus;
     if (mode === 'cancel') {
-      if (o.status !== 'Aguardando Pagamento' || o.paidVerified) return { ok: false, reason: 'not_cancellable' };
+      if (o.status !== 'Aguardando Pagamento' || o.paidVerified) {
+        return { ok: false, reason: 'not_cancellable' };
+      }
       newStatus = 'Cancelado';
     } else if (mode === 'expire') {
-      if (o.status !== 'Aguardando Pagamento' || o.paidVerified || !(o.expiresAt && o.expiresAt < now)) {
+      if (
+        o.status !== 'Aguardando Pagamento' ||
+        o.paidVerified ||
+        !(o.expiresAt && o.expiresAt < now)
+      ) {
         return { ok: false, reason: 'not_expired' };
       }
       newStatus = 'Expirado';
@@ -154,53 +175,72 @@ export async function releaseOrder(db, orderId, mode, { now = Date.now() } = {})
       return { ok: false, reason: 'invalid_mode' };
     }
 
-    // só devolve se este pedido realmente debitou estoque (pedidos antigos não debitaram)
     const restock = o.stockDebited === true;
-    const lines = restock ? o.items || [] : [];
+    const lines = restock && Array.isArray(o.items) ? o.items : [];
+    const validLines = lines.filter((line) => line?.product?.id && Number(line?.quantity) > 0);
     const psnaps = [];
-    for (const line of lines) psnaps.push(await tx.get(db.collection('products').doc(line.product.id)));
+    for (const line of validLines) {
+      psnaps.push(await tx.get(db.collection('products').doc(line.product.id)));
+    }
 
-    lines.forEach((line, i) => {
+    validLines.forEach((line, i) => {
       const p = psnaps[i];
-      if (p.exists) tx.update(p.ref ?? db.collection('products').doc(line.product.id), { stock: (Number.isFinite(p.data().stock) ? p.data().stock : 0) + line.quantity });
+      if (p?.exists) {
+        const cur = Number.isFinite(p.data()?.stock) ? p.data().stock : 0;
+        tx.update(p.ref ?? db.collection('products').doc(line.product.id), {
+          stock: cur + Number(line.quantity),
+        });
+      }
     });
-    tx.update(ref, { status: newStatus, ...(restock ? { stockReturned: true } : {}), releasedAt: now });
+    tx.update(ref, {
+      status: newStatus,
+      ...(restock ? { stockReturned: true } : {}),
+      releasedAt: now,
+    });
     return { ok: true, status: newStatus };
   });
 }
 
-// Pagamento caiu DEPOIS de o pedido ter expirado/cancelado: tira o estoque de novo.
 export async function reclaimStock(db, orderId) {
   const ref = db.collection('orders').doc(orderId);
   return db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
     if (!snap.exists) return { shortage: false };
-    const o = snap.data();
+    const o = snap.data() || {};
     if (!(o.stockDebited === true && o.stockReturned === true)) return { shortage: false };
 
-    const lines = o.items || [];
+    const lines = Array.isArray(o.items) ? o.items : [];
+    const validLines = lines.filter((line) => line?.product?.id && Number(line?.quantity) > 0);
     const psnaps = [];
-    for (const line of lines) psnaps.push(await tx.get(db.collection('products').doc(line.product.id)));
+    for (const line of validLines) {
+      psnaps.push(await tx.get(db.collection('products').doc(line.product.id)));
+    }
 
     let shortage = false;
-    lines.forEach((line, i) => {
+    validLines.forEach((line, i) => {
       const p = psnaps[i];
-      if (!p.exists) return;
-      const cur = Number.isFinite(p.data().stock) ? p.data().stock : 0;
-      if (cur < line.quantity) shortage = true;
-      tx.update(p.ref ?? db.collection('products').doc(line.product.id), { stock: Math.max(0, cur - line.quantity) });
+      if (!p?.exists) return;
+      const cur = Number.isFinite(p.data()?.stock) ? p.data().stock : 0;
+      const q = Number(line.quantity);
+      if (cur < q) shortage = true;
+      tx.update(p.ref ?? db.collection('products').doc(line.product.id), {
+        stock: Math.max(0, cur - q),
+      });
     });
     tx.update(ref, { stockReturned: false, ...(shortage ? { stockShortage: true } : {}) });
     return { shortage };
   });
 }
 
-// Libera o estoque de pedidos Pix/cartão que passaram do prazo e ninguém pagou.
 export async function sweepExpired(db, { now = Date.now() } = {}) {
-  const snap = await db.collection('orders').where('status', '==', 'Aguardando Pagamento').limit(50).get();
+  const snap = await db
+    .collection('orders')
+    .where('status', '==', 'Aguardando Pagamento')
+    .limit(50)
+    .get();
   let released = 0;
   for (const doc of snap.docs) {
-    const d = doc.data();
+    const d = doc.data() || {};
     if (d.expiresAt && d.expiresAt < now) {
       const r = await releaseOrder(db, doc.id, 'expire', { now });
       if (r.ok && !r.already) released += 1;

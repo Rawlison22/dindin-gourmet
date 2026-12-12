@@ -6,12 +6,10 @@ import { reclaimStock } from './_stock.js';
 
 const HANDLE = (process.env.INFINITEPAY_HANDLE || process.env.VITE_INFINITEPAY_HANDLE || '').replace(/^\$/, '').trim();
 
-// Aceita o JSON puro ou em base64. Tolera aspas em volta e texto/cópia extra depois do "}" final
-// (a chave de serviço não tem chaves aninhadas), que é um erro comum ao colar no painel da Vercel.
 export function parseServiceAccount(rawValue) {
   let raw = String(rawValue || '').trim().replace(/^["']|["']$/g, '').trim();
   if (!raw.startsWith('{')) raw = Buffer.from(raw, 'base64').toString('utf8').trim();
-  const end = raw.indexOf('}');
+  const end = raw.lastIndexOf('}');
   if (raw.startsWith('{') && end !== -1) raw = raw.slice(0, end + 1);
   return JSON.parse(raw);
 }
@@ -27,7 +25,6 @@ export function getDb() {
   return getFirestore(app());
 }
 
-// Confere se quem chamou é o administrador (token do login do Firebase + ADMIN_UID)
 export async function verifyAdmin(authHeader) {
   const adminUid = process.env.ADMIN_UID || process.env.VITE_ADMIN_UID;
   if (!adminUid || typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) return false;
@@ -40,6 +37,7 @@ export async function verifyAdmin(authHeader) {
 }
 
 export function readBody(req) {
+  if (!req || !req.body) return {};
   if (typeof req.body === 'string') {
     try {
       return JSON.parse(req.body);
@@ -47,14 +45,14 @@ export function readBody(req) {
       return {};
     }
   }
-  return req.body || {};
+  return typeof req.body === 'object' ? req.body : {};
 }
 
 export const clean = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 export const isOrderId = (v) => typeof v === 'string' && /^[A-Za-z0-9_-]{3,40}$/.test(v);
 
 export function makeDeps() {
-  const firestore = getFirestore(app());
+  const firestore = getDb();
   const orders = firestore.collection('orders');
 
   return {
@@ -63,28 +61,28 @@ export function makeDeps() {
       return snap.exists ? { ...snap.data(), id } : null;
     },
     async updateOrder(id, patch) {
-      await orders.doc(id).update(patch);
+      await orders.doc(id).set(patch, { merge: true });
     },
-    // reserva o aviso: garante uma única mensagem por pedido, mesmo com chamadas simultâneas
     claim(id, key) {
       const ref = orders.doc(id);
       return firestore.runTransaction(async (tx) => {
         const snap = await tx.get(ref);
-        if (!snap.exists || snap.data().notified?.[key]) return false;
-        tx.update(ref, { [`notified.${key}`]: true });
+        if (!snap.exists || snap.data()?.notified?.[key]) return false;
+        tx.set(ref, { notified: { [key]: true } }, { merge: true });
         return true;
       });
     },
     async release(id, key) {
-      await orders.doc(id).update({ [`notified.${key}`]: FieldValue.delete() });
+      await orders.doc(id).set({ notified: { [key]: FieldValue.delete() } }, { merge: true });
     },
-    // trava anti-abuso: no máximo 30 avisos por hora (evita encher o email com pedidos falsos)
     allowAlert() {
       const ref = firestore.collection('alert_limits').doc('global');
       return firestore.runTransaction(async (tx) => {
         const snap = await tx.get(ref);
         const now = Date.now();
-        const hits = (snap.exists ? snap.data().hits : []).filter((t) => now - t < 3600 * 1000);
+        const hits = (snap.exists && Array.isArray(snap.data()?.hits) ? snap.data().hits : []).filter(
+          (t) => now - t < 3600 * 1000
+        );
         if (hits.length >= 30) return false;
         tx.set(ref, { hits: [...hits, now] });
         return true;
