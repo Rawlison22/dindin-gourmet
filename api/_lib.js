@@ -1,6 +1,8 @@
 import { initializeApp, cert, getApps } from 'firebase-admin/app';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
+import { getAuth } from 'firebase-admin/auth';
 import { sendAlert } from './_messages.js';
+import { reclaimStock } from './_stock.js';
 
 const HANDLE = (process.env.INFINITEPAY_HANDLE || process.env.VITE_INFINITEPAY_HANDLE || '').replace(/^\$/, '').trim();
 
@@ -19,6 +21,22 @@ function app() {
     initializeApp({ credential: cert(parseServiceAccount(process.env.FIREBASE_SERVICE_ACCOUNT)) });
   }
   return getApps()[0];
+}
+
+export function getDb() {
+  return getFirestore(app());
+}
+
+// Confere se quem chamou é o administrador (token do login do Firebase + ADMIN_UID)
+export async function verifyAdmin(authHeader) {
+  const adminUid = process.env.ADMIN_UID || process.env.VITE_ADMIN_UID;
+  if (!adminUid || typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) return false;
+  try {
+    const decoded = await getAuth(app()).verifyIdToken(authHeader.slice(7));
+    return decoded.uid === adminUid;
+  } catch {
+    return false;
+  }
 }
 
 export function readBody(req) {
@@ -73,6 +91,7 @@ export function makeDeps() {
       });
     },
     send: sendAlert,
+    reclaimStock: (id) => reclaimStock(firestore, id),
     async paymentCheck({ orderId, transactionNsu, slug }) {
       try {
         const res = await fetch('https://api.checkout.infinitepay.io/payment_check', {

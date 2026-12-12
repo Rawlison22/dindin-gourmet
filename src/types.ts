@@ -7,6 +7,7 @@ export interface Product {
   image: string;
   badge?: string;
   available: boolean;
+  stock?: number; // unidades em estoque (sem valor = esgotado)
 }
 
 export interface CartItem {

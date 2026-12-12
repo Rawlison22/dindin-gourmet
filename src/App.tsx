@@ -15,6 +15,7 @@ import {
   Banknote,
   ChevronRight,
   Store,
+  Sparkles,
   User as UserIcon,
   ShieldCheck,
   Sun,
@@ -31,15 +32,22 @@ import { INITIAL_PRODUCTS } from './data/mockProducts';
 import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import type { User } from 'firebase/auth';
 import { auth, firebaseReady } from './firebase';
-import { subscribeProducts, saveProduct, deleteProduct, seedProducts } from './services/productService';
-import { calculateShippingByCep } from './services/shippingService';
-import { createInfinitePayCheckout } from './services/infinitepayService';
 import {
-  createOrderInFirestore,
+  subscribeProducts,
+  saveProduct,
+  deleteProduct,
+  seedProducts,
+  adjustStock,
+} from './services/productService';
+import { calculateShippingByCep } from './services/shippingService';
+import {
   updateOrderStatusInFirestore,
-  deleteOrderFromFirestore,
   subscribeAllOrders,
   subscribeGuestOrders,
+  placeOrderOnServer,
+  cancelOrderOnServer,
+  sweepExpiredOnServer,
+  OrderError,
 } from './services/orderService';
 import { notifyOrder } from './services/notifyService';
 import { ADMIN_STATUS_BUTTONS, isFinalStatus, normalizeOrder } from './orderStatus';
@@ -55,7 +63,10 @@ type Consent = 'accepted' | 'declined' | null;
 type Theme = 'light' | 'dark';
 
 const ADMIN_UID = import.meta.env.VITE_ADMIN_UID as string | undefined;
-const PAYMENT_TIMEOUT_MS = 15 * 60 * 1000; // 15 minutos para expirar Pix/Cartão
+const OUT_OF_STOCK_MSG = 'Estoque zerado, favor aguardar reposição.';
+const expireRequested = new Set<string>(); // evita pedir a mesma expiração várias vezes
+
+const newOrderId = () => 'PED-' + Math.random().toString(36).slice(2, 8).toUpperCase().padEnd(6, '0');
 const DEFAULT_IMAGE =
   'https://images.unsplash.com/photo-1563805042-7684c019e1cb?auto=format&fit=crop&w=600&q=80';
 
@@ -67,6 +78,8 @@ interface ProductDraft {
   image: string;
   badge: string;
   available: boolean;
+  stock: string;
+  previousStock?: number;
 }
 
 const emptyDraft = (): ProductDraft => ({
@@ -76,6 +89,7 @@ const emptyDraft = (): ProductDraft => ({
   image: '',
   badge: '',
   available: true,
+  stock: '0',
 });
 
 function readSaved<T>(key: string, allowed: boolean, fallback: T): T {
@@ -174,6 +188,7 @@ export function App() {
   const [cepCalculated, setCepCalculated] = useState<boolean>(false);
   const [paymentMethod, setPaymentMethod] = useState<'pix' | 'credit_card' | 'cash'>('pix');
   const [changeFor, setChangeFor] = useState<string>('');
+  const [stockNotice, setStockNotice] = useState<string>('');
   const [submittingOrder, setSubmittingOrder] = useState<boolean>(false);
   const [checkoutError, setCheckoutError] = useState<string>('');
 
@@ -197,6 +212,11 @@ export function App() {
     document.documentElement.classList.toggle('dark', theme === 'dark');
     if (saveAllowed) localStorage.setItem('dindin_theme', theme);
   }, [theme, saveAllowed]);
+
+  // Ao abrir o site: libera o estoque de pedidos Pix/cartão vencidos e não pagos
+  useEffect(() => {
+    if (firebaseReady) void sweepExpiredOnServer();
+  }, []);
 
   // Suporte opcional via hash #admin
   useEffect(() => {
@@ -310,7 +330,9 @@ export function App() {
       );
       if (firebaseReady) {
         expiredLocal.forEach((o) => {
-          void updateOrderStatusInFirestore(o.id, 'Expirado').catch(() => {});
+          if (expireRequested.has(o.id)) return;
+          expireRequested.add(o.id);
+          void cancelOrderOnServer(o.id, 'expire').catch(() => expireRequested.delete(o.id));
         });
       }
     }
@@ -357,6 +379,8 @@ export function App() {
       image: p.image,
       badge: p.badge || '',
       available: p.available,
+      stock: String(p.stock ?? 0),
+      previousStock: p.stock ?? 0,
     });
   };
 
@@ -430,6 +454,11 @@ export function App() {
       setAdminMessage('Informe um nome e um preço válido.');
       return;
     }
+    const stock = Math.floor(Number(productDraft.stock || '0'));
+    if (!Number.isFinite(stock) || stock < 0 || stock > 100000) {
+      setAdminMessage('Informe um estoque válido (0 ou mais).');
+      return;
+    }
     setSavingProduct(true);
     try {
       await saveProduct({
@@ -441,6 +470,8 @@ export function App() {
         image: productDraft.image.trim() || DEFAULT_IMAGE,
         badge: productDraft.badge.trim() || undefined,
         available: productDraft.available,
+        stock,
+        previousStock: productDraft.previousStock,
       });
       setProductDraft(null);
       setImageError('');
@@ -462,6 +493,15 @@ export function App() {
     }
   };
 
+  const handleAdjustStock = async (p: Product, delta: number) => {
+    if ((p.stock ?? 0) + delta < 0) return;
+    try {
+      await adjustStock(p.id, delta);
+    } catch {
+      setAdminMessage('Não foi possível ajustar o estoque. Confira o login e as regras do Firestore.');
+    }
+  };
+
   const handleSeedProducts = async () => {
     try {
       await seedProducts();
@@ -471,8 +511,28 @@ export function App() {
     }
   };
 
+  // Estoque (vem do Firestore em tempo real)
+  const stockOf = (productId: string): number => {
+    const stock = products.find((p) => p.id === productId)?.stock;
+    return typeof stock === 'number' && Number.isFinite(stock) ? stock : 0;
+  };
+
+  const showStockNotice = (message: string) => {
+    setStockNotice(message);
+    window.setTimeout(() => setStockNotice(''), 4500);
+  };
+
   // Funções do Carrinho
   const addToCart = (product: Product) => {
+    const available = stockOf(product.id);
+    if (available <= 0) {
+      showStockNotice(`${product.name}: ${OUT_OF_STOCK_MSG}`);
+      return;
+    }
+    if (getProductQty(product.id) + 1 > available) {
+      showStockNotice(`${product.name}: restam apenas ${available} unidade(s) em estoque.`);
+      return;
+    }
     setCart((prev) => {
       const existing = prev.find((item) => item.product.id === product.id);
       if (existing) {
@@ -485,6 +545,18 @@ export function App() {
   };
 
   const updateQuantity = (productId: string, delta: number) => {
+    if (delta > 0) {
+      const available = stockOf(productId);
+      const name = products.find((p) => p.id === productId)?.name || 'Produto';
+      if (available <= 0) {
+        showStockNotice(`${name}: ${OUT_OF_STOCK_MSG}`);
+        return;
+      }
+      if (getProductQty(productId) + delta > available) {
+        showStockNotice(`${name}: restam apenas ${available} unidade(s) em estoque.`);
+        return;
+      }
+    }
     setCart((prev) =>
       prev
         .map((item) =>
@@ -498,6 +570,7 @@ export function App() {
     return cart.find((item) => item.product.id === productId)?.quantity || 0;
   };
 
+  const cartStockIssues = cart.filter((item) => item.quantity > stockOf(item.product.id));
   const subtotal = cart.reduce((acc, item) => acc + item.product.price * item.quantity, 0);
   const totalItems = cart.reduce((acc, item) => acc + item.quantity, 0);
   const total = subtotal + deliveryFee;
@@ -535,85 +608,102 @@ export function App() {
       return;
     }
 
+    if (cartStockIssues.length > 0) {
+      setCheckoutError('Alguns itens estão sem estoque suficiente. Ajuste o carrinho para continuar.');
+      return;
+    }
+    if (!firebaseReady) {
+      setCheckoutError('Loja indisponível no momento. Tente novamente em instantes.');
+      return;
+    }
+
     setSubmittingOrder(true);
-    const orderId = 'PED-' + Math.floor(1000 + Math.random() * 9000);
     const customerData: CustomerProfile = { ...profile, guestId };
-    const isOnlinePayment = paymentMethod === 'pix' || paymentMethod === 'credit_card';
 
     try {
-      let checkoutUrl: string | undefined;
-
-      if (isOnlinePayment) {
-        checkoutUrl = await createInfinitePayCheckout({
-          orderId,
-          customer: customerData,
-          items: [...cart],
-          deliveryFee,
-          paymentMethod,
-        });
+      // O SERVIDOR confere o estoque, debita e cria o pedido numa única operação segura
+      let placed: Order | null = null;
+      for (let attempt = 0; attempt < 3 && !placed; attempt++) {
+        try {
+          placed = await placeOrderOnServer({
+            orderId: newOrderId(),
+            customer: customerData,
+            items: cart.map((i) => ({ productId: i.product.id, quantity: i.quantity })),
+            deliveryFee,
+            paymentMethod,
+            changeFor: paymentMethod === 'cash' ? changeFor : undefined,
+          });
+        } catch (err) {
+          if (err instanceof OrderError && err.code === 'id_conflict' && attempt < 2) continue;
+          throw err;
+        }
       }
+      if (!placed) throw new Error('Não foi possível registrar o pedido. Tente novamente.');
+      const newOrder: Order = placed;
 
-      const newOrder: Order = {
-        id: orderId,
-        customer: customerData,
-        items: [...cart],
-        subtotal,
-        deliveryFee,
-        total,
-        paymentMethod,
-        changeFor: paymentMethod === 'cash' ? changeFor : undefined,
-        checkoutUrl,
-        expiresAt: isOnlinePayment ? Date.now() + PAYMENT_TIMEOUT_MS : undefined,
-        status: isOnlinePayment ? 'Aguardando Pagamento' : 'Pedido Recebido',
-        createdAt: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
-        createdAtTimestamp: Date.now(),
-      };
-
-      if (firebaseReady) {
-        await createOrderInFirestore(newOrder);
-        // dinheiro: já está confirmado. Pix/cartão: o aviso sai quando o pagamento for conferido.
-        if (newOrder.status === 'Pedido Recebido') void notifyOrder(newOrder.id);
-      }
+      // dinheiro: já está confirmado. Pix/cartão: o aviso sai quando o pagamento for conferido.
+      if (newOrder.status === 'Pedido Recebido') void notifyOrder(newOrder.id);
 
       setGuestOrders((prev) => [newOrder, ...prev]);
       setCart([]);
 
-      if (isOnlinePayment && checkoutUrl) {
-        window.location.href = checkoutUrl;
+      if (newOrder.checkoutUrl) {
+        window.location.href = newOrder.checkoutUrl;
         return;
       }
 
       setActiveTab('orders');
     } catch (err: any) {
-      setCheckoutError(err.message || 'Não foi possível iniciar o pagamento. Tente novamente.');
+      setCheckoutError(err.message || 'Não foi possível finalizar o pedido. Tente novamente.');
     } finally {
       setSubmittingOrder(false);
     }
   };
 
-  // Cancelar pedido aguardando pagamento (remove para o cliente poder fazer um novo)
+  // Cancelar pedido aguardando pagamento (devolve os itens ao estoque)
   const handleCancelOrder = async (order: Order) => {
-    if (!window.confirm(`Deseja cancelar o pedido ${order.id}? Ele será removido e você poderá fazer um novo.`)) {
+    if (!window.confirm(`Deseja cancelar o pedido ${order.id}? Você poderá fazer um novo em seguida.`)) {
       return;
     }
-    setGuestOrders((prev) => prev.filter((o) => o.id !== order.id));
-    if (firebaseReady) {
-      try {
-        await deleteOrderFromFirestore(order.id);
-      } catch {
-        await updateOrderStatusInFirestore(order.id, 'Cancelado').catch(() => {});
-      }
+    try {
+      await cancelOrderOnServer(order.id, 'cancel');
+      setGuestOrders((prev) =>
+        prev.map((o) => (o.id === order.id ? { ...o, status: 'Cancelado' } : o))
+      );
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : 'Não foi possível cancelar o pedido.');
     }
   };
 
   const updateOrderStatus = async (orderId: string, newStatus: OrderStatus) => {
+    const current = [...allOrders, ...guestOrders].find((o) => o.id === orderId);
+    if (
+      current &&
+      (current.status === 'Cancelado' || current.status === 'Expirado') &&
+      newStatus !== current.status
+    ) {
+      setAdminMessage('Pedido cancelado ou expirado não pode ser reaberto. Peça ao cliente para fazer um novo.');
+      return;
+    }
+
+    // Cancelar passa pelo servidor: devolve os itens ao estoque
+    if (newStatus === 'Cancelado' && firebaseReady) {
+      try {
+        await cancelOrderOnServer(orderId, 'admin');
+        setAdminMessage('Pedido cancelado e itens devolvidos ao estoque.');
+      } catch (err) {
+        setAdminMessage(err instanceof Error ? err.message : 'Não foi possível cancelar o pedido.');
+        return;
+      }
+    }
+
     setAllOrders((prev) =>
       prev.map((order) => (order.id === orderId ? { ...order, status: newStatus } : order))
     );
     setGuestOrders((prev) =>
       prev.map((order) => (order.id === orderId ? { ...order, status: newStatus } : order))
     );
-    if (firebaseReady) {
+    if (firebaseReady && newStatus !== 'Cancelado') {
       await updateOrderStatusInFirestore(orderId, newStatus).catch(() => {});
     }
   };
@@ -633,62 +723,62 @@ export function App() {
   const adminFinishedOrders = ordersToShowInAdmin.filter((o) => isFinalStatus(o.status));
 
   const renderAdminOrder = (order: Order) => (
-    <div
-      key={order.id}
-      className="bg-white rounded-3xl p-4 shadow-sm border border-slate-200 space-y-3"
-    >
-      <div className="flex justify-between items-start">
-        <div>
-          <h3 className="font-bold text-sm">
-            {order.id} — {order.customer.name}
-          </h3>
-          <p className="text-xs text-slate-500">
-            WhatsApp: {order.customer.whatsapp} | Sessão: {order.customer.guestId}
-          </p>
-          <p className="text-xs text-slate-600 mt-1">
-            📍 {order.customer.street}, {order.customer.number} (
-            {order.customer.neighborhood}) —{' '}
-            <strong>{order.customer.distanceKm} km</strong>
-          </p>
-          <p className="text-xs text-slate-500 mt-1">
-            Pagamento: <strong>{order.paymentMethod.toUpperCase()}</strong>
-            {order.changeFor ? ` (Troco p/ ${order.changeFor})` : ''}
-          </p>
-        </div>
-        <span className="font-extrabold text-rose-600 text-sm">
-          R$ {order.total.toFixed(2).replace('.', ',')}
-        </span>
-      </div>
+                    <div
+                      key={order.id}
+                      className="bg-white rounded-3xl p-4 shadow-sm border border-slate-200 space-y-3"
+                    >
+                      <div className="flex justify-between items-start">
+                        <div>
+                          <h3 className="font-bold text-sm">
+                            {order.id} — {order.customer.name}
+                          </h3>
+                          <p className="text-xs text-slate-500">
+                            WhatsApp: {order.customer.whatsapp} | Sessão: {order.customer.guestId}
+                          </p>
+                          <p className="text-xs text-slate-600 mt-1">
+                            📍 {order.customer.street}, {order.customer.number} (
+                            {order.customer.neighborhood}) —{' '}
+                            <strong>{order.customer.distanceKm} km</strong>
+                          </p>
+                          <p className="text-xs text-slate-500 mt-1">
+                            Pagamento: <strong>{order.paymentMethod.toUpperCase()}</strong>
+                            {order.changeFor ? ` (Troco p/ ${order.changeFor})` : ''}
+                          </p>
+                        </div>
+                        <span className="font-extrabold text-rose-600 text-sm">
+                          R$ {order.total.toFixed(2).replace('.', ',')}
+                        </span>
+                      </div>
 
-      <div className="bg-slate-50 rounded-2xl p-2.5 text-xs space-y-1">
-        {order.items.map((item) => (
-          <div key={item.product.id} className="flex justify-between">
-            <span>
-              {item.quantity}x {item.product.name}
-            </span>
-            <span>
-              R$ {(item.product.price * item.quantity).toFixed(2).replace('.', ',')}
-            </span>
-          </div>
-        ))}
-      </div>
+                      <div className="bg-slate-50 rounded-2xl p-2.5 text-xs space-y-1">
+                        {order.items.map((item) => (
+                          <div key={item.product.id} className="flex justify-between">
+                            <span>
+                              {item.quantity}x {item.product.name}
+                            </span>
+                            <span>
+                              R$ {(item.product.price * item.quantity).toFixed(2).replace('.', ',')}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
 
-      <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-100">
-        {ADMIN_STATUS_BUTTONS.map((status) => (
-          <button
-            key={status}
-            onClick={() => updateOrderStatus(order.id, status)}
-            className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${
-              order.status === status
-                ? 'bg-emerald-500 text-white'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-            }`}
-          >
-            {status}
-          </button>
-        ))}
-      </div>
-    </div>
+                      <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-100">
+                        {ADMIN_STATUS_BUTTONS.map((status) => (
+                          <button
+                            key={status}
+                            onClick={() => updateOrderStatus(order.id, status)}
+                            className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${
+                              order.status === status
+                                ? 'bg-emerald-500 text-white'
+                                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                            }`}
+                          >
+                            {status}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
   );
 
   return (
@@ -701,12 +791,8 @@ export function App() {
               onClick={() => setActiveTab('shop')}
               className="flex items-center gap-2.5 cursor-pointer"
             >
-              <div className="bg-white/20 p-1 rounded-2xl backdrop-blur-sm overflow-hidden shrink-0">
-                <img
-                  src="/logo-sonho-realizado.png"
-                  alt="Logo Sonho Realizado"
-                  className="w-10 h-10 rounded-xl object-cover"
-                />
+              <div className="bg-white/20 p-2 rounded-2xl backdrop-blur-sm">
+                <Sparkles className="w-6 h-6 text-yellow-200" />
               </div>
               <div>
                 <h1 className="font-extrabold text-lg leading-tight tracking-tight">
@@ -777,7 +863,7 @@ export function App() {
                   Entrega Rápida
                 </span>
                 <h2 className="font-bold text-slate-800 text-sm sm:text-base">
-                  Frete GRÁTIS até 1 km de Muçumago, João Pessoa/PB!
+                  Frete GRÁTIS até 1 km do Bosque Tropical!
                 </h2>
                 <p className="text-xs text-slate-600">
                   Acima de 1 km, apenas R$ 2,00 por km adicional.
@@ -800,6 +886,8 @@ export function App() {
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3.5">
               {filteredProducts.map((product) => {
                 const qty = getProductQty(product.id);
+                const stock = stockOf(product.id);
+                const soldOut = stock <= 0;
                 return (
                   <div
                     key={product.id}
@@ -810,8 +898,18 @@ export function App() {
                         <img
                           src={product.image}
                           alt={product.name}
-                          className="w-full h-full object-cover"
+                          className={`w-full h-full object-cover ${soldOut ? 'grayscale opacity-60' : ''}`}
                         />
+                        {soldOut && (
+                          <span className="absolute bottom-2.5 left-2.5 bg-slate-800 text-white text-[10px] font-bold px-2.5 py-0.5 rounded-full shadow">
+                            Esgotado
+                          </span>
+                        )}
+                        {!soldOut && stock <= 5 && (
+                          <span className="absolute bottom-2.5 left-2.5 bg-amber-500 text-white text-[10px] font-bold px-2.5 py-0.5 rounded-full shadow">
+                            Últimas {stock}
+                          </span>
+                        )}
                         {product.badge && (
                           <span className="absolute top-2.5 left-2.5 bg-rose-500 text-white text-[10px] font-bold px-2.5 py-0.5 rounded-full shadow">
                             {product.badge}
@@ -833,7 +931,15 @@ export function App() {
                         R$ {product.price.toFixed(2).replace('.', ',')}
                       </span>
 
-                      {qty === 0 ? (
+                      {soldOut ? (
+                        <button
+                          onClick={() => addToCart(product)}
+                          className="bg-slate-200 text-slate-500 text-xs font-bold px-3 py-2 rounded-full"
+                          aria-label="Esgotado"
+                        >
+                          Esgotado
+                        </button>
+                      ) : qty === 0 ? (
                         <button
                           onClick={() => addToCart(product)}
                           className="bg-rose-500 hover:bg-rose-600 active:scale-95 text-white p-2 rounded-full shadow-sm transition-all"
@@ -904,6 +1010,13 @@ export function App() {
                         <span className="text-xs font-semibold text-rose-500">
                           R$ {(item.product.price * item.quantity).toFixed(2).replace('.', ',')}
                         </span>
+                        {item.quantity > stockOf(item.product.id) && (
+                          <span className="block text-xs text-rose-600 font-semibold mt-0.5">
+                            {stockOf(item.product.id) <= 0
+                              ? OUT_OF_STOCK_MSG
+                              : `Restam apenas ${stockOf(item.product.id)} em estoque.`}
+                          </span>
+                        )}
                       </div>
                       <div className="flex items-center gap-2 bg-slate-100 rounded-full px-2.5 py-1">
                         <button
@@ -1103,7 +1216,7 @@ export function App() {
 
                   <button
                     type="submit"
-                    disabled={submittingOrder}
+                    disabled={submittingOrder || cartStockIssues.length > 0}
                     className="w-full mt-3 bg-gradient-to-r from-rose-500 to-orange-500 hover:opacity-95 disabled:opacity-50 text-white font-bold py-3.5 rounded-full shadow-lg shadow-rose-200 flex items-center justify-center gap-2 text-sm"
                   >
                     <span>
@@ -1456,7 +1569,34 @@ export function App() {
                       <p className="text-xs text-slate-500">
                         R$ {p.price.toFixed(2).replace('.', ',')}
                         {!p.available && ' · Indisponível'}
+                        {(p.stock ?? 0) <= 0 && ' · Esgotado'}
                       </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 bg-slate-100 rounded-full px-2 py-1">
+                      <button
+                        type="button"
+                        onClick={() => handleAdjustStock(p, -1)}
+                        aria-label="Diminuir estoque"
+                        className="text-slate-600"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                      <span
+                        className={`text-xs font-bold min-w-[20px] text-center ${
+                          (p.stock ?? 0) <= 0 ? 'text-rose-600' : 'text-slate-800'
+                        }`}
+                        title="Estoque"
+                      >
+                        {p.stock ?? 0}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleAdjustStock(p, 1)}
+                        aria-label="Aumentar estoque"
+                        className="text-slate-600"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                     <button
                       type="button"
@@ -1610,6 +1750,17 @@ export function App() {
               )}
             </div>
 
+            <label className="block text-xs font-semibold text-slate-500">
+              Estoque (unidades disponíveis)
+              <input
+                type="text"
+                inputMode="numeric"
+                value={productDraft.stock}
+                onChange={(e) => setDraft({ stock: e.target.value.replace(/\D/g, '') })}
+                placeholder="0"
+                className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-sm text-slate-800"
+              />
+            </label>
             <input
               type="text"
               maxLength={30}
@@ -1634,6 +1785,16 @@ export function App() {
               {savingProduct ? 'Salvando...' : 'Salvar produto'}
             </button>
           </form>
+        </div>
+      )}
+
+      {/* Aviso de estoque */}
+      {stockNotice && (
+        <div
+          role="alert"
+          className="fixed top-24 inset-x-3 z-50 max-w-md mx-auto bg-slate-800 text-white text-sm font-semibold rounded-2xl px-4 py-3 shadow-xl text-center"
+        >
+          {stockNotice}
         </div>
       )}
 

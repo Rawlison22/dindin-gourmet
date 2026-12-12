@@ -10,6 +10,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     image: 'https://images.unsplash.com/photo-1563805042-7684c019e1cb?auto=format&fit=crop&w=600&q=80',
     badge: 'Mais Vendido',
     available: true,
+    stock: 20,
   },
   {
     id: '2',
@@ -20,6 +21,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     image: 'https://images.unsplash.com/photo-1572490122747-3968b75cc699?auto=format&fit=crop&w=600&q=80',
     badge: 'Top 2',
     available: true,
+    stock: 20,
   },
   {
     id: '3',
@@ -29,6 +31,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     category: 'Gourmet',
     image: 'https://images.unsplash.com/photo-1497034825429-c343d7c6a68f?auto=format&fit=crop&w=600&q=80',
     available: true,
+    stock: 20,
   },
   {
     id: '4',
@@ -38,6 +41,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     category: 'Caseiro',
     image: 'https://images.unsplash.com/photo-1501443762994-82bd5dace89a?auto=format&fit=crop&w=600&q=80',
     available: true,
+    stock: 20,
   },
   {
     id: '5',
@@ -47,6 +51,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     category: 'Caseiro',
     image: 'https://images.unsplash.com/photo-1551024601-bec78aea704b?auto=format&fit=crop&w=600&q=80',
     available: true,
+    stock: 20,
   },
   {
     id: '6',
@@ -57,6 +62,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     image: 'https://images.unsplash.com/photo-1516559828984-fb3b99548b21?auto=format&fit=crop&w=600&q=80',
     badge: 'Economize R$ 6',
     available: true,
+    stock: 20,
   },
   {
     id: '7',
@@ -66,5 +72,6 @@ export const INITIAL_PRODUCTS: Product[] = [
     category: 'Adicionais',
     image: 'https://images.unsplash.com/photo-1606313564200-e75d5e30476c?auto=format&fit=crop&w=600&q=80',
     available: true,
+    stock: 20,
   },
 ];

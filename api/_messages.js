@@ -15,9 +15,13 @@ const list = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boole
 export function buildAlert(order) {
   const c = order.customer || {};
   const phone = normalizePhone(c.whatsapp);
-  const late = order.paidAfterExpiry
-    ? '\n⚠ ATENÇÃO: o pagamento caiu DEPOIS do prazo do pedido. Confira antes de entregar.\n'
-    : '';
+  const late =
+    (order.paidAfterExpiry
+      ? '\n⚠ ATENÇÃO: o pagamento caiu DEPOIS do prazo do pedido. Confira antes de entregar.\n'
+      : '') +
+    (order.stockShortage
+      ? '\n⚠ ESTOQUE INSUFICIENTE para este pedido pago. Reponha ou combine com o cliente.\n'
+      : '');
   const pay =
     order.paymentMethod === 'cash'
       ? `dinheiro na entrega${order.changeFor ? `, troco para ${order.changeFor}` : ''}`

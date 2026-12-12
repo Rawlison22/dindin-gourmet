@@ -14,7 +14,12 @@ export async function processOrder(deps, orderId, { transactionNsu = '', slug = 
     const patch = { paidVerified: true, paidAt: new Date().toISOString() };
     if (['Aguardando Pagamento', 'Expirado', 'Cancelado'].includes(order.status)) {
       patch.status = 'Pedido Recebido';
-      if (order.status !== 'Aguardando Pagamento') patch.paidAfterExpiry = true;
+      if (order.status !== 'Aguardando Pagamento') {
+        // pagou depois de expirar/cancelar: o estoque já tinha voltado, então tira de novo
+        patch.paidAfterExpiry = true;
+        const r = await deps.reclaimStock(orderId);
+        if (r.shortage) patch.stockShortage = true;
+      }
     }
     await deps.updateOrder(orderId, patch);
     order = { ...order, ...patch };
