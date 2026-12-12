@@ -27,7 +27,8 @@ import {
   XCircle,
   ImagePlus
 } from 'lucide-react';
-import type { Product, CartItem, CustomerProfile, Order, OrderStatus } from './types';
+import type { Product, ProductComponent, CartItem, CustomerProfile, Order, OrderStatus } from './types';
+import { OUT_OF_STOCK_MSG, checkCart, comboIncludes, isCombo, unitsAvailable } from './stock';
 import { INITIAL_PRODUCTS } from './data/mockProducts';
 import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import type { User } from 'firebase/auth';
@@ -63,7 +64,6 @@ type Consent = 'accepted' | 'declined' | null;
 type Theme = 'light' | 'dark';
 
 const ADMIN_UID = import.meta.env.VITE_ADMIN_UID as string | undefined;
-const OUT_OF_STOCK_MSG = 'Estoque zerado, favor aguardar reposição.';
 const expireRequested = new Set<string>(); // evita pedir a mesma expiração várias vezes
 
 const newOrderId = () => 'PED-' + Math.random().toString(36).slice(2, 8).toUpperCase().padEnd(6, '0');
@@ -80,6 +80,8 @@ interface ProductDraft {
   available: boolean;
   stock: string;
   previousStock?: number;
+  isCombo: boolean;
+  components: Record<string, string>; // id do dindin -> quantidade por combo
 }
 
 const emptyDraft = (): ProductDraft => ({
@@ -90,6 +92,8 @@ const emptyDraft = (): ProductDraft => ({
   badge: '',
   available: true,
   stock: '0',
+  isCombo: false,
+  components: {},
 });
 
 function readSaved<T>(key: string, allowed: boolean, fallback: T): T {
@@ -381,6 +385,8 @@ export function App() {
       available: p.available,
       stock: String(p.stock ?? 0),
       previousStock: p.stock ?? 0,
+      isCombo: isCombo(p),
+      components: Object.fromEntries((p.components ?? []).map((c) => [c.productId, String(c.quantity)])),
     });
   };
 
@@ -454,7 +460,18 @@ export function App() {
       setAdminMessage('Informe um nome e um preço válido.');
       return;
     }
-    const stock = Math.floor(Number(productDraft.stock || '0'));
+    // combo não tem estoque próprio: ele usa o estoque dos dindins que o compõem
+    let components: ProductComponent[] | undefined;
+    if (productDraft.isCombo) {
+      components = Object.entries(productDraft.components)
+        .map(([productId, q]) => ({ productId, quantity: Math.floor(Number(q)) }))
+        .filter((c) => Number.isFinite(c.quantity) && c.quantity > 0 && c.quantity <= 99);
+      if (components.length === 0) {
+        setAdminMessage('Escolha pelo menos um dindin e a quantidade dele no combo.');
+        return;
+      }
+    }
+    const stock = productDraft.isCombo ? 0 : Math.floor(Number(productDraft.stock || '0'));
     if (!Number.isFinite(stock) || stock < 0 || stock > 100000) {
       setAdminMessage('Informe um estoque válido (0 ou mais).');
       return;
@@ -466,11 +483,12 @@ export function App() {
         name: productDraft.name.trim(),
         description: productDraft.description.trim(),
         price: Math.round(price * 100) / 100,
-        category: 'Gourmet',
+        category: productDraft.isCombo ? 'Combos' : 'Gourmet',
         image: productDraft.image.trim() || DEFAULT_IMAGE,
         badge: productDraft.badge.trim() || undefined,
         available: productDraft.available,
         stock,
+        components,
         previousStock: productDraft.previousStock,
       });
       setProductDraft(null);
@@ -513,8 +531,17 @@ export function App() {
 
   // Estoque (vem do Firestore em tempo real)
   const stockOf = (productId: string): number => {
-    const stock = products.find((p) => p.id === productId)?.stock;
-    return typeof stock === 'number' && Number.isFinite(stock) ? stock : 0;
+    const product = products.find((p) => p.id === productId);
+    return product ? unitsAvailable(product, products) : 0;
+  };
+
+  // O que o carrinho ficaria se mudássemos a quantidade deste item (para conferir ANTES de mudar)
+  const cartLinesWith = (productId: string, delta: number) => {
+    const lines = cart.map((i) => ({ productId: i.product.id, quantity: i.quantity }));
+    const idx = lines.findIndex((l) => l.productId === productId);
+    if (idx >= 0) lines[idx] = { ...lines[idx], quantity: lines[idx].quantity + delta };
+    else lines.push({ productId, quantity: delta });
+    return lines.filter((l) => l.quantity > 0);
   };
 
   const showStockNotice = (message: string) => {
@@ -524,13 +551,9 @@ export function App() {
 
   // Funções do Carrinho
   const addToCart = (product: Product) => {
-    const available = stockOf(product.id);
-    if (available <= 0) {
-      showStockNotice(`${product.name}: ${OUT_OF_STOCK_MSG}`);
-      return;
-    }
-    if (getProductQty(product.id) + 1 > available) {
-      showStockNotice(`${product.name}: restam apenas ${available} unidade(s) em estoque.`);
+    const check = checkCart(cartLinesWith(product.id, 1), products);
+    if (!check.ok) {
+      showStockNotice(check.message);
       return;
     }
     setCart((prev) => {
@@ -546,14 +569,9 @@ export function App() {
 
   const updateQuantity = (productId: string, delta: number) => {
     if (delta > 0) {
-      const available = stockOf(productId);
-      const name = products.find((p) => p.id === productId)?.name || 'Produto';
-      if (available <= 0) {
-        showStockNotice(`${name}: ${OUT_OF_STOCK_MSG}`);
-        return;
-      }
-      if (getProductQty(productId) + delta > available) {
-        showStockNotice(`${name}: restam apenas ${available} unidade(s) em estoque.`);
+      const check = checkCart(cartLinesWith(productId, delta), products);
+      if (!check.ok) {
+        showStockNotice(check.message);
         return;
       }
     }
@@ -570,7 +588,10 @@ export function App() {
     return cart.find((item) => item.product.id === productId)?.quantity || 0;
   };
 
-  const cartStockIssues = cart.filter((item) => item.quantity > stockOf(item.product.id));
+  const cartProblem = checkCart(
+    cart.map((i) => ({ productId: i.product.id, quantity: i.quantity })),
+    products
+  );
   const subtotal = cart.reduce((acc, item) => acc + item.product.price * item.quantity, 0);
   const totalItems = cart.reduce((acc, item) => acc + item.quantity, 0);
   const total = subtotal + deliveryFee;
@@ -608,8 +629,8 @@ export function App() {
       return;
     }
 
-    if (cartStockIssues.length > 0) {
-      setCheckoutError('Alguns itens estão sem estoque suficiente. Ajuste o carrinho para continuar.');
+    if (!cartProblem.ok) {
+      setCheckoutError(cartProblem.message);
       return;
     }
     if (!firebaseReady) {
@@ -923,6 +944,11 @@ export function App() {
                         <p className="text-xs text-slate-500 line-clamp-2 mt-1 leading-relaxed">
                           {product.description}
                         </p>
+                        {isCombo(product) && (
+                          <p className="text-[11px] text-rose-600 font-semibold mt-1 line-clamp-2">
+                            Inclui: {comboIncludes(product, products)}
+                          </p>
+                        )}
                       </div>
                     </div>
 
@@ -1191,6 +1217,9 @@ export function App() {
                   )}
                 </div>
 
+                {!cartProblem.ok && (
+                  <p className="text-xs text-rose-600 font-semibold text-center">{cartProblem.message}</p>
+                )}
                 {checkoutError && (
                   <p className="text-xs text-rose-600 font-semibold text-center">{checkoutError}</p>
                 )}
@@ -1216,7 +1245,7 @@ export function App() {
 
                   <button
                     type="submit"
-                    disabled={submittingOrder || cartStockIssues.length > 0}
+                    disabled={submittingOrder || !cartProblem.ok}
                     className="w-full mt-3 bg-gradient-to-r from-rose-500 to-orange-500 hover:opacity-95 disabled:opacity-50 text-white font-bold py-3.5 rounded-full shadow-lg shadow-rose-200 flex items-center justify-center gap-2 text-sm"
                   >
                     <span>
@@ -1569,9 +1598,15 @@ export function App() {
                       <p className="text-xs text-slate-500">
                         R$ {p.price.toFixed(2).replace('.', ',')}
                         {!p.available && ' · Indisponível'}
-                        {(p.stock ?? 0) <= 0 && ' · Esgotado'}
+                        {unitsAvailable(p, products) <= 0 && ' · Esgotado'}
+                        {isCombo(p) && ' · Combo'}
                       </p>
                     </div>
+                    {isCombo(p) ? (
+                      <span className="text-xs font-bold text-slate-600 bg-slate-100 rounded-full px-2.5 py-1 whitespace-nowrap">
+                        {unitsAvailable(p, products)} combo(s)
+                      </span>
+                    ) : (
                     <div className="flex items-center gap-1.5 bg-slate-100 rounded-full px-2 py-1">
                       <button
                         type="button"
@@ -1598,6 +1633,7 @@ export function App() {
                         <Plus className="w-3.5 h-3.5" />
                       </button>
                     </div>
+                    )}
                     <button
                       type="button"
                       onClick={() => openEditProduct(p)}
@@ -1750,17 +1786,56 @@ export function App() {
               )}
             </div>
 
-            <label className="block text-xs font-semibold text-slate-500">
-              Estoque (unidades disponíveis)
+            <label className="flex items-center gap-2 text-sm text-slate-600">
               <input
-                type="text"
-                inputMode="numeric"
-                value={productDraft.stock}
-                onChange={(e) => setDraft({ stock: e.target.value.replace(/\D/g, '') })}
-                placeholder="0"
-                className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-sm text-slate-800"
+                type="checkbox"
+                checked={productDraft.isCombo}
+                onChange={(e) => setDraft({ isCombo: e.target.checked })}
               />
+              Este produto é um combo (usa o estoque dos dindins)
             </label>
+
+            {productDraft.isCombo ? (
+              <div className="rounded-2xl border border-slate-200 p-3 space-y-2">
+                <p className="text-xs font-semibold text-slate-500">
+                  Quantas unidades de cada dindin entram em 1 combo? (deixe 0 nos que não entram)
+                </p>
+                {products
+                  .filter((p) => !isCombo(p) && p.id !== productDraft.id)
+                  .map((p) => (
+                    <div key={p.id} className="flex items-center justify-between gap-3">
+                      <span className="text-sm text-slate-700 truncate">{p.name}</span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={productDraft.components[p.id] ?? '0'}
+                        onChange={(e) =>
+                          setDraft({
+                            components: {
+                              ...productDraft.components,
+                              [p.id]: e.target.value.replace(/\D/g, '').slice(0, 2),
+                            },
+                          })
+                        }
+                        className="w-14 text-center bg-slate-50 border border-slate-200 rounded-xl px-2 py-1.5 text-sm text-slate-800"
+                        aria-label={`Quantidade de ${p.name} no combo`}
+                      />
+                    </div>
+                  ))}
+              </div>
+            ) : (
+              <label className="block text-xs font-semibold text-slate-500">
+                Estoque (unidades disponíveis)
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={productDraft.stock}
+                  onChange={(e) => setDraft({ stock: e.target.value.replace(/\D/g, '') })}
+                  placeholder="0"
+                  className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-sm text-slate-800"
+                />
+              </label>
+            )}
             <input
               type="text"
               maxLength={30}

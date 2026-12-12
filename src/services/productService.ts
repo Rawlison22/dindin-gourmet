@@ -12,12 +12,13 @@ import {
 import type { Unsubscribe } from 'firebase/firestore';
 import { db } from '../firebase';
 import { INITIAL_PRODUCTS } from '../data/mockProducts';
-import type { Product } from '../types';
+import type { Product, ProductComponent } from '../types';
 
 export type ProductInput = Omit<Product, 'id' | 'badge' | 'stock'> & {
   id?: string;
   badge?: string;
   stock: number;
+  components?: ProductComponent[];
   previousStock?: number; // estoque que o admin via ao abrir o formulário (para ajustar sem sobrescrever vendas)
 };
 
@@ -25,6 +26,7 @@ function toData(input: Omit<ProductInput, 'id' | 'previousStock'>) {
   const { badge, ...rest } = input;
   const data: Record<string, unknown> = { ...rest };
   if (badge) data.badge = badge; // o Firestore não aceita "undefined"
+  if (!input.components?.length) delete data.components;
   return data;
 }
 
@@ -58,11 +60,12 @@ export async function saveProduct(input: ProductInput): Promise<void> {
   }
   // produto existente: o estoque é ajustado pela DIFERENÇA, assim uma venda que aconteceu
   // enquanto o formulário estava aberto não é apagada
-  const { stock, badge, ...fields } = rest;
+  const { stock, badge, components, ...fields } = rest;
   const delta = stock - (previousStock ?? stock);
   await updateDoc(doc(db, 'products', id), {
     ...fields,
     badge: badge ? badge : deleteField(),
+    components: components?.length ? components : deleteField(),
     stock: increment(delta),
   });
 }
