@@ -51,6 +51,7 @@ import {
 } from './services/orderService';
 import { notifyOrder } from './services/notifyService';
 import { ADMIN_STATUS_BUTTONS, isFinalStatus, normalizeOrder } from './orderStatus';
+import { FeedbackModal } from './components/FeedbackModal';
 
 const CONSENT_KEY = 'dindin_cookie_consent';
 const SAVED_KEYS = [
@@ -181,6 +182,7 @@ export function App() {
   const [productsError, setProductsError] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [cart, setCart] = useState<CartItem[]>([]);
+  const [isFeedbackOpen, setIsFeedbackOpen] = useState(false);
 
   // Perfil salvo do cliente
   const [profile, setProfile] = useState<CustomerProfile>(() =>
@@ -199,6 +201,7 @@ export function App() {
   );
 
   // Frete e Checkout
+  const [pickupMode, setPickupMode] = useState<boolean>(false);
   const [deliveryFee, setDeliveryFee] = useState<number>(0);
   const [loadingCep, setLoadingCep] = useState<boolean>(false);
   const [cepError, setCepError] = useState<string>('');
@@ -609,8 +612,20 @@ export function App() {
   const totalItems = cart.reduce((acc, item) => acc + item.quantity, 0);
   const total = subtotal + deliveryFee;
 
+  const handleTogglePickup = (isPickup: boolean) => {
+    setPickupMode(isPickup);
+    setCepError('');
+    setCheckoutError('');
+    if (isPickup) {
+      setDeliveryFee(0);
+    } else if (cepCalculated) {
+      void handleCalculateCep();
+    }
+  };
+
   // Cálculo de Frete
   const handleCalculateCep = async () => {
+    if (pickupMode) return;
     setCepError('');
     setLoadingCep(true);
     try {
@@ -637,8 +652,13 @@ export function App() {
     e.preventDefault();
     setCheckoutError('');
 
-    if (!profile.name || !profile.whatsapp || !cepCalculated || !profile.number) {
-      setCheckoutError('Preencha seu nome, WhatsApp, calcule o CEP e informe o número da casa.');
+    if (!profile.name || !profile.whatsapp) {
+      setCheckoutError('Preencha seu nome e WhatsApp.');
+      return;
+    }
+
+    if (!pickupMode && (!cepCalculated || !profile.number)) {
+      setCheckoutError('Calcule o CEP e informe o número da casa, ou selecione "Vou fazer retirada".');
       return;
     }
 
@@ -652,7 +672,17 @@ export function App() {
     }
 
     setSubmittingOrder(true);
-    const customerData: CustomerProfile = { ...profile, guestId };
+    const customerData: CustomerProfile = pickupMode
+      ? {
+          ...profile,
+          guestId,
+          street: 'Retirada no local — Cond. Bosque Tropical',
+          neighborhood: 'Muçumago',
+          city: 'João Pessoa - PB',
+          number: profile.number || 'Retirada',
+          distanceKm: 0,
+        }
+      : { ...profile, guestId };
 
     try {
       // O SERVIDOR confere o estoque, debita e cria o pedido numa única operação segura
@@ -663,7 +693,7 @@ export function App() {
             orderId: newOrderId(),
             customer: customerData,
             items: cart.map((i) => ({ productId: i.product.id, quantity: i.quantity })),
-            deliveryFee,
+            deliveryFee: pickupMode ? 0 : deliveryFee,
             paymentMethod,
             changeFor: paymentMethod === 'cash' ? changeFor : undefined,
           });
@@ -922,6 +952,17 @@ export function App() {
               <Truck className="w-10 h-10 text-orange-500 shrink-0" />
             </div>
 
+            {/* Botão para abrir a central de erros e feedbacks */}
+            <div className="flex justify-center pt-1">
+              <button
+                type="button"
+                onClick={() => setIsFeedbackOpen(true)}
+                className="inline-flex items-center gap-2 bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 font-bold text-xs px-4 py-2.5 rounded-full shadow-xs active:scale-95 transition-all"
+              >
+                <span>Identificou algum erro?, nos informe</span>
+              </button>
+            </div>
+
             {productsLoading && (
               <p className="text-center text-sm text-slate-500 py-6">Carregando cardápio...</p>
             )}
@@ -1123,62 +1164,107 @@ export function App() {
                     />
                   </div>
 
-                  {/* Cálculo de CEP */}
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      required
-                      maxLength={9}
-                      placeholder="Digite seu CEP (ex: 58064-000)"
-                      value={profile.cep}
-                      onChange={(e) => setProfile({ ...profile, cep: e.target.value })}
-                      className="flex-1 bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-rose-400"
-                    />
+                  {/* Opção Entrega ou Retirada */}
+                  <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
-                      onClick={handleCalculateCep}
-                      disabled={loadingCep}
-                      className="bg-slate-800 hover:bg-slate-900 text-white font-semibold px-4 py-2.5 rounded-2xl text-xs transition-colors"
+                      onClick={() => handleTogglePickup(false)}
+                      className={`py-2.5 px-3 rounded-2xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                        !pickupMode
+                          ? 'border-rose-500 bg-rose-50 text-rose-700'
+                          : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                      }`}
                     >
-                      {loadingCep ? 'Calculando...' : 'Calcular Frete'}
+                      <Truck className="w-4 h-4" />
+                      <span>Calcular Frete</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleTogglePickup(true)}
+                      className={`py-2.5 px-3 rounded-2xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                        pickupMode
+                          ? 'border-emerald-500 bg-emerald-50 text-emerald-800'
+                          : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Store className="w-4 h-4" />
+                      <span>Vou fazer retirada</span>
                     </button>
                   </div>
 
-                  {cepError && <p className="text-xs text-rose-500 font-medium">{cepError}</p>}
-
-                  {cepCalculated && (
-                    <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3 space-y-2">
+                  {pickupMode ? (
+                    <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3 space-y-1">
                       <div className="flex items-center justify-between text-xs">
                         <span className="font-bold text-emerald-800">
-                          Distância: {profile.distanceKm} km do Bosque Tropical
+                          Retirada no local — Frete zerado
                         </span>
-                        <span className="font-extrabold text-emerald-700">
-                          {deliveryFee === 0
-                            ? 'FRETE GRÁTIS'
-                            : `Taxa: R$ ${deliveryFee.toFixed(2).replace('.', ',')}`}
-                        </span>
+                        <span className="font-extrabold text-emerald-700">FRETE GRÁTIS</span>
                       </div>
                       <p className="text-xs text-emerald-700">
-                        {profile.street}, {profile.neighborhood} - {profile.city}
+                        Cond. Bosque Tropical, Muçumago, João Pessoa/PB. Sem necessidade de calcular frete.
                       </p>
-                      <div className="grid grid-cols-2 gap-2 pt-1">
+                    </div>
+                  ) : (
+                    <>
+                      {/* Cálculo de CEP */}
+                      <div className="flex gap-2">
                         <input
                           type="text"
                           required
-                          placeholder="Número da Casa/Apto"
-                          value={profile.number}
-                          onChange={(e) => setProfile({ ...profile, number: e.target.value })}
-                          className="bg-white border border-emerald-200 rounded-xl px-3 py-2 text-xs focus:outline-none"
+                          maxLength={9}
+                          placeholder="Digite seu CEP (ex: 58064-000)"
+                          value={profile.cep}
+                          onChange={(e) => setProfile({ ...profile, cep: e.target.value })}
+                          className="flex-1 bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-rose-400"
                         />
-                        <input
-                          type="text"
-                          placeholder="Ponto de referência / Bloco"
-                          value={profile.complement}
-                          onChange={(e) => setProfile({ ...profile, complement: e.target.value })}
-                          className="bg-white border border-emerald-200 rounded-xl px-3 py-2 text-xs focus:outline-none"
-                        />
+                        <button
+                          type="button"
+                          onClick={handleCalculateCep}
+                          disabled={loadingCep}
+                          className="bg-slate-800 hover:bg-slate-900 text-white font-semibold px-4 py-2.5 rounded-2xl text-xs transition-colors"
+                        >
+                          {loadingCep ? 'Calculando...' : 'Calcular Frete'}
+                        </button>
                       </div>
-                    </div>
+
+                      {cepError && <p className="text-xs text-rose-500 font-medium">{cepError}</p>}
+
+                      {cepCalculated && (
+                        <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3 space-y-2">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-bold text-emerald-800">
+                              Distância: {profile.distanceKm} km do Bosque Tropical
+                            </span>
+                            <span className="font-extrabold text-emerald-700">
+                              {deliveryFee === 0
+                                ? 'FRETE GRÁTIS'
+                                : `Taxa: R$ ${deliveryFee.toFixed(2).replace('.', ',')}`}
+                            </span>
+                          </div>
+                          <p className="text-xs text-emerald-700">
+                            {profile.street}, {profile.neighborhood} - {profile.city}
+                          </p>
+                          <div className="grid grid-cols-2 gap-2 pt-1">
+                            <input
+                              type="text"
+                              required
+                              placeholder="Número da Casa/Apto"
+                              value={profile.number}
+                              onChange={(e) => setProfile({ ...profile, number: e.target.value })}
+                              className="bg-white border border-emerald-200 rounded-xl px-3 py-2 text-xs focus:outline-none"
+                            />
+                            <input
+                              type="text"
+                              placeholder="Ponto de referência / Bloco"
+                              value={profile.complement}
+                              onChange={(e) => setProfile({ ...profile, complement: e.target.value })}
+                              className="bg-white border border-emerald-200 rounded-xl px-3 py-2 text-xs focus:outline-none"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
 
@@ -1260,9 +1346,13 @@ export function App() {
                     <span>R$ {subtotal.toFixed(2).replace('.', ',')}</span>
                   </div>
                   <div className="flex justify-between text-xs text-slate-500">
-                    <span>Taxa de Entrega ({profile.distanceKm} km)</span>
                     <span>
-                      {deliveryFee === 0
+                      {pickupMode
+                        ? 'Modalidade: Retirada no local'
+                        : `Taxa de Entrega (${profile.distanceKm} km)`}
+                    </span>
+                    <span>
+                      {pickupMode || deliveryFee === 0
                         ? 'Grátis'
                         : `R$ ${deliveryFee.toFixed(2).replace('.', ',')}`}
                     </span>
@@ -1965,6 +2055,12 @@ export function App() {
           </button>
         </div>
       </nav>
+
+      <FeedbackModal
+        open={isFeedbackOpen}
+        onClose={() => setIsFeedbackOpen(false)}
+        defaultName={profile.name}
+      />
     </div>
   );
 }

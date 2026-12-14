@@ -97,3 +97,28 @@ export async function sendAlert(order) {
   if (results.length === 0) return { ok: false, error: 'nenhum_canal_configurado' };
   return { ok: results.some((r) => r.ok) };
 }
+
+export async function sendFeedbackEmail({ subject, text, attachments = [] }) {
+  const user = process.env.GMAIL_USER;
+  const pass = process.env.GMAIL_APP_PASSWORD;
+  const fallbackList = list(process.env.NOTIFY_EMAILS);
+  const target = process.env.FEEDBACK_EMAIL || 'luanrawlison22@gmail.com';
+  const recipients = Array.from(new Set([target, ...fallbackList])).filter(Boolean);
+  if (!user || !pass || recipients.length === 0) {
+    return { ok: false, error: 'email_nao_configurado' };
+  }
+  try {
+    const transport = nodemailer.createTransport({ service: 'gmail', auth: { user, pass } });
+    await transport.sendMail({
+      from: `"Sonho Realizado - Feedbacks" <${user}>`,
+      to: recipients.join(', '),
+      subject,
+      text,
+      attachments,
+    });
+    return { ok: true };
+  } catch (err) {
+    console.error('email feedback falhou', err instanceof Error ? err.message : err);
+    return { ok: false, error: 'falha_envio_email' };
+  }
+}
