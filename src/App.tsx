@@ -699,12 +699,12 @@ export function App() {
     e.preventDefault();
     setCheckoutError('');
 
-    if (!profile.name || !profile.whatsapp) {
-      setCheckoutError('Preencha seu nome e WhatsApp.');
+    if (!profile.name.trim() || !profile.whatsapp.trim()) {
+      setCheckoutError('Preencha seu nome e número de WhatsApp.');
       return;
     }
 
-    if (!pickupMode && (!cepCalculated || !profile.number)) {
+    if (!pickupMode && (!cepCalculated || !profile.number.trim())) {
       setCheckoutError('Calcule o CEP e informe o número da casa, ou selecione "Vou fazer retirada".');
       return;
     }
@@ -722,14 +722,22 @@ export function App() {
     const customerData: CustomerProfile = pickupMode
       ? {
           ...profile,
+          name: profile.name.trim(),
+          whatsapp: profile.whatsapp.trim(),
           guestId,
           street: 'Retirada no local — Cond. Bosque Tropical',
           neighborhood: 'Muçumago',
           city: 'João Pessoa - PB',
-          number: profile.number || 'Retirada',
+          number: 'Retirada',
           distanceKm: 0,
         }
-      : { ...profile, guestId };
+      : {
+          ...profile,
+          name: profile.name.trim(),
+          whatsapp: profile.whatsapp.trim(),
+          number: profile.number.trim(),
+          guestId,
+        };
 
     try {
       // O SERVIDOR confere o estoque, debita e cria o pedido numa única operação segura
@@ -1204,7 +1212,8 @@ export function App() {
                 {/* Dados do Cliente e Entrega */}
                 <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-3">
                   <h3 className="font-bold text-sm text-slate-800 flex items-center gap-1.5">
-                    <MapPin className="w-4 h-4 text-rose-500" /> Entrega & Identificação Rápida
+                    <MapPin className="w-4 h-4 text-rose-500" />{' '}
+                    {pickupMode ? 'Identificação para Retirada' : 'Entrega & Identificação Rápida'}
                   </h3>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1264,7 +1273,7 @@ export function App() {
                         <span className="font-extrabold text-emerald-700">FRETE GRÁTIS</span>
                       </div>
                       <p className="text-xs text-emerald-700">
-                        Cond. Bosque Tropical, Muçumago, João Pessoa/PB. Sem necessidade de calcular frete.
+                        Cond. Bosque Tropical, Muçumago, João Pessoa/PB. Apenas nome e número são obrigatórios.
                       </p>
                     </div>
                   ) : (
@@ -1273,7 +1282,7 @@ export function App() {
                       <div className="flex gap-2">
                         <input
                           type="text"
-                          required
+                          required={!pickupMode}
                           maxLength={9}
                           placeholder="Digite seu CEP (ex: 58064-000)"
                           value={profile.cep}
@@ -1310,7 +1319,7 @@ export function App() {
                           <div className="grid grid-cols-2 gap-2 pt-1">
                             <input
                               type="text"
-                              required
+                              required={!pickupMode}
                               placeholder="Número da Casa/Apto"
                               value={profile.number}
                               onChange={(e) => setProfile({ ...profile, number: e.target.value })}
