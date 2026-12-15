@@ -1,0 +1,68 @@
+import crypto from 'node:crypto';
+import { getDb, readBody, clean, isOrderId, verifyAdmin } from './_lib.js';
+import { sendOrderStatusPush } from './_push.js';
+
+const ALLOWED_STATUSES = new Set([
+  'Pedido Recebido',
+  'Separado para Entrega',
+  'Saiu para Entrega',
+  'Pronto para Retirada',
+  'Entregue',
+  'Cancelado',
+]);
+
+export default async function handler(req, res) {
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Método não permitido.' });
+
+  try {
+    const body = readBody(req);
+    const action = clean(body.action, 20);
+
+    // 1. Cliente salva/atualiza a assinatura push do aparelho
+    if (action === 'subscribe') {
+      const guestId = clean(body.guestId, 40);
+      const sub = body.subscription;
+      if (!guestId || !sub || typeof sub.endpoint !== 'string' || !sub.keys?.p256dh || !sub.keys?.auth) {
+        return res.status(400).json({ error: 'Assinatura push inválida.' });
+      }
+
+      const docId = crypto.createHash('sha256').update(sub.endpoint).digest('hex').slice(0, 32);
+      await getDb()
+        .collection('push_subscriptions')
+        .doc(docId)
+        .set({
+          guestId,
+          subscription: {
+            endpoint: sub.endpoint,
+            keys: {
+              p256dh: String(sub.keys.p256dh),
+              auth: String(sub.keys.auth),
+            },
+          },
+          updatedAt: Date.now(),
+        });
+
+      return res.status(200).json({ ok: true });
+    }
+
+    // 2. Admin dispara notificação push ao atualizar status do pedido
+    if (action === 'notify-status') {
+      const isAdmin = await verifyAdmin(req.headers.authorization);
+      if (!isAdmin) return res.status(403).json({ error: 'Acesso negado.' });
+
+      const orderId = clean(body.orderId, 40);
+      const status = clean(body.status, 40);
+      if (!isOrderId(orderId) || !ALLOWED_STATUSES.has(status)) {
+        return res.status(400).json({ error: 'Pedido ou status inválido.' });
+      }
+
+      const result = await sendOrderStatusPush(orderId, status);
+      return res.status(200).json(result);
+    }
+
+    return res.status(400).json({ error: 'Ação inválida.' });
+  } catch (err) {
+    console.error('api/push', err);
+    return res.status(500).json({ error: 'Erro interno nas notificações push.' });
+  }
+}

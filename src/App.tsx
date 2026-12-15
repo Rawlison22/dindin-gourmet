@@ -24,7 +24,9 @@ import {
   ExternalLink,
   AlertTriangle,
   XCircle,
-  ImagePlus
+  ImagePlus,
+  Bell,
+  Download,
 } from 'lucide-react';
 import type { Product, ProductComponent, CartItem, CustomerProfile, Order, OrderStatus } from './types';
 import { OUT_OF_STOCK_MSG, checkCart, comboIncludes, isCombo, unitsAvailable } from './stock';
@@ -50,6 +52,13 @@ import {
   OrderError,
 } from './services/orderService';
 import { notifyOrder } from './services/notifyService';
+import {
+  enablePushForGuest,
+  isPushSupported,
+  registerServiceWorker,
+  sendPushStatusUpdate,
+  syncExistingPushSubscription,
+} from './services/pushService';
 import { ADMIN_STATUS_BUTTONS, isFinalStatus, normalizeOrder } from './orderStatus';
 import { FeedbackModal } from './components/FeedbackModal';
 
@@ -145,12 +154,50 @@ export function App() {
     return generated;
   });
 
+  // PWA & Notificações Push
+  const [installPromptEvent, setInstallPromptEvent] = useState<any>(null);
+  const [pushPermission, setPushPermission] = useState<NotificationPermission | 'unsupported'>(() =>
+    !isPushSupported() ? 'unsupported' : Notification.permission
+  );
+
   // Relógio para atualizar contagem regressiva de expiração do pagamento
   const [now, setNow] = useState<number>(() => Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    void registerServiceWorker();
+    void syncExistingPushSubscription(guestId);
+
+    // Abre direto na aba "Pedidos" se veio de uma notificação push
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('tab') === 'orders') {
+      setActiveTab('orders');
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPromptEvent(e);
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    return () => window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+  }, [guestId]);
+
+  const handleInstallApp = async () => {
+    if (!installPromptEvent) return;
+    installPromptEvent.prompt();
+    await installPromptEvent.userChoice.catch(() => {});
+    setInstallPromptEvent(null);
+  };
+
+  const handleEnablePush = async () => {
+    const res = await enablePushForGuest(guestId);
+    if (res === 'granted') setPushPermission('granted');
+    else if (res === 'denied') setPushPermission('denied');
+  };
 
   // Tema claro/escuro
   const [theme, setTheme] = useState<Theme>(() => {
@@ -770,6 +817,9 @@ export function App() {
     if (firebaseReady && newStatus !== 'Cancelado') {
       await updateOrderStatusInFirestore(orderId, newStatus).catch(() => {});
     }
+
+    // Dispara notificação push em tempo real para o dispositivo do cliente
+    void sendPushStatusUpdate(orderId, newStatus);
   };
 
   const filteredProducts = products.filter((p) => {
@@ -787,62 +837,62 @@ export function App() {
   const adminFinishedOrders = ordersToShowInAdmin.filter((o) => isFinalStatus(o.status));
 
   const renderAdminOrder = (order: Order) => (
-                    <div
-                      key={order.id}
-                      className="bg-white rounded-3xl p-4 shadow-sm border border-slate-200 space-y-3"
-                    >
-                      <div className="flex justify-between items-start">
-                        <div>
-                          <h3 className="font-bold text-sm">
-                            {order.id} — {order.customer.name}
-                          </h3>
-                          <p className="text-xs text-slate-500">
-                            WhatsApp: {order.customer.whatsapp} | Sessão: {order.customer.guestId}
-                          </p>
-                          <p className="text-xs text-slate-600 mt-1">
-                            📍 {order.customer.street}, {order.customer.number} (
-                            {order.customer.neighborhood}) —{' '}
-                            <strong>{order.customer.distanceKm} km</strong>
-                          </p>
-                          <p className="text-xs text-slate-500 mt-1">
-                            Pagamento: <strong>{order.paymentMethod.toUpperCase()}</strong>
-                            {order.changeFor ? ` (Troco p/ ${order.changeFor})` : ''}
-                          </p>
-                        </div>
-                        <span className="font-extrabold text-rose-600 text-sm">
-                          R$ {order.total.toFixed(2).replace('.', ',')}
-                        </span>
-                      </div>
+    <div
+      key={order.id}
+      className="bg-white rounded-3xl p-4 shadow-sm border border-slate-200 space-y-3"
+    >
+      <div className="flex justify-between items-start">
+        <div>
+          <h3 className="font-bold text-sm">
+            {order.id} — {order.customer.name}
+          </h3>
+          <p className="text-xs text-slate-500">
+            WhatsApp: {order.customer.whatsapp} | Sessão: {order.customer.guestId}
+          </p>
+          <p className="text-xs text-slate-600 mt-1">
+            📍 {order.customer.street}, {order.customer.number} (
+            {order.customer.neighborhood}) —{' '}
+            <strong>{order.customer.distanceKm} km</strong>
+          </p>
+          <p className="text-xs text-slate-500 mt-1">
+            Pagamento: <strong>{order.paymentMethod.toUpperCase()}</strong>
+            {order.changeFor ? ` (Troco p/ ${order.changeFor})` : ''}
+          </p>
+        </div>
+        <span className="font-extrabold text-rose-600 text-sm">
+          R$ {order.total.toFixed(2).replace('.', ',')}
+        </span>
+      </div>
 
-                      <div className="bg-slate-50 rounded-2xl p-2.5 text-xs space-y-1">
-                        {order.items.map((item) => (
-                          <div key={item.product.id} className="flex justify-between">
-                            <span>
-                              {item.quantity}x {item.product.name}
-                            </span>
-                            <span>
-                              R$ {(item.product.price * item.quantity).toFixed(2).replace('.', ',')}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
+      <div className="bg-slate-50 rounded-2xl p-2.5 text-xs space-y-1">
+        {order.items.map((item) => (
+          <div key={item.product.id} className="flex justify-between">
+            <span>
+              {item.quantity}x {item.product.name}
+            </span>
+            <span>
+              R$ {(item.product.price * item.quantity).toFixed(2).replace('.', ',')}
+            </span>
+          </div>
+        ))}
+      </div>
 
-                      <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-100">
-                        {ADMIN_STATUS_BUTTONS.map((status) => (
-                          <button
-                            key={status}
-                            onClick={() => updateOrderStatus(order.id, status)}
-                            className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${
-                              order.status === status
-                                ? 'bg-emerald-500 text-white'
-                                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                            }`}
-                          >
-                            {status}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+      <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-100">
+        {ADMIN_STATUS_BUTTONS.map((status) => (
+          <button
+            key={status}
+            onClick={() => updateOrderStatus(order.id, status)}
+            className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${
+              order.status === status
+                ? 'bg-emerald-500 text-white'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+            }`}
+          >
+            {status}
+          </button>
+        ))}
+      </div>
+    </div>
   );
 
   return (
@@ -873,6 +923,18 @@ export function App() {
             </div>
 
             <div className="flex items-center gap-2">
+              {installPromptEvent && (
+                <button
+                  type="button"
+                  onClick={handleInstallApp}
+                  className="bg-white text-rose-600 font-bold text-xs px-2.5 py-1.5 rounded-full shadow-xs flex items-center gap-1 active:scale-95 transition-all"
+                  title="Instalar aplicativo no celular"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Instalar App</span>
+                </button>
+              )}
+
               {/* WhatsApp da loja */}
               <a
                 href={STORE_WHATSAPP_URL}
@@ -1389,6 +1451,23 @@ export function App() {
               <Clock className="w-5 h-5 text-rose-500" /> Meus Pedidos
             </h2>
 
+            {pushPermission === 'default' && (
+              <div className="bg-rose-50 border border-rose-200 rounded-3xl p-3.5 flex items-center justify-between gap-3">
+                <div className="text-xs text-rose-900">
+                  <p className="font-bold">Receber alertas no celular?</p>
+                  <p className="text-rose-700">Avisamos em tempo real quando seu pedido sair para entrega.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleEnablePush}
+                  className="bg-rose-500 hover:bg-rose-600 text-white font-bold text-xs px-3.5 py-2 rounded-full shrink-0 flex items-center gap-1.5"
+                >
+                  <Bell className="w-3.5 h-3.5" />
+                  <span>Ativar</span>
+                </button>
+              </div>
+            )}
+
             {activeGuestOrders.length === 0 ? (
               <div className="bg-white rounded-3xl p-8 text-center border border-slate-100">
                 <p className="text-slate-500 text-sm">
@@ -1726,32 +1805,32 @@ export function App() {
                         {unitsAvailable(p, products)} combo(s)
                       </span>
                     ) : (
-                    <div className="flex items-center gap-1.5 bg-slate-100 rounded-full px-2 py-1">
-                      <button
-                        type="button"
-                        onClick={() => handleAdjustStock(p, -1)}
-                        aria-label="Diminuir estoque"
-                        className="text-slate-600"
-                      >
-                        <Minus className="w-3.5 h-3.5" />
-                      </button>
-                      <span
-                        className={`text-xs font-bold min-w-[20px] text-center ${
-                          (p.stock ?? 0) <= 0 ? 'text-rose-600' : 'text-slate-800'
-                        }`}
-                        title="Estoque"
-                      >
-                        {p.stock ?? 0}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleAdjustStock(p, 1)}
-                        aria-label="Aumentar estoque"
-                        className="text-slate-600"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
+                      <div className="flex items-center gap-1.5 bg-slate-100 rounded-full px-2 py-1">
+                        <button
+                          type="button"
+                          onClick={() => handleAdjustStock(p, -1)}
+                          aria-label="Diminuir estoque"
+                          className="text-slate-600"
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </button>
+                        <span
+                          className={`text-xs font-bold min-w-[20px] text-center ${
+                            (p.stock ?? 0) <= 0 ? 'text-rose-600' : 'text-slate-800'
+                          }`}
+                          title="Estoque"
+                        >
+                          {p.stock ?? 0}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleAdjustStock(p, 1)}
+                          aria-label="Aumentar estoque"
+                          className="text-slate-600"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     )}
                     <button
                       type="button"

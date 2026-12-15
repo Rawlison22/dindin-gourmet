@@ -1,3 +1,5 @@
+import { sendOrderStatusPush } from './_push.js';
+
 // Cada aviso sai UMA vez por pedido (claim) e só depois de o pedido estar realmente confirmado:
 // dinheiro, ou pagamento online conferido na InfinitePay (payment_check).
 export async function processOrder(deps, orderId, { transactionNsu = '', slug = '' } = {}) {
@@ -15,7 +17,6 @@ export async function processOrder(deps, orderId, { transactionNsu = '', slug = 
     if (['Aguardando Pagamento', 'Expirado', 'Cancelado'].includes(order.status)) {
       patch.status = 'Pedido Recebido';
       if (order.status !== 'Aguardando Pagamento') {
-        // pagou depois de expirar/cancelar: o estoque já tinha voltado, então tira de novo
         patch.paidAfterExpiry = true;
         const r = await deps.reclaimStock(orderId);
         if (r.shortage) patch.stockShortage = true;
@@ -23,6 +24,9 @@ export async function processOrder(deps, orderId, { transactionNsu = '', slug = 
     }
     await deps.updateOrder(orderId, patch);
     order = { ...order, ...patch };
+    if (patch.status === 'Pedido Recebido') {
+      await sendOrderStatusPush(orderId, 'Pedido Recebido').catch(() => {});
+    }
   }
 
   if (await deps.claim(orderId, 'alert')) {
