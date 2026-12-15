@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   ShoppingBag,
   Search,
@@ -291,6 +291,7 @@ export function App() {
   const [changeFor, setChangeFor] = useState<string>('');
   const [stockNotice, setStockNotice] = useState<string>('');
   const [submittingOrder, setSubmittingOrder] = useState<boolean>(false);
+  const submittingRef = useRef<boolean>(false);
   const [checkoutError, setCheckoutError] = useState<string>('');
 
   // Pedidos do cliente e pedidos globais do admin
@@ -731,6 +732,7 @@ export function App() {
   // Finalizar Pedido (Dinheiro direto | Pix/Cartão via InfinitePay)
   const handleCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current) return;
     setCheckoutError('');
 
     if (!profile.name.trim() || !profile.whatsapp.trim()) {
@@ -752,6 +754,7 @@ export function App() {
       return;
     }
 
+    submittingRef.current = true;
     setSubmittingOrder(true);
     const customerData: CustomerProfile & { pickup?: boolean } = pickupMode
       ? {
@@ -788,7 +791,7 @@ export function App() {
             deliveryFee: pickupMode ? 0 : deliveryFee,
             paymentMethod,
             changeFor: paymentMethod === 'cash' ? changeFor : undefined,
-          } as any);
+          });
         } catch (err) {
           if (err instanceof OrderError && err.code === 'id_conflict' && attempt < 2) continue;
           throw err;
@@ -800,7 +803,9 @@ export function App() {
       // dinheiro: já está confirmado. Pix/cartão: o aviso sai quando o pagamento for conferido.
       if (newOrder.status === 'Pedido Recebido') void notifyOrder(newOrder.id);
 
-      setGuestOrders((prev) => [newOrder, ...prev]);
+      setGuestOrders((prev) =>
+        prev.some((o) => o.id === newOrder.id) ? prev : [newOrder, ...prev]
+      );
       setCart([]);
 
       if (newOrder.checkoutUrl) {
@@ -812,6 +817,7 @@ export function App() {
     } catch (err: any) {
       setCheckoutError(err.message || 'Não foi possível finalizar o pedido. Tente novamente.');
     } finally {
+      submittingRef.current = false;
       setSubmittingOrder(false);
     }
   };

@@ -15,6 +15,17 @@ import { normalizeOrder } from '../orderStatus';
 
 const ORDERS_COLLECTION = 'orders';
 
+function dedupeOrders(orders: Order[]): Order[] {
+  const seen = new Set<string>();
+  const unique: Order[] = [];
+  for (const order of orders) {
+    if (!order?.id || seen.has(order.id)) continue;
+    seen.add(order.id);
+    unique.push(order);
+  }
+  return unique;
+}
+
 export async function createOrderInFirestore(order: Order): Promise<void> {
   if (!db) return;
   const cleanOrder = JSON.parse(JSON.stringify(order));
@@ -48,8 +59,11 @@ export function subscribeAllOrders(
   return onSnapshot(
     q,
     (snapshot) => {
-      const list = snapshot.docs.map((d) => normalizeOrder(d.data() as Order));
-      onData(list);
+      const list = snapshot.docs.map((d) => {
+        const data = d.data() as Order;
+        return normalizeOrder({ ...data, id: data.id || d.id });
+      });
+      onData(dedupeOrders(list));
     },
     onError
   );
@@ -69,9 +83,12 @@ export function subscribeGuestOrders(
     q,
     (snapshot) => {
       const list = snapshot.docs
-        .map((d) => normalizeOrder(d.data() as Order))
+        .map((d) => {
+          const data = d.data() as Order;
+          return normalizeOrder({ ...data, id: data.id || d.id });
+        })
         .sort((a, b) => (b.createdAtTimestamp || 0) - (a.createdAtTimestamp || 0));
-      onData(list);
+      onData(dedupeOrders(list));
     },
     onError
   );
@@ -99,6 +116,7 @@ async function postJson<T>(path: string, body: unknown, withAdminToken = false):
 
 export interface PlaceOrderPayload {
   orderId: string;
+  pickup?: boolean;
   customer: CustomerProfile;
   items: { productId: string; quantity: number }[];
   deliveryFee: number;
