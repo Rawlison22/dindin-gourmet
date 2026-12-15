@@ -18,6 +18,7 @@ const slimImage = (img) =>
 
 function validateInput(raw) {
   const c = raw?.customer || {};
+  const pickup = Boolean(raw?.pickup || c.pickup);
   const orderId = str(raw?.orderId, 40);
   if (!/^PED-[A-Za-z0-9]{3,20}$/.test(orderId)) throw new OrderError('Pedido inválido.');
 
@@ -32,27 +33,30 @@ function validateInput(raw) {
   }
   if (qty.size === 0) throw new OrderError('Carrinho vazio.');
 
+  const cepDigits = String(c.cep || '').replace(/\D/g, '').slice(0, 8);
   const customer = {
     guestId: str(c.guestId, 40),
     name: str(c.name, 120),
     whatsapp: str(c.whatsapp, 30),
-    cep: String(c.cep || '').replace(/\D/g, '').slice(0, 8),
-    street: str(c.street, 160),
-    neighborhood: str(c.neighborhood, 100),
-    city: str(c.city, 100),
-    number: str(c.number, 20),
+    cep: pickup ? cepDigits : cepDigits,
+    street: pickup
+      ? str(c.street, 160) || 'Retirada no local — Cond. Bosque Tropical'
+      : str(c.street, 160),
+    neighborhood: pickup ? str(c.neighborhood, 100) || 'Muçumago' : str(c.neighborhood, 100),
+    city: pickup ? str(c.city, 100) || 'João Pessoa - PB' : str(c.city, 100),
+    number: pickup ? str(c.number, 20) || 'Retirada' : str(c.number, 20),
     complement: str(c.complement, 80),
-    distanceKm: Math.round(num(c.distanceKm, 0, 100) * 10) / 10,
+    distanceKm: pickup ? 0 : Math.round(num(c.distanceKm, 0, 100) * 10) / 10,
   };
-  if (
-    !customer.guestId ||
-    !customer.name ||
-    customer.whatsapp.length < 8 ||
-    !customer.number ||
-    customer.cep.length !== 8
-  ) {
+
+  if (!customer.guestId || !customer.name || customer.whatsapp.length < 8) {
+    throw new OrderError('Preencha seu nome e número de WhatsApp.');
+  }
+
+  if (!pickup && (!customer.number || customer.cep.length !== 8)) {
     throw new OrderError('Preencha nome, WhatsApp, CEP e número.');
   }
+
   const paymentMethod = PAYMENTS.includes(raw?.paymentMethod) ? raw.paymentMethod : null;
   if (!paymentMethod) throw new OrderError('Forma de pagamento inválida.');
 
@@ -60,8 +64,9 @@ function validateInput(raw) {
     orderId,
     qty,
     customer,
+    pickup,
     paymentMethod,
-    deliveryFeeCents: Math.round(num(raw?.deliveryFee, 0, 200) * 100),
+    deliveryFeeCents: pickup ? 0 : Math.round(num(raw?.deliveryFee, 0, 200) * 100),
     changeFor: paymentMethod === 'cash' ? str(raw?.changeFor, 30) : '',
   };
 }

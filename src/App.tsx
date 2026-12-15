@@ -27,6 +27,7 @@ import {
   ImagePlus,
   Bell,
   Download,
+  Share,
 } from 'lucide-react';
 import type { Product, ProductComponent, CartItem, CustomerProfile, Order, OrderStatus } from './types';
 import { OUT_OF_STOCK_MSG, checkCart, comboIncludes, isCombo, unitsAvailable } from './stock';
@@ -123,6 +124,20 @@ function formatRemaining(ms: number): string {
   return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
 }
 
+function detectIos(): boolean {
+  if (typeof window === 'undefined') return false;
+  const ua = window.navigator.userAgent || '';
+  return /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
+function detectStandalone(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.matchMedia?.('(display-mode: standalone)').matches ||
+    (window.navigator as any).standalone === true
+  );
+}
+
 // Número da loja para o botão de WhatsApp do cabeçalho: +55 83 99986-0527
 const STORE_WHATSAPP = '5583999860527';
 const STORE_WHATSAPP_URL = `https://wa.me/${STORE_WHATSAPP}?text=${encodeURIComponent(
@@ -156,6 +171,9 @@ export function App() {
 
   // PWA & Notificações Push
   const [installPromptEvent, setInstallPromptEvent] = useState<any>(null);
+  const [isIos] = useState<boolean>(() => detectIos());
+  const [isStandalone, setIsStandalone] = useState<boolean>(() => detectStandalone());
+  const [showIosInstallHelp, setShowIosInstallHelp] = useState<boolean>(false);
   const [pushPermission, setPushPermission] = useState<NotificationPermission | 'unsupported'>(() =>
     !isPushSupported() ? 'unsupported' : Notification.permission
   );
@@ -182,15 +200,31 @@ export function App() {
       e.preventDefault();
       setInstallPromptEvent(e);
     };
+    const onAppInstalled = () => {
+      setInstallPromptEvent(null);
+      setIsStandalone(true);
+      setShowIosInstallHelp(false);
+    };
     window.addEventListener('beforeinstallprompt', onBeforeInstall);
-    return () => window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onAppInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onAppInstalled);
+    };
   }, [guestId]);
 
+  const showInstallButton = !isStandalone && (Boolean(installPromptEvent) || isIos);
+
   const handleInstallApp = async () => {
-    if (!installPromptEvent) return;
-    installPromptEvent.prompt();
-    await installPromptEvent.userChoice.catch(() => {});
-    setInstallPromptEvent(null);
+    if (installPromptEvent) {
+      installPromptEvent.prompt();
+      await installPromptEvent.userChoice.catch(() => {});
+      setInstallPromptEvent(null);
+      return;
+    }
+    if (isIos) {
+      setShowIosInstallHelp(true);
+    }
   };
 
   const handleEnablePush = async () => {
@@ -719,12 +753,13 @@ export function App() {
     }
 
     setSubmittingOrder(true);
-    const customerData: CustomerProfile = pickupMode
+    const customerData: CustomerProfile & { pickup?: boolean } = pickupMode
       ? {
           ...profile,
           name: profile.name.trim(),
           whatsapp: profile.whatsapp.trim(),
           guestId,
+          pickup: true,
           street: 'Retirada no local — Cond. Bosque Tropical',
           neighborhood: 'Muçumago',
           city: 'João Pessoa - PB',
@@ -737,6 +772,7 @@ export function App() {
           whatsapp: profile.whatsapp.trim(),
           number: profile.number.trim(),
           guestId,
+          pickup: false,
         };
 
     try {
@@ -746,12 +782,13 @@ export function App() {
         try {
           placed = await placeOrderOnServer({
             orderId: newOrderId(),
+            pickup: pickupMode,
             customer: customerData,
             items: cart.map((i) => ({ productId: i.product.id, quantity: i.quantity })),
             deliveryFee: pickupMode ? 0 : deliveryFee,
             paymentMethod,
             changeFor: paymentMethod === 'cash' ? changeFor : undefined,
-          });
+          } as any);
         } catch (err) {
           if (err instanceof OrderError && err.code === 'id_conflict' && attempt < 2) continue;
           throw err;
@@ -931,7 +968,7 @@ export function App() {
             </div>
 
             <div className="flex items-center gap-2">
-              {installPromptEvent && (
+              {showInstallButton && (
                 <button
                   type="button"
                   onClick={handleInstallApp}
@@ -939,7 +976,7 @@ export function App() {
                   title="Instalar aplicativo no celular"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Instalar App</span>
+                  <span>Instalar App</span>
                 </button>
               )}
 
@@ -1898,6 +1935,51 @@ export function App() {
           </button>
         </div>
       </main>
+
+      {/* Modal de instrução de instalação no iPhone/iPad (Safari) */}
+      {showIosInstallHelp && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-sm w-full p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-extrabold text-base text-slate-800">
+                Instalar no iPhone / iPad
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowIosInstallHelp(false)}
+                aria-label="Fechar"
+              >
+                <X className="w-5 h-5 text-slate-400" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              No Safari (navegador normal, fora da aba anônima), siga estes 2 passos rápidos:
+            </p>
+            <ol className="text-xs text-slate-700 space-y-2.5 bg-slate-50 rounded-2xl p-3.5">
+              <li className="flex items-center gap-2">
+                <span className="font-extrabold text-rose-500">1.</span>
+                <span>
+                  Toque no ícone <strong>Compartilhar</strong>{' '}
+                  <Share className="w-3.5 h-3.5 inline text-rose-500" /> na barra inferior do Safari.
+                </span>
+              </li>
+              <li className="flex items-center gap-2">
+                <span className="font-extrabold text-rose-500">2.</span>
+                <span>
+                  Role para baixo e toque em <strong>Adicionar à Tela de Início</strong>.
+                </span>
+              </li>
+            </ol>
+            <button
+              type="button"
+              onClick={() => setShowIosInstallHelp(false)}
+              className="w-full bg-rose-500 text-white font-bold py-2.5 rounded-full text-xs"
+            >
+              Entendi
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Modal de produto (admin) */}
       {productDraft && adminUnlocked && (
