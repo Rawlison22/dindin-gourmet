@@ -1,7 +1,8 @@
-// Coordenadas aproximadas da Rua Rosa Mística, 33 - Condomínio Bosque Tropical, Valentina, João Pessoa - PB
+// Coordenadas exatas da Rua Rosa Mística, 33 - Condomínio Bosque Tropical, Valentina/Muçumago, João Pessoa - PB
+const ORIGIN_CEP = '58066126';
 const ORIGIN_COORDS = {
-  lat: -7.2045,
-  lon: -34.8468,
+  lat: -7.2116,
+  lon: -34.8419,
 };
 
 const FREE_RADIUS_KM = 1;
@@ -32,6 +33,17 @@ export async function calculateShippingByCep(rawCep: string): Promise<ShippingRe
   const street = viaCepData.logradouro || '';
   const neighborhood = viaCepData.bairro || '';
   const city = `${viaCepData.localidade} - ${viaCepData.uf}`;
+
+  // Se for o próprio CEP de origem (Condomínio Bosque Tropical - 58066-126), distância é 0 km e frete grátis
+  if (cleanCep === ORIGIN_CEP) {
+    return {
+      street: street || 'Rua Rosa Mística',
+      neighborhood: neighborhood || 'Muçumago',
+      city,
+      distanceKm: 0,
+      fee: 0,
+    };
+  }
 
   // 2. Geocodificação do destino (Nominatim OpenStreetMap)
   const query = encodeURIComponent(

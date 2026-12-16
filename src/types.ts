@@ -1,3 +1,9 @@
+// Item de um combo: quantas unidades de qual dindin saem do estoque a cada combo vendido
+export interface ProductComponent {
+  productId: string;
+  quantity: number;
+}
+
 export interface Product {
   id: string;
   name: string;
@@ -7,6 +13,8 @@ export interface Product {
   image: string;
   badge?: string;
   available: boolean;
+  stock?: number; // unidades em estoque (sem valor = esgotado)
+  components?: ProductComponent[]; // preenchido só em combos (combo não tem estoque próprio)
 }
 
 export interface CartItem {

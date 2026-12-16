@@ -2,22 +2,31 @@ import {
   addDoc,
   collection,
   deleteDoc,
+  deleteField,
   doc,
+  increment,
   onSnapshot,
-  setDoc,
+  updateDoc,
   writeBatch,
 } from 'firebase/firestore';
 import type { Unsubscribe } from 'firebase/firestore';
 import { db } from '../firebase';
 import { INITIAL_PRODUCTS } from '../data/mockProducts';
-import type { Product } from '../types';
+import type { Product, ProductComponent } from '../types';
 
-export type ProductInput = Omit<Product, 'id' | 'badge'> & { id?: string; badge?: string };
+export type ProductInput = Omit<Product, 'id' | 'badge' | 'stock'> & {
+  id?: string;
+  badge?: string;
+  stock: number;
+  components?: ProductComponent[];
+  previousStock?: number; // estoque que o admin via ao abrir o formulário (para ajustar sem sobrescrever vendas)
+};
 
-function toData(input: Omit<ProductInput, 'id'>) {
+function toData(input: Omit<ProductInput, 'id' | 'previousStock'>) {
   const { badge, ...rest } = input;
   const data: Record<string, unknown> = { ...rest };
   if (badge) data.badge = badge; // o Firestore não aceita "undefined"
+  if (!input.components?.length) delete data.components;
   return data;
 }
 
@@ -44,9 +53,27 @@ export function subscribeProducts(
 
 export async function saveProduct(input: ProductInput): Promise<void> {
   if (!db) throw new Error('Firebase não configurado');
-  const { id, ...rest } = input;
-  if (id) await setDoc(doc(db, 'products', id), toData(rest));
-  else await addDoc(collection(db, 'products'), toData(rest));
+  const { id, previousStock, ...rest } = input;
+  if (!id) {
+    await addDoc(collection(db, 'products'), toData(rest));
+    return;
+  }
+  // produto existente: o estoque é ajustado pela DIFERENÇA, assim uma venda que aconteceu
+  // enquanto o formulário estava aberto não é apagada
+  const { stock, badge, components, ...fields } = rest;
+  const delta = stock - (previousStock ?? stock);
+  await updateDoc(doc(db, 'products', id), {
+    ...fields,
+    badge: badge ? badge : deleteField(),
+    components: components?.length ? components : deleteField(),
+    stock: increment(delta),
+  });
+}
+
+// Entrada/saída manual de estoque (botões + e − do painel)
+export async function adjustStock(id: string, delta: number): Promise<void> {
+  if (!db) throw new Error('Firebase não configurado');
+  await updateDoc(doc(db, 'products', id), { stock: increment(delta) });
 }
 
 export async function deleteProduct(id: string): Promise<void> {
@@ -58,7 +85,7 @@ export async function seedProducts(): Promise<void> {
   if (!db) throw new Error('Firebase não configurado');
   const batch = writeBatch(db);
   for (const { id, ...rest } of INITIAL_PRODUCTS) {
-    batch.set(doc(db, 'products', id), toData(rest));
+    batch.set(doc(db, 'products', id), toData({ ...rest, stock: rest.stock ?? 0 }));
   }
   await batch.commit();
 }

@@ -1,4 +1,6 @@
-// Cada aviso sai UMA vez por pedido (claim) e só depois de o pedido estar realmente confirmado:
+import { sendOrderStatusPush } from './_push.js';
+
+// Cada canal sai UMA vez por pedido (claim) e só depois de o pedido estar confirmado:
 // dinheiro, ou pagamento online conferido na InfinitePay (payment_check).
 export async function processOrder(deps, orderId, { transactionNsu = '', slug = '' } = {}) {
   let order = await deps.getOrder(orderId);
@@ -9,27 +11,80 @@ export async function processOrder(deps, orderId, { transactionNsu = '', slug = 
   const skipped = [];
 
   if (order.paymentMethod !== 'cash' && !order.paidVerified) {
-    const paid = transactionNsu && slug && (await deps.paymentCheck({ orderId, transactionNsu, slug }));
-    if (!paid) return { ok: true, sent, failed, skipped: ['pagamento_nao_confirmado'] };
+    const paid =
+      Boolean(transactionNsu) &&
+      Boolean(slug) &&
+      (await deps.paymentCheck({ orderId, transactionNsu, slug }));
+
+    if (!paid) {
+      return { ok: true, sent, failed, skipped: ['pagamento_nao_confirmado'] };
+    }
+
     const patch = { paidVerified: true, paidAt: new Date().toISOString() };
     if (['Aguardando Pagamento', 'Expirado', 'Cancelado'].includes(order.status)) {
       patch.status = 'Pedido Recebido';
-      if (order.status !== 'Aguardando Pagamento') patch.paidAfterExpiry = true;
+      if (order.status !== 'Aguardando Pagamento') {
+        patch.paidAfterExpiry = true;
+        const r = await deps.reclaimStock(orderId);
+        if (r?.shortage) patch.stockShortage = true;
+      }
     }
+
     await deps.updateOrder(orderId, patch);
     order = { ...order, ...patch };
   }
 
-  if (await deps.claim(orderId, 'alert')) {
-    if (!(await deps.allowAlert())) {
-      await deps.release(orderId, 'alert');
-      skipped.push('limite_por_hora');
-    } else {
-      const r = await deps.send(order);
-      if (r.ok) sent.push('loja');
-      else {
-        await deps.release(orderId, 'alert');
-        failed.push(r.error || 'loja');
+  // Push de confirmação inicial para o cliente (1x por pedido)
+  if (order.status === 'Pedido Recebido' && (await deps.claim(orderId, 'initial_push'))) {
+    await sendOrderStatusPush(orderId, 'Pedido Recebido').catch(() => { });
+  }
+
+  const withinRateLimit = await deps.allowAlert();
+
+  // 1) E-mail para a loja
+  if (typeof deps.sendEmail === 'function') {
+    if (await deps.claim(orderId, 'email')) {
+      if (!withinRateLimit) {
+        await deps.release(orderId, 'email');
+        skipped.push('limite_por_hora');
+      } else {
+        try {
+          const mailResult = await deps.sendEmail(order);
+          if (mailResult?.ok) {
+            sent.push('email');
+          } else {
+            await deps.release(orderId, 'email');
+            failed.push(`email:${mailResult?.error || 'falhou'}`);
+          }
+        } catch (err) {
+          await deps.release(orderId, 'email');
+          failed.push(`email:${err instanceof Error ? err.message : 'erro'}`);
+        }
+      }
+    }
+  }
+
+  // 2) Telegram para a loja (se configurado)
+  if (typeof deps.sendTelegram === 'function') {
+    if (await deps.claim(orderId, 'telegram')) {
+      if (!withinRateLimit) {
+        await deps.release(orderId, 'telegram');
+        if (!skipped.includes('limite_por_hora')) skipped.push('limite_por_hora');
+      } else {
+        try {
+          const tgResult = await deps.sendTelegram(order);
+          if (tgResult?.ok) {
+            sent.push('telegram');
+          } else if (tgResult?.skipped) {
+            // Não está configurado: mantém claimed para não tentar de novo
+          } else {
+            await deps.release(orderId, 'telegram');
+            failed.push(`telegram:${tgResult?.error || 'falhou'}`);
+          }
+        } catch (err) {
+          await deps.release(orderId, 'telegram');
+          failed.push(`telegram:${err instanceof Error ? err.message : 'erro'}`);
+        }
       }
     }
   }

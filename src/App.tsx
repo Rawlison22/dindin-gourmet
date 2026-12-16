@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   ShoppingBag,
   Search,
@@ -15,7 +15,6 @@ import {
   Banknote,
   ChevronRight,
   Store,
-  Sparkles,
   User as UserIcon,
   ShieldCheck,
   Sun,
@@ -25,25 +24,44 @@ import {
   ExternalLink,
   AlertTriangle,
   XCircle,
-  ImagePlus
+  ImagePlus,
+  Bell,
+  Download,
+  Share,
 } from 'lucide-react';
-import type { Product, CartItem, CustomerProfile, Order, OrderStatus } from './types';
+import type { Product, ProductComponent, CartItem, CustomerProfile, Order, OrderStatus } from './types';
+import { OUT_OF_STOCK_MSG, checkCart, comboIncludes, isCombo, unitsAvailable } from './stock';
 import { INITIAL_PRODUCTS } from './data/mockProducts';
 import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import type { User } from 'firebase/auth';
 import { auth, firebaseReady } from './firebase';
-import { subscribeProducts, saveProduct, deleteProduct, seedProducts } from './services/productService';
-import { calculateShippingByCep } from './services/shippingService';
-import { createInfinitePayCheckout } from './services/infinitepayService';
 import {
-  createOrderInFirestore,
+  subscribeProducts,
+  saveProduct,
+  deleteProduct,
+  seedProducts,
+  adjustStock,
+} from './services/productService';
+import { calculateShippingByCep } from './services/shippingService';
+import {
   updateOrderStatusInFirestore,
-  deleteOrderFromFirestore,
   subscribeAllOrders,
   subscribeGuestOrders,
+  placeOrderOnServer,
+  cancelOrderOnServer,
+  sweepExpiredOnServer,
+  OrderError,
 } from './services/orderService';
 import { notifyOrder } from './services/notifyService';
+import {
+  enablePushForGuest,
+  isPushSupported,
+  registerServiceWorker,
+  sendPushStatusUpdate,
+  syncExistingPushSubscription,
+} from './services/pushService';
 import { ADMIN_STATUS_BUTTONS, isFinalStatus, normalizeOrder } from './orderStatus';
+import { FeedbackModal } from './components/FeedbackModal';
 
 const CONSENT_KEY = 'dindin_cookie_consent';
 const SAVED_KEYS = [
@@ -56,7 +74,9 @@ type Consent = 'accepted' | 'declined' | null;
 type Theme = 'light' | 'dark';
 
 const ADMIN_UID = import.meta.env.VITE_ADMIN_UID as string | undefined;
-const PAYMENT_TIMEOUT_MS = 15 * 60 * 1000; // 15 minutos para expirar Pix/Cartão
+const expireRequested = new Set<string>(); // evita pedir a mesma expiração várias vezes
+
+const newOrderId = () => 'PED-' + Math.random().toString(36).slice(2, 8).toUpperCase().padEnd(6, '0');
 const DEFAULT_IMAGE =
   'https://images.unsplash.com/photo-1563805042-7684c019e1cb?auto=format&fit=crop&w=600&q=80';
 
@@ -68,6 +88,10 @@ interface ProductDraft {
   image: string;
   badge: string;
   available: boolean;
+  stock: string;
+  previousStock?: number;
+  isCombo: boolean;
+  components: Record<string, string>; // id do dindin -> quantidade por combo
 }
 
 const emptyDraft = (): ProductDraft => ({
@@ -77,6 +101,9 @@ const emptyDraft = (): ProductDraft => ({
   image: '',
   badge: '',
   available: true,
+  stock: '0',
+  isCombo: false,
+  components: {},
 });
 
 function readSaved<T>(key: string, allowed: boolean, fallback: T): T {
@@ -97,6 +124,34 @@ function formatRemaining(ms: number): string {
   return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
 }
 
+function detectIos(): boolean {
+  if (typeof window === 'undefined') return false;
+  const ua = window.navigator.userAgent || '';
+  return /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
+function detectStandalone(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.matchMedia?.('(display-mode: standalone)').matches ||
+    (window.navigator as any).standalone === true
+  );
+}
+
+// Número da loja para o botão de WhatsApp do cabeçalho: +55 83 99986-0527
+const STORE_WHATSAPP = '5583999860527';
+const STORE_WHATSAPP_URL = `https://wa.me/${STORE_WHATSAPP}?text=${encodeURIComponent(
+  'Olá! Vim pelo site Sonho Realizado Dindin Gourmet e gostaria de falar com a loja.'
+)}`;
+
+function WhatsAppIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+      <path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413Z" />
+    </svg>
+  );
+}
+
 export function App() {
   // Consentimento de cookies
   const [consent, setConsent] = useState<Consent>(() => {
@@ -114,12 +169,90 @@ export function App() {
     return generated;
   });
 
+  // PWA & Notificações Push
+  const [installPromptEvent, setInstallPromptEvent] = useState<any>(null);
+  const [isIos] = useState<boolean>(() => detectIos());
+  const [isStandalone, setIsStandalone] = useState<boolean>(() => detectStandalone());
+  const [showIosInstallHelp, setShowIosInstallHelp] = useState<boolean>(false);
+  const [pushPermission, setPushPermission] = useState<NotificationPermission | 'unsupported'>(() =>
+    !isPushSupported() ? 'unsupported' : Notification.permission
+  );
+  const [enablingPush, setEnablingPush] = useState<boolean>(false);
+
   // Relógio para atualizar contagem regressiva de expiração do pagamento
   const [now, setNow] = useState<number>(() => Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    void registerServiceWorker();
+    void syncExistingPushSubscription(guestId);
+
+    // Abre direto na aba "Pedidos" se veio de uma notificação push
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('tab') === 'orders') {
+      setActiveTab('orders');
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPromptEvent(e);
+    };
+    const onAppInstalled = () => {
+      setInstallPromptEvent(null);
+      setIsStandalone(true);
+      setShowIosInstallHelp(false);
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onAppInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onAppInstalled);
+    };
+  }, [guestId]);
+
+  const showInstallButton = !isStandalone && (Boolean(installPromptEvent) || isIos);
+
+  const handleInstallApp = async () => {
+    if (installPromptEvent) {
+      installPromptEvent.prompt();
+      await installPromptEvent.userChoice.catch(() => { });
+      setInstallPromptEvent(null);
+      return;
+    }
+    if (isIos) {
+      setShowIosInstallHelp(true);
+    }
+  };
+
+  const handleEnablePush = async () => {
+    if (enablingPush) return;
+    setEnablingPush(true);
+    try {
+      const res = await enablePushForGuest(guestId);
+      if (res === 'granted') {
+        setPushPermission('granted');
+        showStockNotice('Notificações ativadas com sucesso!');
+      } else if (res === 'denied') {
+        setPushPermission('denied');
+        showStockNotice('Permissão bloqueada. Libere as notificações nas configurações do navegador.');
+      } else if (res === 'unsupported') {
+        setPushPermission('unsupported');
+        if (isIos && !isStandalone) {
+          setShowIosInstallHelp(true);
+        } else {
+          showStockNotice('Este navegador não suporta notificações push.');
+        }
+      } else {
+        showStockNotice('Não foi possível ativar as notificações agora. Tente novamente.');
+      }
+    } finally {
+      setEnablingPush(false);
+    }
+  };
 
   // Tema claro/escuro
   const [theme, setTheme] = useState<Theme>(() => {
@@ -151,6 +284,8 @@ export function App() {
   const [productsError, setProductsError] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [cart, setCart] = useState<CartItem[]>([]);
+  const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
+  const [isFeedbackOpen, setIsFeedbackOpen] = useState(false);
 
   // Perfil salvo do cliente
   const [profile, setProfile] = useState<CustomerProfile>(() =>
@@ -169,13 +304,16 @@ export function App() {
   );
 
   // Frete e Checkout
+  const [pickupMode, setPickupMode] = useState<boolean>(false);
   const [deliveryFee, setDeliveryFee] = useState<number>(0);
   const [loadingCep, setLoadingCep] = useState<boolean>(false);
   const [cepError, setCepError] = useState<string>('');
   const [cepCalculated, setCepCalculated] = useState<boolean>(false);
   const [paymentMethod, setPaymentMethod] = useState<'pix' | 'credit_card' | 'cash'>('pix');
   const [changeFor, setChangeFor] = useState<string>('');
+  const [stockNotice, setStockNotice] = useState<string>('');
   const [submittingOrder, setSubmittingOrder] = useState<boolean>(false);
+  const submittingRef = useRef<boolean>(false);
   const [checkoutError, setCheckoutError] = useState<string>('');
 
   // Pedidos do cliente e pedidos globais do admin
@@ -199,6 +337,11 @@ export function App() {
     if (saveAllowed) localStorage.setItem('dindin_theme', theme);
   }, [theme, saveAllowed]);
 
+  // Ao abrir o site: libera o estoque de pedidos Pix/cartão vencidos e não pagos
+  useEffect(() => {
+    if (firebaseReady) void sweepExpiredOnServer();
+  }, []);
+
   // Suporte opcional via hash #admin
   useEffect(() => {
     const sync = () => {
@@ -218,24 +361,11 @@ export function App() {
 
     if (returnedOrderId) {
       setActiveTab('orders');
-      if (isPaid) {
-        setGuestOrders((prev) =>
-          prev.map((o) =>
-            o.id === returnedOrderId && o.status === 'Aguardando Pagamento'
-              ? { ...o, status: 'Pedido Recebido' }
-              : o
-          )
-        );
-        if (firebaseReady) {
-          void updateOrderStatusInFirestore(returnedOrderId, 'Pedido Recebido')
-            .catch(() => {})
-            .then(() =>
-              notifyOrder(returnedOrderId, {
-                transactionNsu: params.get('transaction_nsu') || '',
-                slug: params.get('slug') || '',
-              })
-            );
-        }
+      if (isPaid && firebaseReady) {
+        void notifyOrder(returnedOrderId, {
+          transactionNsu: params.get('transaction_nsu') || '',
+          slug: params.get('slug') || '',
+        });
       }
       window.history.replaceState({}, document.title, window.location.pathname);
     }
@@ -311,7 +441,9 @@ export function App() {
       );
       if (firebaseReady) {
         expiredLocal.forEach((o) => {
-          void updateOrderStatusInFirestore(o.id, 'Expirado').catch(() => {});
+          if (expireRequested.has(o.id)) return;
+          expireRequested.add(o.id);
+          void cancelOrderOnServer(o.id, 'expire').catch(() => expireRequested.delete(o.id));
         });
       }
     }
@@ -358,6 +490,10 @@ export function App() {
       image: p.image,
       badge: p.badge || '',
       available: p.available,
+      stock: String(p.stock ?? 0),
+      previousStock: p.stock ?? 0,
+      isCombo: isCombo(p),
+      components: Object.fromEntries((p.components ?? []).map((c) => [c.productId, String(c.quantity)])),
     });
   };
 
@@ -431,6 +567,22 @@ export function App() {
       setAdminMessage('Informe um nome e um preço válido.');
       return;
     }
+    // combo não tem estoque próprio: ele usa o estoque dos dindins que o compõem
+    let components: ProductComponent[] | undefined;
+    if (productDraft.isCombo) {
+      components = Object.entries(productDraft.components)
+        .map(([productId, q]) => ({ productId, quantity: Math.floor(Number(q)) }))
+        .filter((c) => Number.isFinite(c.quantity) && c.quantity > 0 && c.quantity <= 99);
+      if (components.length === 0) {
+        setAdminMessage('Escolha pelo menos um dindin e a quantidade dele no combo.');
+        return;
+      }
+    }
+    const stock = productDraft.isCombo ? 0 : Math.floor(Number(productDraft.stock || '0'));
+    if (!Number.isFinite(stock) || stock < 0 || stock > 100000) {
+      setAdminMessage('Informe um estoque válido (0 ou mais).');
+      return;
+    }
     setSavingProduct(true);
     try {
       await saveProduct({
@@ -438,10 +590,13 @@ export function App() {
         name: productDraft.name.trim(),
         description: productDraft.description.trim(),
         price: Math.round(price * 100) / 100,
-        category: 'Gourmet',
+        category: productDraft.isCombo ? 'Combos' : 'Gourmet',
         image: productDraft.image.trim() || DEFAULT_IMAGE,
         badge: productDraft.badge.trim() || undefined,
         available: productDraft.available,
+        stock,
+        components,
+        previousStock: productDraft.previousStock,
       });
       setProductDraft(null);
       setImageError('');
@@ -463,6 +618,15 @@ export function App() {
     }
   };
 
+  const handleAdjustStock = async (p: Product, delta: number) => {
+    if ((p.stock ?? 0) + delta < 0) return;
+    try {
+      await adjustStock(p.id, delta);
+    } catch {
+      setAdminMessage('Não foi possível ajustar o estoque. Confira o login e as regras do Firestore.');
+    }
+  };
+
   const handleSeedProducts = async () => {
     try {
       await seedProducts();
@@ -472,8 +636,33 @@ export function App() {
     }
   };
 
+  // Estoque (vem do Firestore em tempo real)
+  const stockOf = (productId: string): number => {
+    const product = products.find((p) => p.id === productId);
+    return product ? unitsAvailable(product, products) : 0;
+  };
+
+  // O que o carrinho ficaria se mudássemos a quantidade deste item (para conferir ANTES de mudar)
+  const cartLinesWith = (productId: string, delta: number) => {
+    const lines = cart.map((i) => ({ productId: i.product.id, quantity: i.quantity }));
+    const idx = lines.findIndex((l) => l.productId === productId);
+    if (idx >= 0) lines[idx] = { ...lines[idx], quantity: lines[idx].quantity + delta };
+    else lines.push({ productId, quantity: delta });
+    return lines.filter((l) => l.quantity > 0);
+  };
+
+  const showStockNotice = (message: string) => {
+    setStockNotice(message);
+    window.setTimeout(() => setStockNotice(''), 4500);
+  };
+
   // Funções do Carrinho
   const addToCart = (product: Product) => {
+    const check = checkCart(cartLinesWith(product.id, 1), products);
+    if (check.ok === false) {
+      showStockNotice(check.message);
+      return;
+    }
     setCart((prev) => {
       const existing = prev.find((item) => item.product.id === product.id);
       if (existing) {
@@ -486,6 +675,13 @@ export function App() {
   };
 
   const updateQuantity = (productId: string, delta: number) => {
+    if (delta > 0) {
+      const check = checkCart(cartLinesWith(productId, delta), products);
+      if (check.ok === false) {
+        showStockNotice(check.message);
+        return;
+      }
+    }
     setCart((prev) =>
       prev
         .map((item) =>
@@ -499,12 +695,28 @@ export function App() {
     return cart.find((item) => item.product.id === productId)?.quantity || 0;
   };
 
+  const cartProblem = checkCart(
+    cart.map((i) => ({ productId: i.product.id, quantity: i.quantity })),
+    products
+  );
   const subtotal = cart.reduce((acc, item) => acc + item.product.price * item.quantity, 0);
   const totalItems = cart.reduce((acc, item) => acc + item.quantity, 0);
   const total = subtotal + deliveryFee;
 
+  const handleTogglePickup = (isPickup: boolean) => {
+    setPickupMode(isPickup);
+    setCepError('');
+    setCheckoutError('');
+    if (isPickup) {
+      setDeliveryFee(0);
+    } else if (cepCalculated) {
+      void handleCalculateCep();
+    }
+  };
+
   // Cálculo de Frete
   const handleCalculateCep = async () => {
+    if (pickupMode) return;
     setCepError('');
     setLoadingCep(true);
     try {
@@ -529,95 +741,155 @@ export function App() {
   // Finalizar Pedido (Dinheiro direto | Pix/Cartão via InfinitePay)
   const handleCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current) return;
     setCheckoutError('');
 
-    if (!profile.name || !profile.whatsapp || !cepCalculated || !profile.number) {
-      setCheckoutError('Preencha seu nome, WhatsApp, calcule o CEP e informe o número da casa.');
+    if (!profile.name.trim() || !profile.whatsapp.trim()) {
+      setCheckoutError('Preencha seu nome e número de WhatsApp.');
       return;
     }
 
+    if (!pickupMode && (!cepCalculated || !profile.number.trim())) {
+      setCheckoutError('Calcule o CEP e informe o número da casa, ou selecione "Vou fazer retirada".');
+      return;
+    }
+
+    if (cartProblem.ok === false) {
+      setCheckoutError(cartProblem.message);
+      return;
+    }
+    if (!firebaseReady) {
+      setCheckoutError('Loja indisponível no momento. Tente novamente em instantes.');
+      return;
+    }
+
+    submittingRef.current = true;
     setSubmittingOrder(true);
-    const orderId = 'PED-' + Math.floor(1000 + Math.random() * 9000);
-    const customerData: CustomerProfile = { ...profile, guestId };
-    const isOnlinePayment = paymentMethod === 'pix' || paymentMethod === 'credit_card';
-
-    try {
-      let checkoutUrl: string | undefined;
-
-      if (isOnlinePayment) {
-        checkoutUrl = await createInfinitePayCheckout({
-          orderId,
-          customer: customerData,
-          items: [...cart],
-          deliveryFee,
-          paymentMethod,
-        });
+    const customerData: CustomerProfile & { pickup?: boolean } = pickupMode
+      ? {
+        ...profile,
+        name: profile.name.trim(),
+        whatsapp: profile.whatsapp.trim(),
+        guestId,
+        pickup: true,
+        street: 'Retirada no local — Cond. Bosque Tropical',
+        neighborhood: 'Muçumago',
+        city: 'João Pessoa - PB',
+        number: 'Retirada',
+        distanceKm: 0,
       }
-
-      const newOrder: Order = {
-        id: orderId,
-        customer: customerData,
-        items: [...cart],
-        subtotal,
-        deliveryFee,
-        total,
-        paymentMethod,
-        changeFor: paymentMethod === 'cash' ? changeFor : undefined,
-        checkoutUrl,
-        expiresAt: isOnlinePayment ? Date.now() + PAYMENT_TIMEOUT_MS : undefined,
-        status: isOnlinePayment ? 'Aguardando Pagamento' : 'Pedido Recebido',
-        createdAt: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
-        createdAtTimestamp: Date.now(),
+      : {
+        ...profile,
+        name: profile.name.trim(),
+        whatsapp: profile.whatsapp.trim(),
+        number: profile.number.trim(),
+        guestId,
+        pickup: false,
       };
 
-      if (firebaseReady) {
-        await createOrderInFirestore(newOrder);
-        // dinheiro: já está confirmado. Pix/cartão: o aviso sai quando o pagamento for conferido.
-        if (newOrder.status === 'Pedido Recebido') void notifyOrder(newOrder.id);
+    try {
+      // O SERVIDOR confere o estoque, debita e cria o pedido numa única operação segura
+      let placed: Order | null = null;
+      for (let attempt = 0; attempt < 3 && !placed; attempt++) {
+        try {
+          placed = await placeOrderOnServer({
+            orderId: newOrderId(),
+            pickup: pickupMode,
+            customer: customerData,
+            items: cart.map((i) => ({ productId: i.product.id, quantity: i.quantity })),
+            deliveryFee: pickupMode ? 0 : deliveryFee,
+            paymentMethod,
+            changeFor: paymentMethod === 'cash' ? changeFor : undefined,
+          });
+        } catch (err) {
+          if (err instanceof OrderError && err.code === 'id_conflict' && attempt < 2) continue;
+          throw err;
+        }
       }
+      if (!placed) throw new Error('Não foi possível registrar o pedido. Tente novamente.');
+      const newOrder: Order = placed;
 
-      setGuestOrders((prev) => [newOrder, ...prev]);
+      // Fallback no cliente para dinheiro (o servidor também já dispara em /api/place-order)
+      if (newOrder.status === 'Pedido Recebido') void notifyOrder(newOrder.id);
+
+      setGuestOrders((prev) =>
+        prev.some((o) => o.id === newOrder.id) ? prev : [newOrder, ...prev]
+      );
       setCart([]);
 
-      if (isOnlinePayment && checkoutUrl) {
-        window.location.href = checkoutUrl;
+      if (newOrder.checkoutUrl) {
+        window.location.href = newOrder.checkoutUrl;
         return;
       }
 
       setActiveTab('orders');
     } catch (err: any) {
-      setCheckoutError(err.message || 'Não foi possível iniciar o pagamento. Tente novamente.');
+      setCheckoutError(err.message || 'Não foi possível finalizar o pedido. Tente novamente.');
     } finally {
+      submittingRef.current = false;
       setSubmittingOrder(false);
     }
   };
 
-  // Cancelar pedido aguardando pagamento (remove para o cliente poder fazer um novo)
+  // Cancelar pedido aguardando pagamento (devolve os itens ao estoque)
   const handleCancelOrder = async (order: Order) => {
-    if (!window.confirm(`Deseja cancelar o pedido ${order.id}? Ele será removido e você poderá fazer um novo.`)) {
+    if (!window.confirm(`Deseja cancelar o pedido ${order.id}? Você poderá fazer um novo em seguida.`)) {
       return;
     }
-    setGuestOrders((prev) => prev.filter((o) => o.id !== order.id));
-    if (firebaseReady) {
-      try {
-        await deleteOrderFromFirestore(order.id);
-      } catch {
-        await updateOrderStatusInFirestore(order.id, 'Cancelado').catch(() => {});
-      }
+    try {
+      await cancelOrderOnServer(order.id, 'cancel');
+      setGuestOrders((prev) =>
+        prev.map((o) => (o.id === order.id ? { ...o, status: 'Cancelado' } : o))
+      );
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : 'Não foi possível cancelar o pedido.');
     }
   };
 
   const updateOrderStatus = async (orderId: string, newStatus: OrderStatus) => {
+    const current = [...allOrders, ...guestOrders].find((o) => o.id === orderId);
+    if (
+      current &&
+      (current.status === 'Cancelado' || current.status === 'Expirado') &&
+      newStatus !== current.status
+    ) {
+      setAdminMessage('Pedido cancelado ou expirado não pode ser reaberto. Peça ao cliente para fazer um novo.');
+      return;
+    }
+
+    // Cancelar passa pelo servidor: devolve os itens ao estoque
+    if (newStatus === 'Cancelado' && firebaseReady) {
+      try {
+        await cancelOrderOnServer(orderId, 'admin');
+        setAdminMessage('Pedido cancelado e itens devolvidos ao estoque.');
+      } catch (err) {
+        setAdminMessage(err instanceof Error ? err.message : 'Não foi possível cancelar o pedido.');
+        return;
+      }
+    }
+
     setAllOrders((prev) =>
       prev.map((order) => (order.id === orderId ? { ...order, status: newStatus } : order))
     );
     setGuestOrders((prev) =>
       prev.map((order) => (order.id === orderId ? { ...order, status: newStatus } : order))
     );
-    if (firebaseReady) {
-      await updateOrderStatusInFirestore(orderId, newStatus).catch(() => {});
+    if (firebaseReady && newStatus !== 'Cancelado') {
+      await updateOrderStatusInFirestore(orderId, newStatus).catch(() => { });
     }
+
+    // Dispara notificação push em tempo real para o dispositivo do cliente
+    void sendPushStatusUpdate(orderId, newStatus);
   };
+
+  useEffect(() => {
+    if (!selectedProductId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelectedProductId(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedProductId]);
 
   const filteredProducts = products.filter((p) => {
     if (!p.available) return false;
@@ -627,69 +899,100 @@ export function App() {
     return matchesSearch;
   });
 
+  const selectedProduct = selectedProductId
+    ? products.find((p) => p.id === selectedProductId) ?? null
+    : null;
+
   const ordersToShowInAdmin = firebaseReady ? allOrders : guestOrders;
   const activeGuestOrders = guestOrders.filter((o) => !isFinalStatus(o.status));
   const finishedGuestOrders = guestOrders.filter((o) => isFinalStatus(o.status));
   const adminActiveOrders = ordersToShowInAdmin.filter((o) => !isFinalStatus(o.status));
   const adminFinishedOrders = ordersToShowInAdmin.filter((o) => isFinalStatus(o.status));
 
+  const showPushPromptBanner = pushPermission === 'default' || (isIos && !isStandalone);
+
+  const renderPushBanner = () => {
+    if (!showPushPromptBanner) return null;
+    const needsIosInstall = isIos && !isStandalone;
+    return (
+      <div className="bg-rose-50 border border-rose-200 rounded-3xl p-3.5 flex items-center justify-between gap-3">
+        <div className="text-xs text-rose-900">
+          <p className="font-bold">Receber alertas do pedido no aparelho?</p>
+          <p className="text-rose-700">
+            {needsIosInstall
+              ? 'No iPhone/iPad, instale o app na Tela de Início para ativar as notificações.'
+              : 'Avisamos em tempo real quando seu pedido for confirmado e sair para entrega.'}
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={enablingPush}
+          onClick={needsIosInstall ? () => setShowIosInstallHelp(true) : handleEnablePush}
+          className="bg-rose-500 hover:bg-rose-600 disabled:opacity-50 text-white font-bold text-xs px-3.5 py-2 rounded-full shrink-0 flex items-center gap-1.5"
+        >
+          <Bell className="w-3.5 h-3.5" />
+          <span>{needsIosInstall ? 'Como ativar' : enablingPush ? 'Ativando...' : 'Ativar'}</span>
+        </button>
+      </div>
+    );
+  };
+
   const renderAdminOrder = (order: Order) => (
-                    <div
-                      key={order.id}
-                      className="bg-white rounded-3xl p-4 shadow-sm border border-slate-200 space-y-3"
-                    >
-                      <div className="flex justify-between items-start">
-                        <div>
-                          <h3 className="font-bold text-sm">
-                            {order.id} — {order.customer.name}
-                          </h3>
-                          <p className="text-xs text-slate-500">
-                            WhatsApp: {order.customer.whatsapp} | Sessão: {order.customer.guestId}
-                          </p>
-                          <p className="text-xs text-slate-600 mt-1">
-                            📍 {order.customer.street}, {order.customer.number} (
-                            {order.customer.neighborhood}) —{' '}
-                            <strong>{order.customer.distanceKm} km</strong>
-                          </p>
-                          <p className="text-xs text-slate-500 mt-1">
-                            Pagamento: <strong>{order.paymentMethod.toUpperCase()}</strong>
-                            {order.changeFor ? ` (Troco p/ ${order.changeFor})` : ''}
-                          </p>
-                        </div>
-                        <span className="font-extrabold text-rose-600 text-sm">
-                          R$ {order.total.toFixed(2).replace('.', ',')}
-                        </span>
-                      </div>
+    <div
+      key={order.id}
+      className="bg-white rounded-3xl p-4 shadow-sm border border-slate-200 space-y-3"
+    >
+      <div className="flex justify-between items-start">
+        <div>
+          <h3 className="font-bold text-sm">
+            {order.id} — {order.customer.name}
+          </h3>
+          <p className="text-xs text-slate-500">
+            WhatsApp: {order.customer.whatsapp} | Sessão: {order.customer.guestId}
+          </p>
+          <p className="text-xs text-slate-600 mt-1">
+            📍 {order.customer.street}, {order.customer.number} (
+            {order.customer.neighborhood}) —{' '}
+            <strong>{order.customer.distanceKm} km</strong>
+          </p>
+          <p className="text-xs text-slate-500 mt-1">
+            Pagamento: <strong>{order.paymentMethod.toUpperCase()}</strong>
+            {order.changeFor ? ` (Troco p/ ${order.changeFor})` : ''}
+          </p>
+        </div>
+        <span className="font-extrabold text-rose-600 text-sm">
+          R$ {order.total.toFixed(2).replace('.', ',')}
+        </span>
+      </div>
 
-                      <div className="bg-slate-50 rounded-2xl p-2.5 text-xs space-y-1">
-                        {order.items.map((item) => (
-                          <div key={item.product.id} className="flex justify-between">
-                            <span>
-                              {item.quantity}x {item.product.name}
-                            </span>
-                            <span>
-                              R$ {(item.product.price * item.quantity).toFixed(2).replace('.', ',')}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
+      <div className="bg-slate-50 rounded-2xl p-2.5 text-xs space-y-1">
+        {order.items.map((item) => (
+          <div key={item.product.id} className="flex justify-between">
+            <span>
+              {item.quantity}x {item.product.name}
+            </span>
+            <span>
+              R$ {(item.product.price * item.quantity).toFixed(2).replace('.', ',')}
+            </span>
+          </div>
+        ))}
+      </div>
 
-                      <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-100">
-                        {ADMIN_STATUS_BUTTONS.map((status) => (
-                          <button
-                            key={status}
-                            onClick={() => updateOrderStatus(order.id, status)}
-                            className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${
-                              order.status === status
-                                ? 'bg-emerald-500 text-white'
-                                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                            }`}
-                          >
-                            {status}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+      <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-100">
+        {ADMIN_STATUS_BUTTONS.map((status) => (
+          <button
+            key={status}
+            onClick={() => updateOrderStatus(order.id, status)}
+            className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${order.status === status
+              ? 'bg-emerald-500 text-white'
+              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              }`}
+          >
+            {status}
+          </button>
+        ))}
+      </div>
+    </div>
   );
 
   return (
@@ -702,20 +1005,48 @@ export function App() {
               onClick={() => setActiveTab('shop')}
               className="flex items-center gap-2.5 cursor-pointer"
             >
-              <div className="bg-white/20 p-2 rounded-2xl backdrop-blur-sm">
-                <Sparkles className="w-6 h-6 text-yellow-200" />
-              </div>
+              <img
+                src="/logo-sonho-realizado.png"
+                alt="Sonho Realizado"
+                width={63}
+                height={48}
+                className="h-12 w-auto shrink-0 drop-shadow-md"
+              />
               <div>
                 <h1 className="font-extrabold text-lg leading-tight tracking-tight">
-                  Sonho Realizado | Dindins Gourmet
+                  <span className="sr-only"></span>Dindins Gourmet | Sonho Realizado
                 </h1>
                 <p className="text-xs text-pink-100 flex items-center gap-1">
-                  <MapPin className="w-3 h-3" /> Saída: Cond. Bosque Tropical
+                  <MapPin className="w-3 h-3" /> Saída: Cond. Bosque Tropical, Muçumago, João Pessoa/PB
                 </p>
               </div>
             </div>
 
             <div className="flex items-center gap-2">
+              {showInstallButton && (
+                <button
+                  type="button"
+                  onClick={handleInstallApp}
+                  className="bg-white text-rose-600 font-bold text-xs px-2.5 py-1.5 rounded-full shadow-xs flex items-center gap-1 active:scale-95 transition-all"
+                  title="Instalar aplicativo no celular"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Instalar App</span>
+                </button>
+              )}
+
+              {/* WhatsApp da loja */}
+              <a
+                href={STORE_WHATSAPP_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="bg-white/15 backdrop-blur-md p-2 rounded-full border border-white/20 active:scale-95 transition-all"
+                aria-label="Falar com a loja no WhatsApp"
+                title="Falar com a loja no WhatsApp"
+              >
+                <WhatsAppIcon className="w-4 h-4" />
+              </a>
+
               <button
                 type="button"
                 onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
@@ -733,11 +1064,10 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setActiveTab('admin')}
-                className={`p-2 rounded-full border transition-all active:scale-95 ${
-                  adminUnlocked
-                    ? 'bg-emerald-500/90 border-emerald-200 text-white'
-                    : 'bg-white/15 backdrop-blur-md border-white/20 text-white hover:bg-white/25'
-                }`}
+                className={`p-2 rounded-full border transition-all active:scale-95 ${adminUnlocked
+                  ? 'bg-emerald-500/90 border-emerald-200 text-white'
+                  : 'bg-white/15 backdrop-blur-md border-white/20 text-white hover:bg-white/25'
+                  }`}
                 aria-label="Área do Administrador"
                 title="Acesso Administrativo"
               >
@@ -774,13 +1104,26 @@ export function App() {
                   Entrega Rápida
                 </span>
                 <h2 className="font-bold text-slate-800 text-sm sm:text-base">
-                  Frete GRÁTIS até 1 km do Bosque Tropical!
+                  Frete GRÁTIS até 1 km de Muçumago, João Pessoa/PB
                 </h2>
                 <p className="text-xs text-slate-600">
                   Acima de 1 km, apenas R$ 2,00 por km adicional.
                 </p>
               </div>
               <Truck className="w-10 h-10 text-orange-500 shrink-0" />
+            </div>
+
+            {renderPushBanner()}
+
+            {/* Botão para abrir a central de erros e feedbacks */}
+            <div className="flex justify-center pt-1">
+              <button
+                type="button"
+                onClick={() => setIsFeedbackOpen(true)}
+                className="inline-flex items-center gap-2 bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 font-bold text-xs px-4 py-2.5 rounded-full shadow-xs active:scale-95 transition-all"
+              >
+                <span>Identificou algum erro?, nos informe</span>
+              </button>
             </div>
 
             {productsLoading && (
@@ -797,40 +1140,70 @@ export function App() {
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3.5">
               {filteredProducts.map((product) => {
                 const qty = getProductQty(product.id);
+                const stock = stockOf(product.id);
+                const soldOut = stock <= 0;
                 return (
                   <div
                     key={product.id}
                     className="bg-white rounded-3xl overflow-hidden shadow-sm border border-slate-100 flex flex-col justify-between hover:shadow-md transition-shadow"
                   >
-                    <div>
-                      <div className="relative h-36 bg-slate-100">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedProductId(product.id)}
+                      aria-label={`Ver detalhes de ${product.name}`}
+                      className="w-full text-left flex-1 flex flex-col cursor-pointer group focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-400 rounded-t-3xl"
+                    >
+                      <div className="relative h-36 w-full bg-slate-100 overflow-hidden">
                         <img
                           src={product.image}
                           alt={product.name}
-                          className="w-full h-full object-cover"
+                          className={`w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 ${soldOut ? 'grayscale opacity-60' : ''}`}
                         />
+                        {soldOut && (
+                          <span className="absolute bottom-2.5 left-2.5 bg-slate-800 text-white text-[10px] font-bold px-2.5 py-0.5 rounded-full shadow">
+                            Esgotado
+                          </span>
+                        )}
+                        {!soldOut && stock <= 5 && (
+                          <span className="absolute bottom-2.5 left-2.5 bg-amber-500 text-white text-[10px] font-bold px-2.5 py-0.5 rounded-full shadow">
+                            Últimas {stock}
+                          </span>
+                        )}
                         {product.badge && (
                           <span className="absolute top-2.5 left-2.5 bg-rose-500 text-white text-[10px] font-bold px-2.5 py-0.5 rounded-full shadow">
                             {product.badge}
                           </span>
                         )}
                       </div>
-                      <div className="p-3">
+                      <div className="p-3 w-full">
                         <h3 className="font-bold text-slate-800 text-sm line-clamp-1">
                           {product.name}
                         </h3>
                         <p className="text-xs text-slate-500 line-clamp-2 mt-1 leading-relaxed">
                           {product.description}
                         </p>
+                        {isCombo(product) && (
+                          <p className="text-[11px] text-rose-600 font-semibold mt-1 line-clamp-2">
+                            Inclui: {comboIncludes(product, products)}
+                          </p>
+                        )}
                       </div>
-                    </div>
+                    </button>
 
                     <div className="px-3 pb-3 pt-1 flex items-center justify-between">
                       <span className="font-extrabold text-rose-600 text-base">
                         R$ {product.price.toFixed(2).replace('.', ',')}
                       </span>
 
-                      {qty === 0 ? (
+                      {soldOut ? (
+                        <button
+                          onClick={() => addToCart(product)}
+                          className="bg-slate-200 text-slate-500 text-xs font-bold px-3 py-2 rounded-full"
+                          aria-label="Esgotado"
+                        >
+                          Esgotado
+                        </button>
+                      ) : qty === 0 ? (
                         <button
                           onClick={() => addToCart(product)}
                           className="bg-rose-500 hover:bg-rose-600 active:scale-95 text-white p-2 rounded-full shadow-sm transition-all"
@@ -901,6 +1274,13 @@ export function App() {
                         <span className="text-xs font-semibold text-rose-500">
                           R$ {(item.product.price * item.quantity).toFixed(2).replace('.', ',')}
                         </span>
+                        {item.quantity > stockOf(item.product.id) && (
+                          <span className="block text-xs text-rose-600 font-semibold mt-0.5">
+                            {stockOf(item.product.id) <= 0
+                              ? OUT_OF_STOCK_MSG
+                              : `Restam apenas ${stockOf(item.product.id)} em estoque.`}
+                          </span>
+                        )}
                       </div>
                       <div className="flex items-center gap-2 bg-slate-100 rounded-full px-2.5 py-1">
                         <button
@@ -930,7 +1310,8 @@ export function App() {
                 {/* Dados do Cliente e Entrega */}
                 <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-3">
                   <h3 className="font-bold text-sm text-slate-800 flex items-center gap-1.5">
-                    <MapPin className="w-4 h-4 text-rose-500" /> Entrega & Identificação Rápida
+                    <MapPin className="w-4 h-4 text-rose-500" />{' '}
+                    {pickupMode ? 'Identificação para Retirada' : 'Entrega & Identificação Rápida'}
                   </h3>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -952,62 +1333,105 @@ export function App() {
                     />
                   </div>
 
-                  {/* Cálculo de CEP */}
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      required
-                      maxLength={9}
-                      placeholder="Digite seu CEP (ex: 58064-000)"
-                      value={profile.cep}
-                      onChange={(e) => setProfile({ ...profile, cep: e.target.value })}
-                      className="flex-1 bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-rose-400"
-                    />
+                  {/* Opção Entrega ou Retirada */}
+                  <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
-                      onClick={handleCalculateCep}
-                      disabled={loadingCep}
-                      className="bg-slate-800 hover:bg-slate-900 text-white font-semibold px-4 py-2.5 rounded-2xl text-xs transition-colors"
+                      onClick={() => handleTogglePickup(false)}
+                      className={`py-2.5 px-3 rounded-2xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${!pickupMode
+                        ? 'border-rose-500 bg-rose-50 text-rose-700'
+                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                        }`}
                     >
-                      {loadingCep ? 'Calculando...' : 'Calcular Frete'}
+                      <Truck className="w-4 h-4" />
+                      <span>Calcular Frete</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleTogglePickup(true)}
+                      className={`py-2.5 px-3 rounded-2xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${pickupMode
+                        ? 'border-emerald-500 bg-emerald-50 text-emerald-800'
+                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                        }`}
+                    >
+                      <Store className="w-4 h-4" />
+                      <span>Vou fazer retirada</span>
                     </button>
                   </div>
 
-                  {cepError && <p className="text-xs text-rose-500 font-medium">{cepError}</p>}
-
-                  {cepCalculated && (
-                    <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3 space-y-2">
+                  {pickupMode ? (
+                    <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3 space-y-1">
                       <div className="flex items-center justify-between text-xs">
                         <span className="font-bold text-emerald-800">
-                          Distância: {profile.distanceKm} km do Bosque Tropical
+                          Retirada no local — Frete zerado
                         </span>
-                        <span className="font-extrabold text-emerald-700">
-                          {deliveryFee === 0
-                            ? 'FRETE GRÁTIS'
-                            : `Taxa: R$ ${deliveryFee.toFixed(2).replace('.', ',')}`}
-                        </span>
+                        <span className="font-extrabold text-emerald-700">FRETE GRÁTIS</span>
                       </div>
                       <p className="text-xs text-emerald-700">
-                        {profile.street}, {profile.neighborhood} - {profile.city}
+                        Cond. Bosque Tropical, Muçumago, João Pessoa/PB. Apenas nome e número são obrigatórios.
                       </p>
-                      <div className="grid grid-cols-2 gap-2 pt-1">
-                        <input
-                          type="text"
-                          required
-                          placeholder="Número da Casa/Apto"
-                          value={profile.number}
-                          onChange={(e) => setProfile({ ...profile, number: e.target.value })}
-                          className="bg-white border border-emerald-200 rounded-xl px-3 py-2 text-xs focus:outline-none"
-                        />
-                        <input
-                          type="text"
-                          placeholder="Ponto de referência / Bloco"
-                          value={profile.complement}
-                          onChange={(e) => setProfile({ ...profile, complement: e.target.value })}
-                          className="bg-white border border-emerald-200 rounded-xl px-3 py-2 text-xs focus:outline-none"
-                        />
-                      </div>
                     </div>
+                  ) : (
+                    <>
+                      {/* Cálculo de CEP */}
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          required={!pickupMode}
+                          maxLength={9}
+                          placeholder="Digite seu CEP (ex: 58064-000)"
+                          value={profile.cep}
+                          onChange={(e) => setProfile({ ...profile, cep: e.target.value })}
+                          className="flex-1 bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-rose-400"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleCalculateCep}
+                          disabled={loadingCep}
+                          className="bg-slate-800 hover:bg-slate-900 text-white font-semibold px-4 py-2.5 rounded-2xl text-xs transition-colors"
+                        >
+                          {loadingCep ? 'Calculando...' : 'Calcular Frete'}
+                        </button>
+                      </div>
+
+                      {cepError && <p className="text-xs text-rose-500 font-medium">{cepError}</p>}
+
+                      {cepCalculated && (
+                        <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3 space-y-2">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-bold text-emerald-800">
+                              Distância: {profile.distanceKm} km do Bosque Tropical
+                            </span>
+                            <span className="font-extrabold text-emerald-700">
+                              {deliveryFee === 0
+                                ? 'FRETE GRÁTIS'
+                                : `Taxa: R$ ${deliveryFee.toFixed(2).replace('.', ',')}`}
+                            </span>
+                          </div>
+                          <p className="text-xs text-emerald-700">
+                            {profile.street}, {profile.neighborhood} - {profile.city}
+                          </p>
+                          <div className="grid grid-cols-2 gap-2 pt-1">
+                            <input
+                              type="text"
+                              required={!pickupMode}
+                              placeholder="Número da Casa/Apto"
+                              value={profile.number}
+                              onChange={(e) => setProfile({ ...profile, number: e.target.value })}
+                              className="bg-white border border-emerald-200 rounded-xl px-3 py-2 text-xs focus:outline-none"
+                            />
+                            <input
+                              type="text"
+                              placeholder="Ponto de referência / Bloco"
+                              value={profile.complement}
+                              onChange={(e) => setProfile({ ...profile, complement: e.target.value })}
+                              className="bg-white border border-emerald-200 rounded-xl px-3 py-2 text-xs focus:outline-none"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
 
@@ -1021,11 +1445,10 @@ export function App() {
                     <button
                       type="button"
                       onClick={() => setPaymentMethod('pix')}
-                      className={`p-3 rounded-2xl border text-center flex flex-col items-center gap-1.5 transition-all ${
-                        paymentMethod === 'pix'
-                          ? 'border-rose-500 bg-rose-50 text-rose-700 font-bold'
-                          : 'border-slate-200 text-slate-600'
-                      }`}
+                      className={`p-3 rounded-2xl border text-center flex flex-col items-center gap-1.5 transition-all ${paymentMethod === 'pix'
+                        ? 'border-rose-500 bg-rose-50 text-rose-700 font-bold'
+                        : 'border-slate-200 text-slate-600'
+                        }`}
                     >
                       <QrCode className="w-5 h-5" />
                       <span className="text-xs">Pix Online</span>
@@ -1034,11 +1457,10 @@ export function App() {
                     <button
                       type="button"
                       onClick={() => setPaymentMethod('credit_card')}
-                      className={`p-3 rounded-2xl border text-center flex flex-col items-center gap-1.5 transition-all ${
-                        paymentMethod === 'credit_card'
-                          ? 'border-rose-500 bg-rose-50 text-rose-700 font-bold'
-                          : 'border-slate-200 text-slate-600'
-                      }`}
+                      className={`p-3 rounded-2xl border text-center flex flex-col items-center gap-1.5 transition-all ${paymentMethod === 'credit_card'
+                        ? 'border-rose-500 bg-rose-50 text-rose-700 font-bold'
+                        : 'border-slate-200 text-slate-600'
+                        }`}
                     >
                       <CreditCard className="w-5 h-5" />
                       <span className="text-xs">Cartão</span>
@@ -1047,11 +1469,10 @@ export function App() {
                     <button
                       type="button"
                       onClick={() => setPaymentMethod('cash')}
-                      className={`p-3 rounded-2xl border text-center flex flex-col items-center gap-1.5 transition-all ${
-                        paymentMethod === 'cash'
-                          ? 'border-rose-500 bg-rose-50 text-rose-700 font-bold'
-                          : 'border-slate-200 text-slate-600'
-                      }`}
+                      className={`p-3 rounded-2xl border text-center flex flex-col items-center gap-1.5 transition-all ${paymentMethod === 'cash'
+                        ? 'border-rose-500 bg-rose-50 text-rose-700 font-bold'
+                        : 'border-slate-200 text-slate-600'
+                        }`}
                     >
                       <Banknote className="w-5 h-5" />
                       <span className="text-xs">Dinheiro</span>
@@ -1075,6 +1496,9 @@ export function App() {
                   )}
                 </div>
 
+                {cartProblem.ok === false && (
+                  <p className="text-xs text-rose-600 font-semibold text-center">{cartProblem.message}</p>
+                )}
                 {checkoutError && (
                   <p className="text-xs text-rose-600 font-semibold text-center">{checkoutError}</p>
                 )}
@@ -1086,9 +1510,13 @@ export function App() {
                     <span>R$ {subtotal.toFixed(2).replace('.', ',')}</span>
                   </div>
                   <div className="flex justify-between text-xs text-slate-500">
-                    <span>Taxa de Entrega ({profile.distanceKm} km)</span>
                     <span>
-                      {deliveryFee === 0
+                      {pickupMode
+                        ? 'Modalidade: Retirada no local'
+                        : `Taxa de Entrega (${profile.distanceKm} km)`}
+                    </span>
+                    <span>
+                      {pickupMode || deliveryFee === 0
                         ? 'Grátis'
                         : `R$ ${deliveryFee.toFixed(2).replace('.', ',')}`}
                     </span>
@@ -1100,15 +1528,15 @@ export function App() {
 
                   <button
                     type="submit"
-                    disabled={submittingOrder}
+                    disabled={submittingOrder || !cartProblem.ok}
                     className="w-full mt-3 bg-gradient-to-r from-rose-500 to-orange-500 hover:opacity-95 disabled:opacity-50 text-white font-bold py-3.5 rounded-full shadow-lg shadow-rose-200 flex items-center justify-center gap-2 text-sm"
                   >
                     <span>
                       {submittingOrder
                         ? 'Gerando pagamento...'
                         : paymentMethod === 'cash'
-                        ? 'Finalizar Pedido'
-                        : 'Ir para Pagamento InfinitePay'}
+                          ? 'Finalizar Pedido'
+                          : 'Ir para Pagamento InfinitePay'}
                     </span>
                     <ChevronRight className="w-4 h-4" />
                   </button>
@@ -1124,6 +1552,8 @@ export function App() {
             <h2 className="font-extrabold text-lg text-slate-800 flex items-center gap-2">
               <Clock className="w-5 h-5 text-rose-500" /> Meus Pedidos
             </h2>
+
+            {renderPushBanner()}
 
             {activeGuestOrders.length === 0 ? (
               <div className="bg-white rounded-3xl p-8 text-center border border-slate-100">
@@ -1155,13 +1585,12 @@ export function App() {
                         <p className="text-xs text-slate-400">Hoje às {order.createdAt}</p>
                       </div>
                       <span
-                        className={`font-bold text-xs px-3 py-1 rounded-full ${
-                          isWaitingPayment
-                            ? 'bg-amber-100 text-amber-800'
-                            : isExpired
+                        className={`font-bold text-xs px-3 py-1 rounded-full ${isWaitingPayment
+                          ? 'bg-amber-100 text-amber-800'
+                          : isExpired
                             ? 'bg-slate-200 text-slate-600'
                             : 'bg-rose-100 text-rose-700'
-                        }`}
+                          }`}
                       >
                         {order.status}
                       </span>
@@ -1229,11 +1658,10 @@ export function App() {
                           return (
                             <div key={step} className="flex flex-col items-center gap-1">
                               <div
-                                className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold ${
-                                  active
-                                    ? 'bg-emerald-500 text-white'
-                                    : 'bg-slate-100 text-slate-400'
-                                }`}
+                                className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold ${active
+                                  ? 'bg-emerald-500 text-white'
+                                  : 'bg-slate-100 text-slate-400'
+                                  }`}
                               >
                                 {idx < currentStepIndex ? (
                                   <CheckCircle2 className="w-4 h-4" />
@@ -1242,9 +1670,8 @@ export function App() {
                                 )}
                               </div>
                               <span
-                                className={`text-[10px] leading-tight ${
-                                  active ? 'font-bold text-slate-700' : 'text-slate-400'
-                                }`}
+                                className={`text-[10px] leading-tight ${active ? 'font-bold text-slate-700' : 'text-slate-400'
+                                  }`}
                               >
                                 {step}
                               </span>
@@ -1300,20 +1727,19 @@ export function App() {
                           <p className="text-xs text-slate-400">
                             {order.createdAtTimestamp
                               ? new Date(order.createdAtTimestamp).toLocaleString('pt-BR', {
-                                  day: '2-digit',
-                                  month: '2-digit',
-                                  hour: '2-digit',
-                                  minute: '2-digit',
-                                })
+                                day: '2-digit',
+                                month: '2-digit',
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })
                               : order.createdAt}
                           </p>
                         </div>
                         <span
-                          className={`font-bold text-xs px-3 py-1 rounded-full ${
-                            order.status === 'Entregue'
-                              ? 'bg-emerald-100 text-emerald-700'
-                              : 'bg-slate-200 text-slate-600'
-                          }`}
+                          className={`font-bold text-xs px-3 py-1 rounded-full ${order.status === 'Entregue'
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : 'bg-slate-200 text-slate-600'
+                            }`}
                         >
                           {order.status}
                         </span>
@@ -1388,18 +1814,16 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => setAdminSection('orders')}
-                  className={`px-3 py-1.5 rounded-full text-xs font-semibold ${
-                    adminSection === 'orders' ? 'bg-emerald-500 text-white' : 'bg-white/10'
-                  }`}
+                  className={`px-3 py-1.5 rounded-full text-xs font-semibold ${adminSection === 'orders' ? 'bg-emerald-500 text-white' : 'bg-white/10'
+                    }`}
                 >
                   Pedidos ({ordersToShowInAdmin.length})
                 </button>
                 <button
                   type="button"
                   onClick={() => setAdminSection('products')}
-                  className={`px-3 py-1.5 rounded-full text-xs font-semibold ${
-                    adminSection === 'products' ? 'bg-emerald-500 text-white' : 'bg-white/10'
-                  }`}
+                  className={`px-3 py-1.5 rounded-full text-xs font-semibold ${adminSection === 'products' ? 'bg-emerald-500 text-white' : 'bg-white/10'
+                    }`}
                 >
                   Produtos ({products.length})
                 </button>
@@ -1453,8 +1877,41 @@ export function App() {
                       <p className="text-xs text-slate-500">
                         R$ {p.price.toFixed(2).replace('.', ',')}
                         {!p.available && ' · Indisponível'}
+                        {unitsAvailable(p, products) <= 0 && ' · Esgotado'}
+                        {isCombo(p) && ' · Combo'}
                       </p>
                     </div>
+                    {isCombo(p) ? (
+                      <span className="text-xs font-bold text-slate-600 bg-slate-100 rounded-full px-2.5 py-1 whitespace-nowrap">
+                        {unitsAvailable(p, products)} combo(s)
+                      </span>
+                    ) : (
+                      <div className="flex items-center gap-1.5 bg-slate-100 rounded-full px-2 py-1">
+                        <button
+                          type="button"
+                          onClick={() => handleAdjustStock(p, -1)}
+                          aria-label="Diminuir estoque"
+                          className="text-slate-600"
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </button>
+                        <span
+                          className={`text-xs font-bold min-w-[20px] text-center ${(p.stock ?? 0) <= 0 ? 'text-rose-600' : 'text-slate-800'
+                            }`}
+                          title="Estoque"
+                        >
+                          {p.stock ?? 0}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleAdjustStock(p, 1)}
+                          aria-label="Aumentar estoque"
+                          className="text-slate-600"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
                     <button
                       type="button"
                       onClick={() => openEditProduct(p)}
@@ -1512,6 +1969,199 @@ export function App() {
           </button>
         </div>
       </main>
+
+      {/* Modal de detalhes do produto */}
+      {selectedProduct && (() => {
+        const modalQty = getProductQty(selectedProduct.id);
+        const modalStock = stockOf(selectedProduct.id);
+        const modalSoldOut = modalStock <= 0 || !selectedProduct.available;
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+            onClick={() => setSelectedProductId(null)}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="product-modal-title"
+          >
+            <div
+              className="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full overflow-hidden shadow-2xl max-h-[90vh] flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="relative h-56 sm:h-64 bg-slate-100 shrink-0">
+                <img
+                  src={selectedProduct.image}
+                  alt={selectedProduct.name}
+                  className={`w-full h-full object-cover ${modalSoldOut ? 'grayscale opacity-60' : ''}`}
+                />
+                <button
+                  type="button"
+                  onClick={() => setSelectedProductId(null)}
+                  aria-label="Fechar detalhes do produto"
+                  className="absolute top-3 right-3 bg-white hover:bg-slate-100 text-slate-800 p-2 rounded-full shadow-md transition-colors"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+                {selectedProduct.badge && (
+                  <span className="absolute top-3 left-3 bg-rose-500 text-white text-xs font-bold px-3 py-1 rounded-full shadow">
+                    {selectedProduct.badge}
+                  </span>
+                )}
+                {modalSoldOut ? (
+                  <span className="absolute bottom-3 left-3 bg-slate-800 text-white text-xs font-bold px-3 py-1 rounded-full shadow">
+                    Esgotado
+                  </span>
+                ) : modalStock <= 5 ? (
+                  <span className="absolute bottom-3 left-3 bg-amber-500 text-white text-xs font-bold px-3 py-1 rounded-full shadow">
+                    Últimas {modalStock} unidades
+                  </span>
+                ) : null}
+              </div>
+
+              <div className="p-5 space-y-4 overflow-y-auto">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    {selectedProduct.category && (
+                      <span className="text-[11px] font-bold uppercase tracking-wide text-rose-500">
+                        {selectedProduct.category}
+                      </span>
+                    )}
+                    <h3
+                      id="product-modal-title"
+                      className="font-extrabold text-lg text-slate-800 leading-snug"
+                    >
+                      {selectedProduct.name}
+                    </h3>
+                  </div>
+                  <span className="font-extrabold text-xl text-rose-600 shrink-0">
+                    R$ {selectedProduct.price.toFixed(2).replace('.', ',')}
+                  </span>
+                </div>
+
+                <p className="text-sm text-slate-600 leading-relaxed whitespace-pre-line">
+                  {selectedProduct.description || 'Sem descrição detalhada.'}
+                </p>
+
+                {isCombo(selectedProduct) && (
+                  <div className="bg-rose-50 border border-rose-200 rounded-2xl p-3">
+                    <p className="text-xs font-bold text-rose-700 mb-0.5">Itens do combo</p>
+                    <p className="text-xs text-rose-600 leading-relaxed">
+                      {comboIncludes(selectedProduct, products)}
+                    </p>
+                  </div>
+                )}
+
+                {!modalSoldOut && (
+                  <p className="text-xs text-slate-500">
+                    Disponível em estoque: <strong>{modalStock}</strong>{' '}
+                    {modalStock === 1 ? 'unidade' : 'unidades'}
+                  </p>
+                )}
+
+                <div className="pt-2 border-t border-slate-100">
+                  {modalSoldOut ? (
+                    <button
+                      type="button"
+                      onClick={() => addToCart(selectedProduct)}
+                      className="w-full bg-slate-200 text-slate-500 font-bold py-3.5 rounded-full text-sm"
+                    >
+                      Produto esgotado
+                    </button>
+                  ) : modalQty === 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => addToCart(selectedProduct)}
+                      className="w-full bg-gradient-to-r from-rose-500 to-orange-500 hover:opacity-95 active:scale-[0.99] text-white font-bold py-3.5 rounded-full shadow-lg shadow-rose-200 flex items-center justify-center gap-2 text-sm transition-all"
+                    >
+                      <ShoppingBag className="w-4 h-4" />
+                      <span>Adicionar ao carrinho</span>
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-3 bg-rose-50 border border-rose-200 rounded-full px-4 py-2.5">
+                        <button
+                          type="button"
+                          onClick={() => updateQuantity(selectedProduct.id, -1)}
+                          aria-label="Remover uma unidade"
+                          className="text-rose-600 hover:bg-rose-200 rounded-full p-1 transition-colors"
+                        >
+                          <Minus className="w-4 h-4" />
+                        </button>
+                        <span className="text-sm font-extrabold text-rose-700 min-w-[20px] text-center">
+                          {modalQty}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => updateQuantity(selectedProduct.id, 1)}
+                          aria-label="Adicionar uma unidade"
+                          className="text-rose-600 hover:bg-rose-200 rounded-full p-1 transition-colors"
+                        >
+                          <Plus className="w-4 h-4" />
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedProductId(null);
+                          setActiveTab('cart');
+                        }}
+                        className="flex-1 bg-gradient-to-r from-rose-500 to-orange-500 hover:opacity-95 text-white font-bold py-3.5 px-4 rounded-full shadow-lg shadow-rose-200 flex items-center justify-center gap-1.5 text-sm transition-all"
+                      >
+                        <ShoppingBag className="w-4 h-4" />
+                        <span>Ver carrinho</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Modal de instrução de instalação no iPhone/iPad (Safari) */}
+      {showIosInstallHelp && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-sm w-full p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-extrabold text-base text-slate-800">
+                Instalar no iPhone / iPad
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowIosInstallHelp(false)}
+                aria-label="Fechar"
+              >
+                <X className="w-5 h-5 text-slate-400" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              No Safari (navegador normal, fora da aba anônima), siga estes 2 passos rápidos:
+            </p>
+            <ol className="text-xs text-slate-700 space-y-2.5 bg-slate-50 rounded-2xl p-3.5">
+              <li className="flex items-center gap-2">
+                <span className="font-extrabold text-rose-500">1.</span>
+                <span>
+                  Toque no ícone <strong>Compartilhar</strong>{' '}
+                  <Share className="w-3.5 h-3.5 inline text-rose-500" /> na barra inferior do Safari.
+                </span>
+              </li>
+              <li className="flex items-center gap-2">
+                <span className="font-extrabold text-rose-500">2.</span>
+                <span>
+                  Role para baixo e toque em <strong>Adicionar à Tela de Início</strong>.
+                </span>
+              </li>
+            </ol>
+            <button
+              type="button"
+              onClick={() => setShowIosInstallHelp(false)}
+              className="w-full bg-rose-500 text-white font-bold py-2.5 rounded-full text-xs"
+            >
+              Entendi
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Modal de produto (admin) */}
       {productDraft && adminUnlocked && (
@@ -1607,6 +2257,56 @@ export function App() {
               )}
             </div>
 
+            <label className="flex items-center gap-2 text-sm text-slate-600">
+              <input
+                type="checkbox"
+                checked={productDraft.isCombo}
+                onChange={(e) => setDraft({ isCombo: e.target.checked })}
+              />
+              Este produto é um combo (usa o estoque dos dindins)
+            </label>
+
+            {productDraft.isCombo ? (
+              <div className="rounded-2xl border border-slate-200 p-3 space-y-2">
+                <p className="text-xs font-semibold text-slate-500">
+                  Quantas unidades de cada dindin entram em 1 combo? (deixe 0 nos que não entram)
+                </p>
+                {products
+                  .filter((p) => !isCombo(p) && p.id !== productDraft.id)
+                  .map((p) => (
+                    <div key={p.id} className="flex items-center justify-between gap-3">
+                      <span className="text-sm text-slate-700 truncate">{p.name}</span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={productDraft.components[p.id] ?? '0'}
+                        onChange={(e) =>
+                          setDraft({
+                            components: {
+                              ...productDraft.components,
+                              [p.id]: e.target.value.replace(/\D/g, '').slice(0, 2),
+                            },
+                          })
+                        }
+                        className="w-14 text-center bg-slate-50 border border-slate-200 rounded-xl px-2 py-1.5 text-sm text-slate-800"
+                        aria-label={`Quantidade de ${p.name} no combo`}
+                      />
+                    </div>
+                  ))}
+              </div>
+            ) : (
+              <label className="block text-xs font-semibold text-slate-500">
+                Estoque (unidades disponíveis)
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={productDraft.stock}
+                  onChange={(e) => setDraft({ stock: e.target.value.replace(/\D/g, '') })}
+                  placeholder="0"
+                  className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-sm text-slate-800"
+                />
+              </label>
+            )}
             <input
               type="text"
               maxLength={30}
@@ -1631,6 +2331,16 @@ export function App() {
               {savingProduct ? 'Salvando...' : 'Salvar produto'}
             </button>
           </form>
+        </div>
+      )}
+
+      {/* Aviso de estoque / notificações */}
+      {stockNotice && (
+        <div
+          role="alert"
+          className="fixed top-24 inset-x-3 z-50 max-w-md mx-auto bg-slate-800 text-white text-sm font-semibold rounded-2xl px-4 py-3 shadow-xl text-center"
+        >
+          {stockNotice}
         </div>
       )}
 
@@ -1663,9 +2373,8 @@ export function App() {
         <div className="max-w-4xl mx-auto flex justify-around py-2.5">
           <button
             onClick={() => setActiveTab('shop')}
-            className={`flex flex-col items-center gap-1 text-xs font-semibold ${
-              activeTab === 'shop' ? 'text-rose-500' : 'text-slate-400'
-            }`}
+            className={`flex flex-col items-center gap-1 text-xs font-semibold ${activeTab === 'shop' ? 'text-rose-500' : 'text-slate-400'
+              }`}
           >
             <Store className="w-5 h-5" />
             <span>Início</span>
@@ -1673,9 +2382,8 @@ export function App() {
 
           <button
             onClick={() => setActiveTab('cart')}
-            className={`relative flex flex-col items-center gap-1 text-xs font-semibold ${
-              activeTab === 'cart' ? 'text-rose-500' : 'text-slate-400'
-            }`}
+            className={`relative flex flex-col items-center gap-1 text-xs font-semibold ${activeTab === 'cart' ? 'text-rose-500' : 'text-slate-400'
+              }`}
           >
             <ShoppingBag className="w-5 h-5" />
             {totalItems > 0 && (
@@ -1688,15 +2396,20 @@ export function App() {
 
           <button
             onClick={() => setActiveTab('orders')}
-            className={`flex flex-col items-center gap-1 text-xs font-semibold ${
-              activeTab === 'orders' ? 'text-rose-500' : 'text-slate-400'
-            }`}
+            className={`flex flex-col items-center gap-1 text-xs font-semibold ${activeTab === 'orders' ? 'text-rose-500' : 'text-slate-400'
+              }`}
           >
             <Package className="w-5 h-5" />
             <span>Pedidos</span>
           </button>
         </div>
       </nav>
+
+      <FeedbackModal
+        open={isFeedbackOpen}
+        onClose={() => setIsFeedbackOpen(false)}
+        defaultName={profile.name}
+      />
     </div>
   );
 }

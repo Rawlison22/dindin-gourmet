@@ -9,11 +9,22 @@ import {
   where,
   orderBy,
 } from 'firebase/firestore';
-import { db } from '../firebase';
-import type { Order, OrderStatus } from '../types';
+import { auth, db } from '../firebase';
+import type { CustomerProfile, Order, OrderStatus } from '../types';
 import { normalizeOrder } from '../orderStatus';
 
 const ORDERS_COLLECTION = 'orders';
+
+function dedupeOrders(orders: Order[]): Order[] {
+  const seen = new Set<string>();
+  const unique: Order[] = [];
+  for (const order of orders) {
+    if (!order?.id || seen.has(order.id)) continue;
+    seen.add(order.id);
+    unique.push(order);
+  }
+  return unique;
+}
 
 export async function createOrderInFirestore(order: Order): Promise<void> {
   if (!db) return;
@@ -48,8 +59,11 @@ export function subscribeAllOrders(
   return onSnapshot(
     q,
     (snapshot) => {
-      const list = snapshot.docs.map((d) => normalizeOrder(d.data() as Order));
-      onData(list);
+      const list = snapshot.docs.map((d) => {
+        const data = d.data() as Order;
+        return normalizeOrder({ ...data, id: data.id || d.id });
+      });
+      onData(dedupeOrders(list));
     },
     onError
   );
@@ -69,10 +83,60 @@ export function subscribeGuestOrders(
     q,
     (snapshot) => {
       const list = snapshot.docs
-        .map((d) => normalizeOrder(d.data() as Order))
+        .map((d) => {
+          const data = d.data() as Order;
+          return normalizeOrder({ ...data, id: data.id || d.id });
+        })
         .sort((a, b) => (b.createdAtTimestamp || 0) - (a.createdAtTimestamp || 0));
-      onData(list);
+      onData(dedupeOrders(list));
     },
     onError
   );
+}
+
+// ---------- Servidor (estoque): criar pedido, cancelar/expirar e liberar reservas ----------
+export class OrderError extends Error {
+  code?: string;
+}
+
+async function postJson<T>(path: string, body: unknown, withAdminToken = false): Promise<T> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (withAdminToken && auth?.currentUser) {
+    headers.Authorization = `Bearer ${await auth.currentUser.getIdToken()}`;
+  }
+  const res = await fetch(path, { method: 'POST', headers, body: JSON.stringify(body) });
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string; code?: string };
+  if (!res.ok) {
+    const err = new OrderError(data.error || 'Não foi possível concluir. Tente novamente.');
+    err.code = data.code;
+    throw err;
+  }
+  return data;
+}
+
+export interface PlaceOrderPayload {
+  orderId: string;
+  pickup?: boolean;
+  customer: CustomerProfile;
+  items: { productId: string; quantity: number }[];
+  deliveryFee: number;
+  paymentMethod: Order['paymentMethod'];
+  changeFor?: string;
+}
+
+// Cria o pedido, debita o estoque e (Pix/cartão) devolve o link de pagamento
+export async function placeOrderOnServer(payload: PlaceOrderPayload): Promise<Order> {
+  const data = await postJson<{ order: Order }>('/api/place-order', payload);
+  return data.order;
+}
+
+export async function cancelOrderOnServer(
+  orderId: string,
+  mode: 'cancel' | 'expire' | 'admin'
+): Promise<void> {
+  await postJson('/api/cancel-order', { orderId, mode }, mode === 'admin');
+}
+
+export async function sweepExpiredOnServer(): Promise<void> {
+  await fetch('/api/sweep-expired', { method: 'POST' }).catch(() => {});
 }
