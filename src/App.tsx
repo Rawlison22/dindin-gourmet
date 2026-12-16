@@ -1274,7 +1274,7 @@ export function App() {
                         <span className="text-xs font-semibold text-rose-500">
                           R$ {(item.product.price * item.quantity).toFixed(2).replace('.', ',')}
                         </span>
-                        {item.quantity > stockOf(item.product.id) && (
+                        {!submittingOrder && item.quantity > stockOf(item.product.id) && (
                           <span className="block text-xs text-rose-600 font-semibold mt-0.5">
                             {stockOf(item.product.id) <= 0
                               ? OUT_OF_STOCK_MSG
@@ -1285,8 +1285,9 @@ export function App() {
                       <div className="flex items-center gap-2 bg-slate-100 rounded-full px-2.5 py-1">
                         <button
                           type="button"
+                          disabled={submittingOrder}
                           onClick={() => updateQuantity(item.product.id, -1)}
-                          className="text-slate-600"
+                          className="text-slate-600 disabled:opacity-40"
                         >
                           {item.quantity === 1 ? (
                             <Trash2 className="w-3.5 h-3.5 text-rose-500" />
@@ -1297,8 +1298,9 @@ export function App() {
                         <span className="text-xs font-bold">{item.quantity}</span>
                         <button
                           type="button"
+                          disabled={submittingOrder}
                           onClick={() => updateQuantity(item.product.id, 1)}
-                          className="text-slate-600"
+                          className="text-slate-600 disabled:opacity-40"
                         >
                           <Plus className="w-3.5 h-3.5" />
                         </button>
@@ -1498,7 +1500,7 @@ export function App() {
                   )}
                 </div>
 
-                {cartProblem.ok === false && (
+                {!submittingOrder && cartProblem.ok === false && (
                   <p className="text-xs text-rose-600 font-semibold text-center">{cartProblem.message}</p>
                 )}
                 {checkoutError && (
