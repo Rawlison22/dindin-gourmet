@@ -43,10 +43,15 @@ export function buildAlert(order) {
     (order.stockShortage
       ? '\n⚠ ESTOQUE INSUFICIENTE para este pedido pago. Reponha ou combine com o cliente.\n'
       : '');
+  const isPaidOnline =
+    order.paymentMethod !== 'cash' &&
+    (Boolean(order.paidVerified) || order.status === 'Pedido Recebido');
   const pay =
     order.paymentMethod === 'cash'
       ? `dinheiro na entrega${order.changeFor ? `, troco para ${order.changeFor}` : ''}`
-      : 'PAGO online (Pix ou cartão)';
+      : isPaidOnline
+        ? 'PAGO online (Pix ou cartão)'
+        : `AGUARDANDO PAGAMENTO online (${order.paymentMethod === 'pix' ? 'Pix' : 'Cartão'}) — não preparar antes da confirmação`;
   const items = (order.items || [])
     .map(
       (i) =>
@@ -73,8 +78,13 @@ export function buildAlert(order) {
     .filter((l) => l !== undefined)
     .join('\n');
 
-  const subject = `Novo pedido ${order.id} - ${money(order.total)}${order.paidAfterExpiry ? ' (CONFERIR PAGAMENTO)' : ''
-    }`;
+  const prefix =
+    order.paymentMethod !== 'cash' && !isPaidOnline
+      ? `Pedido aguardando pagamento ${order.id}`
+      : `Novo pedido ${order.id}`;
+  const subject = `${prefix} - ${money(order.total)}${
+    order.paidAfterExpiry ? ' (CONFERIR PAGAMENTO)' : ''
+  }`;
   return { subject, text };
 }
 
@@ -95,7 +105,7 @@ export async function sendOrderEmail(order) {
   try {
     const transport = createMailTransport(user, pass);
     await transport.sendMail({
-      from: `"Sonho Realizado - Pedidos" <${user}>`,
+      from: `"Dindins Gourmet | Sonho Realizado - Pedidos" <${user}>`,
       to: recipients.join(', '),
       subject,
       text,
@@ -161,7 +171,7 @@ export async function sendFeedbackEmail({ subject, text, attachments = [] }) {
   try {
     const transport = createMailTransport(user, pass);
     await transport.sendMail({
-      from: `"Sonho Realizado - Feedbacks" <${user}>`,
+      from: `"Dindins Gourmet | Sonho Realizado - Feedbacks" <${user}>`,
       to: recipients.join(', '),
       subject,
       text,

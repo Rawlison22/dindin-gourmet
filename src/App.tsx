@@ -62,6 +62,12 @@ import {
 } from './services/pushService';
 import { ADMIN_STATUS_BUTTONS, isFinalStatus, normalizeOrder } from './orderStatus';
 import { FeedbackModal } from './components/FeedbackModal';
+import {
+  getLocalGuestIdSync,
+  persistProfileLocally,
+  resolveDeviceSession,
+  syncDeviceSessionProfile,
+} from './services/deviceSessionService';
 
 const CONSENT_KEY = 'dindin_cookie_consent';
 const SAVED_KEYS = [
@@ -160,14 +166,8 @@ export function App() {
   });
   const saveAllowed = consent === 'accepted';
 
-  // Usuário temporário invisível na UI (mantido no localStorage para não perder pedidos ao sair do app)
-  const [guestId] = useState<string>(() => {
-    const saved = localStorage.getItem('dindin_guest_id');
-    if (saved) return saved;
-    const generated = 'CLI-' + Math.random().toString(36).substring(2, 8).toUpperCase();
-    localStorage.setItem('dindin_guest_id', generated);
-    return generated;
-  });
+  // Identificador do dispositivo (sincronizado entre localStorage, cookie, IndexedDB e servidor)
+  const [guestId, setGuestId] = useState<string>(() => getLocalGuestIdSync());
 
   // PWA & Notificações Push
   const [installPromptEvent, setInstallPromptEvent] = useState<any>(null);
@@ -188,7 +188,7 @@ export function App() {
 
   useEffect(() => {
     void registerServiceWorker();
-    void syncExistingPushSubscription(guestId);
+    if (guestId) void syncExistingPushSubscription(guestId);
 
     // Abre direto na aba "Pedidos" se veio de uma notificação push
     const params = new URLSearchParams(window.location.search);
@@ -232,7 +232,9 @@ export function App() {
     if (enablingPush) return;
     setEnablingPush(true);
     try {
-      const res = await enablePushForGuest(guestId);
+      const activeGuestId = guestId || (await resolveDeviceSession()).guestId;
+      if (!guestId) setGuestId(activeGuestId);
+      const res = await enablePushForGuest(activeGuestId);
       if (res === 'granted') {
         setPushPermission('granted');
         showStockNotice('Notificações ativadas com sucesso!');
@@ -303,6 +305,24 @@ export function App() {
     })
   );
 
+  useEffect(() => {
+    let active = true;
+    void resolveDeviceSession(getLocalGuestIdSync()).then((session) => {
+      if (!active) return;
+      setGuestId(session.guestId);
+      setProfile((prev) => {
+        const hasLocal = Boolean(prev.name.trim() || prev.whatsapp.trim());
+        if (session.profile && !hasLocal) {
+          return { ...prev, ...session.profile, guestId: session.guestId };
+        }
+        return prev.guestId === session.guestId ? prev : { ...prev, guestId: session.guestId };
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   // Frete e Checkout
   const [pickupMode, setPickupMode] = useState<boolean>(false);
   const [deliveryFee, setDeliveryFee] = useState<number>(0);
@@ -329,8 +349,14 @@ export function App() {
   }, [guestOrders]);
 
   useEffect(() => {
-    if (saveAllowed) localStorage.setItem('dindin_customer_profile', JSON.stringify(profile));
-  }, [profile, saveAllowed]);
+    if (!saveAllowed) return;
+    localStorage.setItem('dindin_customer_profile', JSON.stringify(profile));
+    if (!guestId) return;
+    const timer = window.setTimeout(() => {
+      void syncDeviceSessionProfile(guestId, { ...profile, guestId });
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [profile, saveAllowed, guestId]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -364,7 +390,7 @@ export function App() {
       if (isPaid && firebaseReady) {
         void notifyOrder(returnedOrderId, {
           transactionNsu: params.get('transaction_nsu') || '',
-          slug: params.get('slug') || '',
+          slug: params.get('slug') || params.get('invoice_slug') || '',
         });
       }
       window.history.replaceState({}, document.title, window.location.pathname);
@@ -377,6 +403,10 @@ export function App() {
       SAVED_KEYS.filter((k) => k !== 'dindin_guest_id' && k !== 'dindin_orders').forEach((k) =>
         localStorage.removeItem(k)
       );
+      void persistProfileLocally(null);
+      if (guestId) void syncDeviceSessionProfile(guestId, null);
+    } else if (guestId) {
+      void syncDeviceSessionProfile(guestId, { ...profile, guestId });
     }
     setConsent(choice);
   };
@@ -412,7 +442,7 @@ export function App() {
 
   // Pedidos do cliente (Firestore em tempo real)
   useEffect(() => {
-    if (!firebaseReady) return;
+    if (!firebaseReady || !guestId) return;
     return subscribeGuestOrders(guestId, (list) => {
       setGuestOrders(list);
     });
@@ -765,29 +795,32 @@ export function App() {
 
     submittingRef.current = true;
     setSubmittingOrder(true);
-    const customerData: CustomerProfile & { pickup?: boolean } = pickupMode
-      ? {
-          ...profile,
-          name: profile.name.trim(),
-          whatsapp: profile.whatsapp.trim(),
-          guestId,
-          pickup: true,
-          street: 'Retirada no local — Cond. Bosque Tropical',
-          neighborhood: 'Muçumago',
-          city: 'João Pessoa - PB',
-          number: 'Retirada',
-          distanceKm: 0,
-        }
-      : {
-          ...profile,
-          name: profile.name.trim(),
-          whatsapp: profile.whatsapp.trim(),
-          number: profile.number.trim(),
-          guestId,
-          pickup: false,
-        };
-
     try {
+      const activeGuestId = guestId || (await resolveDeviceSession()).guestId;
+      if (!guestId) setGuestId(activeGuestId);
+
+      const customerData: CustomerProfile & { pickup?: boolean } = pickupMode
+        ? {
+            ...profile,
+            name: profile.name.trim(),
+            whatsapp: profile.whatsapp.trim(),
+            guestId: activeGuestId,
+            pickup: true,
+            street: 'Retirada no local — Cond. Bosque Tropical',
+            neighborhood: 'Muçumago',
+            city: 'João Pessoa - PB',
+            number: 'Retirada',
+            distanceKm: 0,
+          }
+        : {
+            ...profile,
+            name: profile.name.trim(),
+            whatsapp: profile.whatsapp.trim(),
+            number: profile.number.trim(),
+            guestId: activeGuestId,
+            pickup: false,
+          };
+
       // O SERVIDOR confere o estoque, debita e cria o pedido numa única operação segura
       let placed: Order | null = null;
       for (let attempt = 0; attempt < 3 && !placed; attempt++) {
@@ -808,6 +841,10 @@ export function App() {
       }
       if (!placed) throw new Error('Não foi possível registrar o pedido. Tente novamente.');
       const newOrder: Order = placed;
+
+      if (consent !== 'declined') {
+        void syncDeviceSessionProfile(activeGuestId, customerData);
+      }
 
       // Fallback no cliente para dinheiro (o servidor também já dispara em /api/place-order)
       if (newOrder.status === 'Pedido Recebido') void notifyOrder(newOrder.id);

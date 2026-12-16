@@ -59,9 +59,13 @@ export default async function handler(req, res) {
 
     if (order.paymentMethod === 'cash') {
       // Dispara imediatamente no servidor (não depende de o cliente continuar na página)
-      await processOrder(makeDeps(), order.id).catch((err) =>
-        console.error('place-order notify cash', err)
-      );
+      const notifyRes = await processOrder(makeDeps(), order.id).catch((err) => {
+        console.error('place-order notify cash', err);
+        return null;
+      });
+      if (notifyRes?.failed?.length) {
+        console.error('place-order notify cash falhou:', notifyRes.failed);
+      }
       return res.status(200).json({ order });
     }
 
@@ -74,6 +78,19 @@ export default async function handler(req, res) {
       const url = await createCheckoutLink(order, origin);
       await db.collection('orders').doc(order.id).update({ checkoutUrl: url });
       order = { ...order, checkoutUrl: url };
+
+      // Notifica imediatamente que um novo pedido Pix/Cartão foi gerado (aguardando pagamento)
+      const deps = makeDeps();
+      if (await deps.claim(order.id, 'created_email').catch(() => false)) {
+        const mailRes = await deps.sendEmail(order).catch((err) => {
+          console.error('place-order email criado erro:', err);
+          return { ok: false };
+        });
+        if (!mailRes?.ok) {
+          await deps.release(order.id, 'created_email').catch(() => {});
+          console.error('place-order email criado falhou:', mailRes);
+        }
+      }
     } catch (err) {
       console.error('link de pagamento', err instanceof Error ? err.message : err);
       await releaseOrder(db, order.id, 'link_failed').catch((e) =>

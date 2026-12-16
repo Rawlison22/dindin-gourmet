@@ -9,7 +9,7 @@ self.addEventListener('activate', (event) => {
 // Recebe a notificação push mesmo com o app/navegador fechado
 self.addEventListener('push', (event) => {
   let data = {
-    title: 'Sonho Realizado',
+    title: 'Dindins Gourmet | Sonho Realizado',
     body: 'O status do seu pedido foi atualizado!',
     url: '/?tab=orders',
     tag: 'order-status',

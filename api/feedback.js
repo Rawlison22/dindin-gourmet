@@ -147,9 +147,14 @@ export default async function handler(req, res) {
         attachments,
       });
 
+      if (!mailRes?.ok) {
+        console.error('POST /api/feedback email falhou:', mailRes);
+      }
+
       return res.status(200).json({
         ok: true,
         emailSent: Boolean(mailRes?.ok),
+        ...(mailRes?.ok ? {} : { emailError: mailRes?.error || 'falha_envio_email' }),
         feedback: {
           id: ref.id,
           name: docData.name,
