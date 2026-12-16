@@ -1,4 +1,4 @@
-import webpush from 'web-push';
+import { sendNotification, setVapidDetails } from 'web-push';
 import { getDb } from './_lib.js';
 
 const PUBLIC_KEY = (process.env.VITE_VAPID_PUBLIC_KEY || process.env.VAPID_PUBLIC_KEY || '').trim();
@@ -9,7 +9,7 @@ let configured = false;
 function ensureVapid() {
   if (configured) return true;
   if (!PUBLIC_KEY || !PRIVATE_KEY) return false;
-  webpush.setVapidDetails(SUBJECT, PUBLIC_KEY, PRIVATE_KEY);
+  setVapidDetails(SUBJECT, PUBLIC_KEY, PRIVATE_KEY);
   configured = true;
   return true;
 }
@@ -74,7 +74,7 @@ export async function sendOrderStatusPush(orderId, status) {
     const sub = docSnap.data()?.subscription;
     if (!sub?.endpoint) continue;
     try {
-      await webpush.sendNotification(sub, payload);
+      await sendNotification(sub, payload);
       sent++;
     } catch (err) {
       // Remove assinatura expirada ou revogada pelo usuário
