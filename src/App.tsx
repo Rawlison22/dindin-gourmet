@@ -219,7 +219,7 @@ export function App() {
   const handleInstallApp = async () => {
     if (installPromptEvent) {
       installPromptEvent.prompt();
-      await installPromptEvent.userChoice.catch(() => { });
+      await installPromptEvent.userChoice.catch(() => {});
       setInstallPromptEvent(null);
       return;
     }
@@ -767,25 +767,25 @@ export function App() {
     setSubmittingOrder(true);
     const customerData: CustomerProfile & { pickup?: boolean } = pickupMode
       ? {
-        ...profile,
-        name: profile.name.trim(),
-        whatsapp: profile.whatsapp.trim(),
-        guestId,
-        pickup: true,
-        street: 'Retirada no local — Cond. Bosque Tropical',
-        neighborhood: 'Muçumago',
-        city: 'João Pessoa - PB',
-        number: 'Retirada',
-        distanceKm: 0,
-      }
+          ...profile,
+          name: profile.name.trim(),
+          whatsapp: profile.whatsapp.trim(),
+          guestId,
+          pickup: true,
+          street: 'Retirada no local — Cond. Bosque Tropical',
+          neighborhood: 'Muçumago',
+          city: 'João Pessoa - PB',
+          number: 'Retirada',
+          distanceKm: 0,
+        }
       : {
-        ...profile,
-        name: profile.name.trim(),
-        whatsapp: profile.whatsapp.trim(),
-        number: profile.number.trim(),
-        guestId,
-        pickup: false,
-      };
+          ...profile,
+          name: profile.name.trim(),
+          whatsapp: profile.whatsapp.trim(),
+          number: profile.number.trim(),
+          guestId,
+          pickup: false,
+        };
 
     try {
       // O SERVIDOR confere o estoque, debita e cria o pedido numa única operação segura
@@ -811,7 +811,6 @@ export function App() {
 
       // Fallback no cliente para dinheiro (o servidor também já dispara em /api/place-order)
       if (newOrder.status === 'Pedido Recebido') void notifyOrder(newOrder.id);
-
       setGuestOrders((prev) =>
         prev.some((o) => o.id === newOrder.id) ? prev : [newOrder, ...prev]
       );
@@ -875,7 +874,7 @@ export function App() {
       prev.map((order) => (order.id === orderId ? { ...order, status: newStatus } : order))
     );
     if (firebaseReady && newStatus !== 'Cancelado') {
-      await updateOrderStatusInFirestore(orderId, newStatus).catch(() => { });
+      await updateOrderStatusInFirestore(orderId, newStatus).catch(() => {});
     }
 
     // Dispara notificação push em tempo real para o dispositivo do cliente
@@ -983,10 +982,11 @@ export function App() {
           <button
             key={status}
             onClick={() => updateOrderStatus(order.id, status)}
-            className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${order.status === status
-              ? 'bg-emerald-500 text-white'
-              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-              }`}
+            className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${
+              order.status === status
+                ? 'bg-emerald-500 text-white'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+            }`}
           >
             {status}
           </button>
@@ -1338,10 +1338,11 @@ export function App() {
                     <button
                       type="button"
                       onClick={() => handleTogglePickup(false)}
-                      className={`py-2.5 px-3 rounded-2xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${!pickupMode
-                        ? 'border-rose-500 bg-rose-50 text-rose-700'
-                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
-                        }`}
+                      className={`py-2.5 px-3 rounded-2xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                        !pickupMode
+                          ? 'border-rose-500 bg-rose-50 text-rose-700'
+                          : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                      }`}
                     >
                       <Truck className="w-4 h-4" />
                       <span>Calcular Frete</span>
@@ -1350,10 +1351,11 @@ export function App() {
                     <button
                       type="button"
                       onClick={() => handleTogglePickup(true)}
-                      className={`py-2.5 px-3 rounded-2xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${pickupMode
-                        ? 'border-emerald-500 bg-emerald-50 text-emerald-800'
-                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
-                        }`}
+                      className={`py-2.5 px-3 rounded-2xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                        pickupMode
+                          ? 'border-emerald-500 bg-emerald-50 text-emerald-800'
+                          : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                      }`}
                     >
                       <Store className="w-4 h-4" />
                       <span>Vou fazer retirada</span>
@@ -1896,8 +1898,9 @@ export function App() {
                           <Minus className="w-3.5 h-3.5" />
                         </button>
                         <span
-                          className={`text-xs font-bold min-w-[20px] text-center ${(p.stock ?? 0) <= 0 ? 'text-rose-600' : 'text-slate-800'
-                            }`}
+                          className={`text-xs font-bold min-w-[20px] text-center ${
+                            (p.stock ?? 0) <= 0 ? 'text-rose-600' : 'text-slate-800'
+                          }`}
                           title="Estoque"
                         >
                           {p.stock ?? 0}
@@ -2117,7 +2120,6 @@ export function App() {
           </div>
         );
       })()}
-
       {/* Modal de instrução de instalação no iPhone/iPad (Safari) */}
       {showIosInstallHelp && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">

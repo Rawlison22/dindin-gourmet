@@ -44,7 +44,7 @@ export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Método não permitido.' });
   try {
     const db = getDb();
-    await sweepExpired(db).catch(() => { });
+    await sweepExpired(db).catch(() => {}); // libera reservas vencidas antes de conferir o estoque
 
     let order;
     try {
@@ -84,7 +84,6 @@ export default async function handler(req, res) {
         code: 'payment_link',
       });
     }
-
     return res.status(200).json({ order });
   } catch (err) {
     console.error('place-order', err);

@@ -1,6 +1,6 @@
 import { sendOrderStatusPush } from './_push.js';
 
-// Cada canal sai UMA vez por pedido (claim) e só depois de o pedido estar confirmado:
+// Cada canal sai UMA vez por pedido (claim) e só depois de o pedido estar realmente confirmado:
 // dinheiro, ou pagamento online conferido na InfinitePay (payment_check).
 export async function processOrder(deps, orderId, { transactionNsu = '', slug = '' } = {}) {
   let order = await deps.getOrder(orderId);
@@ -36,7 +36,7 @@ export async function processOrder(deps, orderId, { transactionNsu = '', slug = 
 
   // Push de confirmação inicial para o cliente (1x por pedido)
   if (order.status === 'Pedido Recebido' && (await deps.claim(orderId, 'initial_push'))) {
-    await sendOrderStatusPush(orderId, 'Pedido Recebido').catch(() => { });
+    await sendOrderStatusPush(orderId, 'Pedido Recebido').catch(() => {});
   }
 
   const withinRateLimit = await deps.allowAlert();
@@ -46,7 +46,7 @@ export async function processOrder(deps, orderId, { transactionNsu = '', slug = 
     if (await deps.claim(orderId, 'email')) {
       if (!withinRateLimit) {
         await deps.release(orderId, 'email');
-        skipped.push('limite_por_hora');
+        if (!skipped.includes('limite_por_hora')) skipped.push('limite_por_hora');
       } else {
         try {
           const mailResult = await deps.sendEmail(order);

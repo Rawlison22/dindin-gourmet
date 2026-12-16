@@ -30,6 +30,7 @@ self.addEventListener('push', (event) => {
       badge: '/favicon-32.png',
       tag: data.tag,
       renotify: true,
+      vibrate: [200, 100, 200],
       data: { url: data.url || '/?tab=orders' },
     })
   );
@@ -46,7 +47,7 @@ self.addEventListener('notificationclick', (event) => {
       for (const client of clientsList) {
         if ('focus' in client) {
           if ('navigate' in client) {
-            client.navigate(fullUrl).catch(() => { });
+            client.navigate(fullUrl).catch(() => {});
           }
           return client.focus();
         }
