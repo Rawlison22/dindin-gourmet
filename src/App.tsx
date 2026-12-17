@@ -71,6 +71,8 @@ import {
   isPushSupported,
   registerServiceWorker,
   sendPushStatusUpdate,
+  sendRestockPush,
+  checkLowStockPush,
   syncAdminPushSubscription,
   syncExistingPushSubscription,
   unregisterAdminPushSubscription,
@@ -308,6 +310,11 @@ export function App() {
   const [productDraft, setProductDraft] = useState<ProductDraft | null>(null);
   const [savingProduct, setSavingProduct] = useState<boolean>(false);
   const [adminMessage, setAdminMessage] = useState<string>('');
+  // Alterações de estoque (+ e −) que só são gravadas ao tocar em "Salvar"
+  const [pendingStock, setPendingStock] = useState<Record<string, number>>({});
+  // Sabores com entrada que ainda não foram avisados aos clientes
+  const [pendingRestock, setPendingRestock] = useState<string[]>([]);
+  const [savingStock, setSavingStock] = useState<boolean>(false);
   const [imageError, setImageError] = useState<string>('');
   const [processingImage, setProcessingImage] = useState<boolean>(false);
 
@@ -739,9 +746,18 @@ export function App() {
         }
       }
 
+      const entered =
+        !productDraft.isCombo &&
+        productDraft.available &&
+        stock > (productDraft.id ? (productDraft.previousStock ?? stock) : 0);
+      if (entered) setPendingRestock((prev) => Array.from(new Set([...prev, trimmedName])));
+
+      void checkLowStockPush();
       setProductDraft(null);
       setImageError('');
-      setAdminMessage('Produto salvo!');
+      setAdminMessage(
+        entered ? 'Produto salvo! Toque em "Salvar" na lista para avisar os clientes.' : 'Produto salvo!'
+      );
     } catch {
       setAdminMessage('Não foi possível salvar. Confira o login, o tamanho da foto e as regras do Firestore.');
     } finally {
@@ -777,32 +793,69 @@ export function App() {
     }
   };
 
-  const handleAdjustStock = async (p: Product, delta: number) => {
-    if ((p.stock ?? 0) + delta < 0) return;
-    try {
-      await adjustStock(p.id, delta);
-      const qty = Math.abs(delta);
-      const entry = await recordManualStockLog({
-        direction: delta > 0 ? 'in' : 'out',
-        reason: 'manual_adjust',
-        reasonLabel:
-          delta > 0
-            ? `Entrada manual (+${qty}) no painel`
-            : `Saída manual (-${qty}) no painel`,
-        items: [
-          {
-            productId: p.id,
-            productName: p.name,
-            quantity: qty,
-            unitPrice: p.price,
-            lineTotal: Math.round(p.price * qty * 100) / 100,
-          },
-        ],
+  const handleAdjustStock = (p: Product, delta: number) => {
+    setPendingStock((prev) => {
+      const next = (prev[p.id] ?? 0) + delta;
+      if ((p.stock ?? 0) + next < 0) return prev;
+      const copy = { ...prev, [p.id]: next };
+      if (next === 0) delete copy[p.id];
+      return copy;
+    });
+  };
+
+  // Grava as alterações de estoque e dispara uma única notificação com os sabores que entraram
+  const handleSaveStock = async () => {
+    setSavingStock(true);
+    const restocked = new Set(pendingRestock);
+    let failed = false;
+    for (const [productId, delta] of Object.entries(pendingStock)) {
+      const p = products.find((item) => item.id === productId);
+      if (p) {
+        try {
+          await adjustStock(p.id, delta);
+        } catch {
+          failed = true;
+          continue;
+        }
+        if (delta > 0 && p.available) restocked.add(p.name);
+        const qty = Math.abs(delta);
+        const entry = await recordManualStockLog({
+          direction: delta > 0 ? 'in' : 'out',
+          reason: 'manual_adjust',
+          reasonLabel:
+            delta > 0 ? `Entrada manual (+${qty}) no painel` : `Saída manual (-${qty}) no painel`,
+          items: [
+            {
+              productId: p.id,
+              productName: p.name,
+              quantity: qty,
+              unitPrice: p.price,
+              lineTotal: Math.round(p.price * qty * 100) / 100,
+            },
+          ],
+        });
+        if (entry) setStockLogs((prev) => [entry, ...prev]);
+      }
+      setPendingStock((prev) => {
+        const copy = { ...prev };
+        delete copy[productId];
+        return copy;
       });
-      if (entry) setStockLogs((prev) => [entry, ...prev]);
-    } catch {
-      setAdminMessage('Não foi possível ajustar o estoque. Confira o login e as regras do Firestore.');
     }
+    const names = Array.from(restocked);
+    const notified = names.length === 0 || (await sendRestockPush(names));
+    setPendingRestock(notified ? [] : names);
+    await checkLowStockPush();
+    setAdminMessage(
+      failed
+        ? 'Alguns itens não foram salvos. Confira o login e tente novamente.'
+        : !notified
+          ? 'Estoque salvo, mas a notificação falhou. Toque em "Salvar" para tentar de novo.'
+          : names.length > 0
+            ? 'Estoque salvo e clientes avisados!'
+            : 'Estoque salvo!'
+    );
+    setSavingStock(false);
   };
 
   const handleSeedProducts = async () => {
@@ -2163,6 +2216,17 @@ export function App() {
               )}
             </div>
 
+            {(Object.keys(pendingStock).length > 0 || pendingRestock.length > 0) && (
+              <button
+                type="button"
+                onClick={() => void handleSaveStock()}
+                disabled={savingStock}
+                className="sticky top-2 z-10 w-full bg-emerald-500 text-white font-bold py-3 rounded-full text-sm shadow-md disabled:opacity-50"
+              >
+                {savingStock ? 'Salvando...' : 'Salvar e avisar clientes'}
+              </button>
+            )}
+
             {products.map((p) => (
               <div
                 key={p.id}
@@ -2197,11 +2261,11 @@ export function App() {
                       <Minus className="w-3.5 h-3.5" />
                     </button>
                     <span
-                      className={`text-xs font-bold min-w-[20px] text-center ${(p.stock ?? 0) <= 0 ? 'text-rose-600' : 'text-slate-800'
+                      className={`text-xs font-bold min-w-[20px] text-center ${pendingStock[p.id] ? 'text-emerald-600' : (p.stock ?? 0) <= 0 ? 'text-rose-600' : 'text-slate-800'
                         }`}
                       title="Estoque"
                     >
-                      {p.stock ?? 0}
+                      {(p.stock ?? 0) + (pendingStock[p.id] ?? 0)}
                     </span>
                     <button
                       type="button"

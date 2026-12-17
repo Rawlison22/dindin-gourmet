@@ -172,3 +172,66 @@ export async function sendAdminFeedbackPush({
     tag: `admin-feedback-${id || 'novo'}${vote ? '-vote' : ''}`,
   });
 }
+
+export async function sendRestockPush(flavors) {
+  if (!ensureVapid()) return { ok: false, reason: 'vapid_nao_configurado' };
+
+  const snap = await getDb().collection('push_subscriptions').get();
+  const clients = snap.docs.filter((d) => d.data()?.isAdmin !== true);
+
+  const names = flavors.map((f) => f.replace(/^dindin\s+(gourmet\s+)?(de\s+)?/i, ''));
+  const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} e ${names.at(-1)}` : names[0];
+
+  const sent = await deliverPushToDocs(clients, {
+    title: 'Chegou dindin!',
+    body: `Chegou dindin de ${list}`,
+    url: '/',
+    tag: 'restock',
+  });
+
+  return { ok: true, sent };
+}
+
+const LOW_STOCK_LIMIT = 5; // mesmo limite do selo "Últimas" na loja
+
+// Avisa uma única vez quando um sabor fica com poucas unidades; libera novo aviso quando for reposto
+export async function sendLowStockPush() {
+  if (!ensureVapid()) return { ok: false, reason: 'vapid_nao_configurado' };
+
+  const db = getDb();
+  const products = await db.collection('products').get();
+  const flavors = [];
+
+  for (const docSnap of products.docs) {
+    const p = docSnap.data() || {};
+    if (p.category === 'Combos' || p.category === 'Adicionais' || p.components?.length) continue;
+    const stock = Number(p.stock || 0);
+    const ref = db.collection('low_stock_alerts').doc(docSnap.id);
+    if (stock > LOW_STOCK_LIMIT) {
+      await ref.delete();
+    } else if (stock > 0 && p.available) {
+      try {
+        await ref.create({ at: Date.now() }); // falha se esse sabor já foi avisado
+        flavors.push(p.name);
+      } catch (err) {
+        if (err?.code !== 6) throw err; // 6 = já existe
+      }
+    }
+  }
+
+  if (flavors.length === 0) return { ok: true, sent: 0 };
+
+  const subs = await db.collection('push_subscriptions').get();
+  const clients = subs.docs.filter((d) => d.data()?.isAdmin !== true);
+  const names = flavors.map((f) => f.replace(/^dindin\s+(gourmet\s+)?(de\s+)?/i, ''));
+  const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} e ${names.at(-1)}` : names[0];
+
+  const sent = await deliverPushToDocs(clients, {
+    title: 'Está acabando!',
+    body: `Poucas unidades de ${list}. Peça o seu antes que acabe!`,
+    url: '/',
+    tag: 'low-stock',
+  });
+
+  return { ok: true, sent };
+}

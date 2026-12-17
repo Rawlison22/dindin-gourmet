@@ -207,3 +207,40 @@ export async function sendPushStatusUpdate(orderId: string, status: OrderStatus)
     console.warn('[push] Erro de rede ao enviar push:', err);
   }
 }
+
+// Avisa os clientes que chegaram novos sabores (chamado ao salvar o estoque)
+export async function sendRestockPush(flavors: string[]): Promise<boolean> {
+  try {
+    const token = auth?.currentUser ? await auth.currentUser.getIdToken() : '';
+    const res = await fetch('/api/push', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ action: 'notify-restock', flavors }),
+    });
+    const data = await res.json().catch(() => null);
+    return res.ok && data?.ok === true;
+  } catch (err) {
+    console.warn('[push] Erro ao avisar sobre reposição:', err);
+    return false;
+  }
+}
+
+// Pede ao servidor para avisar os clientes sobre sabores com poucas unidades
+export async function checkLowStockPush(): Promise<void> {
+  try {
+    const token = auth?.currentUser ? await auth.currentUser.getIdToken() : '';
+    await fetch('/api/push', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ action: 'check-low-stock' }),
+    });
+  } catch (err) {
+    console.warn('[push] Erro ao conferir poucas unidades:', err);
+  }
+}

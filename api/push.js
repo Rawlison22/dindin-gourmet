@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { getDb, readBody, clean, isOrderId, verifyAdmin } from './_lib.js';
-import { sendOrderStatusPush } from './_push.js';
+import { sendOrderStatusPush, sendRestockPush, sendLowStockPush } from './_push.js';
 
 const ALLOWED_STATUSES = new Set([
   'Pedido Recebido',
@@ -121,6 +121,26 @@ export default async function handler(req, res) {
 
       const result = await sendOrderStatusPush(orderId, status);
       return res.status(200).json(result);
+    }
+
+    // 5. Admin avisa os clientes sobre os sabores que chegaram
+    if (action === 'notify-restock') {
+      const isAdmin = await verifyAdmin(req.headers.authorization);
+      if (!isAdmin) return res.status(403).json({ error: 'Acesso negado.' });
+
+      const flavors = Array.isArray(body.flavors)
+        ? body.flavors.map((f) => clean(f, 80)).filter(Boolean).slice(0, 30)
+        : [];
+      if (flavors.length === 0) return res.status(400).json({ error: 'Nenhum sabor informado.' });
+
+      return res.status(200).json(await sendRestockPush(flavors));
+    }
+
+    // 6. Confere os sabores com poucas unidades após alterações do admin
+    if (action === 'check-low-stock') {
+      const isAdmin = await verifyAdmin(req.headers.authorization);
+      if (!isAdmin) return res.status(403).json({ error: 'Acesso negado.' });
+      return res.status(200).json(await sendLowStockPush());
     }
 
     return res.status(400).json({ error: 'Ação inválida.' });

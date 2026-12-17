@@ -1,6 +1,6 @@
 import { getDb, makeDeps, readBody } from './_lib.js';
 import { processOrder } from './_notify.js';
-import { sendAdminNewOrderPush } from './_push.js';
+import { sendAdminNewOrderPush, sendLowStockPush } from './_push.js';
 import { OrderError, placeOrder, releaseOrder, sweepExpired } from './_stock.js';
 
 const HANDLE = (process.env.INFINITEPAY_HANDLE || process.env.VITE_INFINITEPAY_HANDLE || '')
@@ -67,6 +67,7 @@ export default async function handler(req, res) {
       if (notifyRes?.failed?.length) {
         console.error('place-order notify cash falhou:', notifyRes.failed);
       }
+      await sendLowStockPush().catch((err) => console.error('place-order poucas unidades', err));
       return res.status(200).json({ order });
     }
 
@@ -117,6 +118,7 @@ export default async function handler(req, res) {
         code: 'payment_link',
       });
     }
+    await sendLowStockPush().catch((err) => console.error('place-order poucas unidades', err));
     return res.status(200).json({ order });
   } catch (err) {
     console.error('place-order', err);
