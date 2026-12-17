@@ -3,6 +3,7 @@ import { clean, getDb, readBody } from './_lib.js';
 import { sendFeedbackEmail } from './_messages.js';
 import { sendAdminFeedbackPush } from './_push.js';
 
+const VOTE_PUSH_COOLDOWN_MS = 60 * 1000; // no máximo 1 notificação por minuto por feedback
 const MAX_ATTACHMENT_BYTES = 3.5 * 1024 * 1024; // ~3.5MB para caber no payload serverless
 
 function parseDataUrl(dataUrl, fileName = 'anexo') {
@@ -208,11 +209,15 @@ export default async function handler(req, res) {
         const snap = await tx.get(ref);
         if (!snap.exists) return { notFound: true };
         const data = snap.data() || {};
+        const now = Date.now();
+        const shouldSendPush = now - Number(data.lastVotePushAt || 0) >= VOTE_PUSH_COOLDOWN_MS;
+        const pushPatch = shouldSendPush ? { lastVotePushAt: now } : {};
 
         if (vote === 'yes') {
           const alreadySent = Boolean(data.emailSentOnConfirm);
           const patch = {
             stillHappeningCount: FieldValue.increment(1),
+            ...pushPatch,
           };
           if (!alreadySent) {
             patch.emailSentOnConfirm = true;
@@ -220,14 +225,17 @@ export default async function handler(req, res) {
           tx.update(ref, patch);
           return {
             shouldSendEmail: !alreadySent,
+            shouldSendPush,
             feedback: data,
           };
         } else {
           tx.update(ref, {
             resolvedCount: FieldValue.increment(1),
+            ...pushPatch,
           });
           return {
             shouldSendEmail: false,
+            shouldSendPush,
             feedback: data,
           };
         }
@@ -235,6 +243,17 @@ export default async function handler(req, res) {
 
       if (txResult.notFound) {
         return res.status(404).json({ error: 'Feedback não encontrado.' });
+      }
+
+      // Notificação ao administrador a cada clique em "Sim" ou "Não", respeitando o intervalo
+      if (txResult.shouldSendPush) {
+        await sendAdminFeedbackPush({
+          id: feedbackId,
+          name: txResult.feedback.name || 'Cliente',
+          vote,
+        }).catch((err) => {
+          console.error('POST /api/feedback vote admin push erro:', err);
+        });
       }
 
       let emailDispatched = false;
@@ -251,23 +270,13 @@ export default async function handler(req, res) {
           `Obs.: Este aviso é enviado apenas uma única vez por feedback para evitar SPAM.`,
         ].join('\n');
 
-        const [mailRes] = await Promise.all([
-          sendFeedbackEmail({
-            subject: `[Problema Persistente] ${fb.name || 'Cliente'} - Confirmação no site`,
-            text: emailText,
-          }).catch((err) => {
-            console.error('POST /api/feedback vote email erro:', err);
-            return { ok: false, error: err instanceof Error ? err.message : 'erro_email' };
-          }),
-          sendAdminFeedbackPush({
-            id: feedbackId,
-            name: fb.name || 'Cliente',
-            persistent: true,
-          }).catch((err) => {
-            console.error('POST /api/feedback vote admin push erro:', err);
-            return { ok: false };
-          }),
-        ]);
+        const mailRes = await sendFeedbackEmail({
+          subject: `[Problema Persistente] ${fb.name || 'Cliente'} - Confirmação no site`,
+          text: emailText,
+        }).catch((err) => {
+          console.error('POST /api/feedback vote email erro:', err);
+          return { ok: false, error: err instanceof Error ? err.message : 'erro_email' };
+        });
 
         emailDispatched = Boolean(mailRes?.ok);
         if (!emailDispatched) {

@@ -152,20 +152,23 @@ export async function sendAdminFeedbackPush({
   name,
   rating,
   issues = [],
-  persistent = false,
+  vote,
 }) {
   const author = name || 'Cliente';
-  const title = persistent
-    ? 'Problema Persistente Confirmado'
-    : `Novo Feedback (${rating ?? '-'}/10)`;
-  const body = persistent
-    ? `Um cliente confirmou que o erro relatado por ${author} ainda está acontecendo.`
-    : `${author}${Array.isArray(issues) && issues.length > 0 ? `: ${issues[0]}` : ' enviou um relatório no site.'}`;
+  let title = `Novo Feedback (${rating ?? '-'}/10)`;
+  let body = `${author}${Array.isArray(issues) && issues.length > 0 ? `: ${issues[0]}` : ' enviou um relatório no site.'}`;
+  if (vote === 'yes') {
+    title = 'Problema Persistente Confirmado';
+    body = `Um cliente confirmou que o erro relatado por ${author} ainda está acontecendo.`;
+  } else if (vote === 'no') {
+    title = 'Cliente respondeu: Não';
+    body = `Um cliente informou que não está mais com o problema relatado por ${author}.`;
+  }
 
   return sendAdminPush({
     title,
     body,
     url: '/?tab=admin',
-    tag: `admin-feedback-${id || 'novo'}${persistent ? '-vote' : ''}`,
+    tag: `admin-feedback-${id || 'novo'}${vote ? '-vote' : ''}`,
   });
 }
