@@ -166,6 +166,10 @@ export default async function handler(req, res) {
         console.error('POST /api/feedback email falhou:', mailRes);
       }
 
+      if (!mailRes?.ok) {
+        console.error('POST /api/feedback email falhou:', mailRes);
+      }
+
       return res.status(200).json({
         ok: true,
         emailSent: Boolean(mailRes?.ok),

@@ -36,6 +36,7 @@ export async function registerServiceWorker(): Promise<ServiceWorkerRegistration
   }
 }
 
+<<<<<<< HEAD
 async function getOrCreateBrowserSubscription(): Promise<PushSubscription | null> {
   const reg = await registerServiceWorker();
   if (!reg || !reg.pushManager) return null;
@@ -50,6 +51,8 @@ async function getOrCreateBrowserSubscription(): Promise<PushSubscription | null
   return sub;
 }
 
+=======
+>>>>>>> 2967f8630890fd4bff7c44dff3b93d64c4c13861
 async function saveSubscriptionOnServer(guestId: string, sub: PushSubscription): Promise<boolean> {
   const res = await fetch('/api/push', {
     method: 'POST',
@@ -63,6 +66,7 @@ async function saveSubscriptionOnServer(guestId: string, sub: PushSubscription):
   return res.ok;
 }
 
+<<<<<<< HEAD
 async function saveAdminSubscriptionOnServer(
   sub: PushSubscription,
   guestId?: string
@@ -84,6 +88,8 @@ async function saveAdminSubscriptionOnServer(
   return res.ok;
 }
 
+=======
+>>>>>>> 2967f8630890fd4bff7c44dff3b93d64c4c13861
 export async function enablePushForGuest(
   guestId: string
 ): Promise<'granted' | 'denied' | 'unsupported' | 'error'> {
@@ -93,8 +99,21 @@ export async function enablePushForGuest(
     const permission = await Notification.requestPermission();
     if (permission !== 'granted') return 'denied';
 
+<<<<<<< HEAD
     const sub = await getOrCreateBrowserSubscription();
     if (!sub) return 'error';
+=======
+    const reg = await registerServiceWorker();
+    if (!reg || !reg.pushManager) return 'error';
+
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY),
+      });
+    }
+>>>>>>> 2967f8630890fd4bff7c44dff3b93d64c4c13861
 
     const saved = await saveSubscriptionOnServer(guestId, sub);
     if (!saved) {
@@ -107,6 +126,7 @@ export async function enablePushForGuest(
     console.warn('[push] Erro ao ativar notificações:', err);
     return 'error';
   }
+<<<<<<< HEAD
 }
 
 export async function enablePushForAdmin(
@@ -132,12 +152,15 @@ export async function enablePushForAdmin(
     console.warn('[push] Erro ao ativar notificações do administrador:', err);
     return 'error';
   }
+=======
+>>>>>>> 2967f8630890fd4bff7c44dff3b93d64c4c13861
 }
 
 // Re-sincroniza silenciosamente se o cliente já deu permissão antes
 export async function syncExistingPushSubscription(guestId: string): Promise<void> {
   if (!isPushSupported() || Notification.permission !== 'granted') return;
   try {
+<<<<<<< HEAD
     const sub = await getOrCreateBrowserSubscription();
     if (!sub) return;
     await saveSubscriptionOnServer(guestId, sub);
@@ -178,6 +201,19 @@ export async function unregisterAdminPushSubscription(): Promise<void> {
         endpoint: sub.endpoint,
       }),
     });
+=======
+    const reg = await registerServiceWorker();
+    if (!reg?.pushManager) return;
+
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY),
+      });
+    }
+    await saveSubscriptionOnServer(guestId, sub);
+>>>>>>> 2967f8630890fd4bff7c44dff3b93d64c4c13861
   } catch {
     // silencioso
   }

@@ -91,6 +91,7 @@ export async function sendOrderStatusPush(orderId, status) {
     tag: `order-${orderId}`,
   });
 
+<<<<<<< HEAD
   return { ok: true, sent };
 }
 
@@ -111,6 +112,22 @@ export async function sendAdminPush({ title, body, url = '/?tab=admin', tag = 'a
     url,
     tag,
   });
+=======
+  let sent = 0;
+  for (const docSnap of subsSnap.docs) {
+    const sub = docSnap.data()?.subscription;
+    if (!sub?.endpoint) continue;
+    try {
+      await sendNotification(sub, payload);
+      sent++;
+    } catch (err) {
+      // Remove assinatura expirada ou revogada pelo usuário
+      if (err?.statusCode === 404 || err?.statusCode === 410) {
+        await docSnap.ref.delete().catch(() => {});
+      }
+    }
+  }
+>>>>>>> 2967f8630890fd4bff7c44dff3b93d64c4c13861
 
   return { ok: true, sent };
 }

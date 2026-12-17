@@ -37,6 +37,7 @@ export async function processOrder(deps, orderId, { transactionNsu = '', slug = 
   // Push de confirmação inicial para o cliente (1x por pedido)
   if (order.status === 'Pedido Recebido' && (await deps.claim(orderId, 'initial_push'))) {
     await sendOrderStatusPush(orderId, 'Pedido Recebido').catch(() => {});
+<<<<<<< HEAD
   }
 
   // Push exclusivo para o Administrador quando o pedido é recebido ou pago (1x por pedido)
@@ -52,6 +53,8 @@ export async function processOrder(deps, orderId, { transactionNsu = '', slug = 
     } else {
       await deps.release(orderId, 'admin_push').catch(() => {});
     }
+=======
+>>>>>>> 2967f8630890fd4bff7c44dff3b93d64c4c13861
   }
 
   const withinRateLimit = await deps.allowAlert();

@@ -83,11 +83,14 @@ import {
   resolveDeviceSession,
   syncDeviceSessionProfile,
 } from './services/deviceSessionService';
+<<<<<<< HEAD
 import {
   fetchStockLogs,
   mergeStockLogsWithOrders,
   recordManualStockLog,
 } from './services/stockLogService';
+=======
+>>>>>>> 2967f8630890fd4bff7c44dff3b93d64c4c13861
 
 const CONSENT_KEY = 'dindin_cookie_consent';
 const SAVED_KEYS = [
@@ -249,12 +252,17 @@ export function App() {
     }
   };
 
+<<<<<<< HEAD
   const handleEnablePush = async (mode: 'guest' | 'admin' = 'guest') => {
+=======
+  const handleEnablePush = async () => {
+>>>>>>> 2967f8630890fd4bff7c44dff3b93d64c4c13861
     if (enablingPush) return;
     setEnablingPush(true);
     try {
       const activeGuestId = guestId || (await resolveDeviceSession()).guestId;
       if (!guestId) setGuestId(activeGuestId);
+<<<<<<< HEAD
       const res =
         mode === 'admin'
           ? await enablePushForAdmin(activeGuestId)
@@ -266,6 +274,12 @@ export function App() {
             ? 'Notificações do administrador ativadas!'
             : 'Notificações ativadas com sucesso!'
         );
+=======
+      const res = await enablePushForGuest(activeGuestId);
+      if (res === 'granted') {
+        setPushPermission('granted');
+        showStockNotice('Notificações ativadas com sucesso!');
+>>>>>>> 2967f8630890fd4bff7c44dff3b93d64c4c13861
       } else if (res === 'denied') {
         setPushPermission('denied');
         showStockNotice('Permissão bloqueada. Libere as notificações nas configurações do navegador.');
@@ -1114,6 +1128,7 @@ export function App() {
   const adminActiveOrders = ordersToShowInAdmin.filter((o) => !isFinalStatus(o.status));
   const adminFinishedOrders = ordersToShowInAdmin.filter((o) => isFinalStatus(o.status));
 
+<<<<<<< HEAD
   // Resumo da contagem de dindins (somente dindins individuais; combos usam o estoque dos dindins)
   const simpleProducts = products.filter((p) => !isCombo(p));
   const totalDindinsInStock = simpleProducts.reduce((acc, p) => acc + Math.max(0, p.stock ?? 0), 0);
@@ -1136,6 +1151,8 @@ export function App() {
       ? mergedStockLogs
       : mergedStockLogs.filter((l) => l.direction === stockLogFilter);
 
+=======
+>>>>>>> 2967f8630890fd4bff7c44dff3b93d64c4c13861
   const showPushPromptBanner = pushPermission === 'default' || (isIos && !isStandalone);
 
   const renderPushBanner = () => {
@@ -1154,7 +1171,11 @@ export function App() {
         <button
           type="button"
           disabled={enablingPush}
+<<<<<<< HEAD
           onClick={needsIosInstall ? () => setShowIosInstallHelp(true) : () => void handleEnablePush('guest')}
+=======
+          onClick={needsIosInstall ? () => setShowIosInstallHelp(true) : handleEnablePush}
+>>>>>>> 2967f8630890fd4bff7c44dff3b93d64c4c13861
           className="bg-rose-500 hover:bg-rose-600 disabled:opacity-50 text-white font-bold text-xs px-3.5 py-2 rounded-full shrink-0 flex items-center gap-1.5"
         >
           <Bell className="w-3.5 h-3.5" />
@@ -1304,6 +1325,48 @@ export function App() {
                   <span>Instalar App</span>
                 </button>
               )}
+<<<<<<< HEAD
+=======
+
+              {/* WhatsApp da loja */}
+              <a
+                href={STORE_WHATSAPP_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="bg-white/15 backdrop-blur-md p-2 rounded-full border border-white/20 active:scale-95 transition-all"
+                aria-label="Falar com a loja no WhatsApp"
+                title="Falar com a loja no WhatsApp"
+              >
+                <WhatsAppIcon className="w-4 h-4" />
+              </a>
+
+              <button
+                type="button"
+                onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+                className="bg-white/15 backdrop-blur-md p-2 rounded-full border border-white/20 active:scale-95 transition-all"
+                aria-label={theme === 'dark' ? 'Ativar tema claro' : 'Ativar tema escuro'}
+              >
+                {theme === 'dark' ? (
+                  <Sun className="w-4 h-4 text-yellow-200" />
+                ) : (
+                  <Moon className="w-4 h-4" />
+                )}
+              </button>
+
+              {/* Ícone discreto de usuário para acesso direto ao login/painel Admin */}
+              <button
+                type="button"
+                onClick={() => setActiveTab('admin')}
+                className={`p-2 rounded-full border transition-all active:scale-95 ${adminUnlocked
+                  ? 'bg-emerald-500/90 border-emerald-200 text-white'
+                  : 'bg-white/15 backdrop-blur-md border-white/20 text-white hover:bg-white/25'
+                  }`}
+                aria-label="Área do Administrador"
+                title="Acesso Administrativo"
+              >
+                <UserIcon className="w-4 h-4" />
+              </button>
+>>>>>>> 2967f8630890fd4bff7c44dff3b93d64c4c13861
             </div>
           </div>
 
@@ -2891,7 +2954,11 @@ export function App() {
           <button
             type="button"
             onClick={() => setActiveTab('shop')}
+<<<<<<< HEAD
             className={`w-full py-2.5 px-2 flex flex-col items-center justify-center gap-1 text-xs font-semibold cursor-pointer transition-colors hover:bg-slate-100/70 active:bg-slate-100 dark:hover:bg-slate-700/40 dark:active:bg-slate-700/60 ${activeTab === 'shop' ? 'text-rose-500' : 'text-slate-400'
+=======
+            className={`flex flex-col items-center gap-1 text-xs font-semibold ${activeTab === 'shop' ? 'text-rose-500' : 'text-slate-400'
+>>>>>>> 2967f8630890fd4bff7c44dff3b93d64c4c13861
               }`}
           >
             <Store className="w-5 h-5" />
@@ -2901,7 +2968,11 @@ export function App() {
           <button
             type="button"
             onClick={() => setActiveTab('cart')}
+<<<<<<< HEAD
             className={`w-full py-2.5 px-2 flex flex-col items-center justify-center gap-1 text-xs font-semibold cursor-pointer transition-colors hover:bg-slate-100/70 active:bg-slate-100 dark:hover:bg-slate-700/40 dark:active:bg-slate-700/60 ${activeTab === 'cart' ? 'text-rose-500' : 'text-slate-400'
+=======
+            className={`relative flex flex-col items-center gap-1 text-xs font-semibold ${activeTab === 'cart' ? 'text-rose-500' : 'text-slate-400'
+>>>>>>> 2967f8630890fd4bff7c44dff3b93d64c4c13861
               }`}
           >
             <span className="relative inline-flex">
@@ -2918,7 +2989,11 @@ export function App() {
           <button
             type="button"
             onClick={() => setActiveTab('orders')}
+<<<<<<< HEAD
             className={`w-full py-2.5 px-2 flex flex-col items-center justify-center gap-1 text-xs font-semibold cursor-pointer transition-colors hover:bg-slate-100/70 active:bg-slate-100 dark:hover:bg-slate-700/40 dark:active:bg-slate-700/60 ${activeTab === 'orders' ? 'text-rose-500' : 'text-slate-400'
+=======
+            className={`flex flex-col items-center gap-1 text-xs font-semibold ${activeTab === 'orders' ? 'text-rose-500' : 'text-slate-400'
+>>>>>>> 2967f8630890fd4bff7c44dff3b93d64c4c13861
               }`}
           >
             <Package className="w-5 h-5" />
