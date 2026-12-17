@@ -2,21 +2,42 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Só a conta do administrador (identificada pelo UID) pode alterar o cardápio.
-    // Troque COLE_AQUI_O_UID_DO_ADMIN pelo UID da sua conta (Authentication > Usuários).
+    // UID do administrador
     function isAdmin() {
-      return request.auth != null && request.auth.uid == 'COLE_AQUI_O_UID_DO_ADMIN';
+      return request.auth != null && request.auth.uid == 'XhbQOTSNscaDSYZFGeWPs9t8gMv2';
     }
 
     function validProduct(d) {
-      return d.keys().hasOnly(['name', 'description', 'price', 'category', 'image', 'badge', 'available'])
+      return d.keys().hasOnly([
+          'name', 'description', 'price', 'category',
+          'image', 'badge', 'available', 'stock', 'components'
+        ])
         && d.name is string && d.name.size() > 0 && d.name.size() <= 80
         && d.description is string && d.description.size() <= 300
         && d.price is number && d.price >= 0 && d.price <= 1000
         && d.category in ['Gourmet', 'Caseiro', 'Combos', 'Adicionais']
-        && d.image is string && d.image.size() <= 500
+        && d.image is string && d.image.size() <= 1000000
         && d.available is bool
-        && (!('badge' in d) || (d.badge is string && d.badge.size() <= 30));
+        && (!('badge' in d) || (d.badge is string && d.badge.size() <= 30))
+        && (!('stock' in d) || (d.stock is number && d.stock >= 0 && d.stock <= 100000))
+        && (!('components' in d) || (d.components is list && d.components.size() <= 50));
+    }
+
+    // Status novos + legados (para pedidos antigos ainda funcionarem)
+    function validStatus(s) {
+      return s in [
+        'Aguardando Pagamento',
+        'Pedido Recebido',
+        'Separado para Entrega',
+        'Saiu para Entrega',
+        'Pronto para Retirada',
+        'Entregue',
+        'Cancelado',
+        'Expirado',
+        // legados (pedidos antigos)
+        'Recebido',
+        'Em Preparo'
+      ];
     }
 
     match /products/{productId} {
@@ -25,7 +46,26 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    // Todo o resto fica bloqueado por padrão.
+    match /orders/{orderId} {
+      // Qualquer um lê (o app filtra pelo guestId no cliente)
+      allow read: if true;
+
+      // Pedidos são criados pelo servidor (/api/place-order via Admin SDK)
+      allow create: if false;
+
+      // Apenas o Admin atualiza status pelo painel; demais fluxos passam pelo servidor (Admin SDK)
+      allow update: if isAdmin() && validStatus(request.resource.data.status);
+
+      // Apenas o Admin pode apagar
+      allow delete: if isAdmin();
+    }
+
+    // Usado só pelo backend (Admin SDK) – bloqueado no cliente
+    match /alert_limits/{doc} {
+      allow read, write: if false;
+    }
+
+    // Bloqueia o resto (push_subscriptions, feedbacks, device_sessions, etc., que usam Admin SDK)
     match /{document=**} {
       allow read, write: if false;
     }

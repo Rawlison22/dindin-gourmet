@@ -1,6 +1,6 @@
-import { sendOrderStatusPush } from './_push.js';
+import { sendAdminNewOrderPush, sendOrderStatusPush } from './_push.js';
 
-// Cada aviso sai UMA vez por pedido (claim) e só depois de o pedido estar realmente confirmado:
+// Cada canal sai UMA vez por pedido (claim) e só depois de o pedido estar realmente confirmado:
 // dinheiro, ou pagamento online conferido na InfinitePay (payment_check).
 export async function processOrder(deps, orderId, { transactionNsu = '', slug = '' } = {}) {
   let order = await deps.getOrder(orderId);
@@ -32,38 +32,31 @@ export async function processOrder(deps, orderId, { transactionNsu = '', slug = 
 
     await deps.updateOrder(orderId, patch);
     order = { ...order, ...patch };
+  }
 
-    if (patch.status === 'Pedido Recebido') {
-      await sendOrderStatusPush(orderId, 'Pedido Recebido').catch(() => {});
+  // Push de confirmação inicial para o cliente (1x por pedido)
+  if (order.status === 'Pedido Recebido' && (await deps.claim(orderId, 'initial_push'))) {
+    await sendOrderStatusPush(orderId, 'Pedido Recebido').catch(() => {});
+  }
+
+  // Push exclusivo para o Administrador quando o pedido é recebido ou pago (1x por pedido)
+  if (order.status === 'Pedido Recebido' && (await deps.claim(orderId, 'admin_push'))) {
+    const adminPushRes = await sendAdminNewOrderPush(order, {
+      event: order.paymentMethod === 'cash' ? 'created' : 'paid',
+    }).catch((err) => {
+      console.error('processOrder admin_push erro:', err);
+      return { ok: false };
+    });
+    if (adminPushRes?.ok) {
+      sent.push('admin_push');
+    } else {
+      await deps.release(orderId, 'admin_push').catch(() => {});
     }
   }
 
   const withinRateLimit = await deps.allowAlert();
 
-  // 1) Aviso principal da loja (push / canal configurado em deps.send)
-  if (typeof deps.send === 'function') {
-    if (await deps.claim(orderId, 'alert')) {
-      if (!withinRateLimit) {
-        await deps.release(orderId, 'alert');
-        skipped.push('limite_por_hora');
-      } else {
-        try {
-          const r = await deps.send(order);
-          if (r?.ok) {
-            sent.push('loja');
-          } else {
-            await deps.release(orderId, 'alert');
-            failed.push(r?.error || 'loja');
-          }
-        } catch (err) {
-          await deps.release(orderId, 'alert');
-          failed.push(err instanceof Error ? err.message : 'erro_envio_loja');
-        }
-      }
-    }
-  }
-
-  // 2) Envio de e-mail dedicado (se deps.sendEmail estiver configurado em _lib.js)
+  // 1) E-mail para a loja
   if (typeof deps.sendEmail === 'function') {
     if (await deps.claim(orderId, 'email')) {
       if (!withinRateLimit) {
@@ -76,11 +69,36 @@ export async function processOrder(deps, orderId, { transactionNsu = '', slug = 
             sent.push('email');
           } else {
             await deps.release(orderId, 'email');
-            failed.push(mailResult?.error || 'email');
+            failed.push(`email:${mailResult?.error || 'falhou'}`);
           }
         } catch (err) {
           await deps.release(orderId, 'email');
-          failed.push(err instanceof Error ? err.message : 'erro_envio_email');
+          failed.push(`email:${err instanceof Error ? err.message : 'erro'}`);
+        }
+      }
+    }
+  }
+
+  // 2) Telegram para a loja (se configurado)
+  if (typeof deps.sendTelegram === 'function') {
+    if (await deps.claim(orderId, 'telegram')) {
+      if (!withinRateLimit) {
+        await deps.release(orderId, 'telegram');
+        if (!skipped.includes('limite_por_hora')) skipped.push('limite_por_hora');
+      } else {
+        try {
+          const tgResult = await deps.sendTelegram(order);
+          if (tgResult?.ok) {
+            sent.push('telegram');
+          } else if (tgResult?.skipped) {
+            // Não está configurado: mantém claimed para não tentar de novo
+          } else {
+            await deps.release(orderId, 'telegram');
+            failed.push(`telegram:${tgResult?.error || 'falhou'}`);
+          }
+        } catch (err) {
+          await deps.release(orderId, 'telegram');
+          failed.push(`telegram:${err instanceof Error ? err.message : 'erro'}`);
         }
       }
     }

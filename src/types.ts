@@ -60,3 +60,45 @@ export interface Order {
   createdAt: string;
   createdAtTimestamp?: number;
 }
+
+export type StockLogDirection = 'in' | 'out';
+
+export type StockLogReason =
+  | 'order_placed'
+  | 'order_reclaimed'
+  | 'order_cancelled'
+  | 'order_expired'
+  | 'manual_adjust'
+  | 'product_create'
+  | 'product_edit'
+  | 'product_delete'
+  | 'seed_import';
+
+export interface StockLogItem {
+  productId: string;
+  productName: string;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+}
+
+export interface StockLogEntry {
+  id: string;
+  direction: StockLogDirection;
+  reason: StockLogReason;
+  reasonLabel: string;
+  totalUnits: number;
+  items: StockLogItem[];
+  orderId?: string;
+  customerName?: string;
+  paymentMethod?: Order['paymentMethod'];
+  orderStatus?: string;
+  itemsSubtotal: number;
+  hasShipping: boolean;
+  shippingFee: number;
+  shippingNote: string;
+  totalCost: number;
+  createdAt: string;
+  createdAtTimestamp: number;
+  source?: 'firestore' | 'order_history';
+}

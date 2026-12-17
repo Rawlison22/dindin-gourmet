@@ -26,22 +26,19 @@ export function isPushSupported(): boolean {
 }
 
 export async function registerServiceWorker(): Promise<ServiceWorkerRegistration | null> {
-  if (!('serviceWorker' in navigator)) return null;
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return null;
   try {
-    return await navigator.serviceWorker.register('/sw.js');
-  } catch {
+    await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+    return await navigator.serviceWorker.ready;
+  } catch (err) {
+    console.warn('[push] Falha ao registrar Service Worker:', err);
     return null;
   }
 }
 
-export async function enablePushForGuest(guestId: string): Promise<'granted' | 'denied' | 'unsupported'> {
-  if (!isPushSupported()) return 'unsupported';
-
-  const permission = await Notification.requestPermission();
-  if (permission !== 'granted') return 'denied';
-
+async function getOrCreateBrowserSubscription(): Promise<PushSubscription | null> {
   const reg = await registerServiceWorker();
-  if (!reg) return 'unsupported';
+  if (!reg || !reg.pushManager) return null;
 
   let sub = await reg.pushManager.getSubscription();
   if (!sub) {
@@ -50,8 +47,11 @@ export async function enablePushForGuest(guestId: string): Promise<'granted' | '
       applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY),
     });
   }
+  return sub;
+}
 
-  await fetch('/api/push', {
+async function saveSubscriptionOnServer(guestId: string, sub: PushSubscription): Promise<boolean> {
+  const res = await fetch('/api/push', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -60,24 +60,122 @@ export async function enablePushForGuest(guestId: string): Promise<'granted' | '
       subscription: sub.toJSON(),
     }),
   });
+  return res.ok;
+}
 
-  return 'granted';
+async function saveAdminSubscriptionOnServer(
+  sub: PushSubscription,
+  guestId?: string
+): Promise<boolean> {
+  const token = auth?.currentUser ? await auth.currentUser.getIdToken() : '';
+  if (!token) return false;
+  const res = await fetch('/api/push', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      action: 'subscribe-admin',
+      ...(guestId ? { guestId } : {}),
+      subscription: sub.toJSON(),
+    }),
+  });
+  return res.ok;
+}
+
+export async function enablePushForGuest(
+  guestId: string
+): Promise<'granted' | 'denied' | 'unsupported' | 'error'> {
+  if (!isPushSupported()) return 'unsupported';
+
+  try {
+    const permission = await Notification.requestPermission();
+    if (permission !== 'granted') return 'denied';
+
+    const sub = await getOrCreateBrowserSubscription();
+    if (!sub) return 'error';
+
+    const saved = await saveSubscriptionOnServer(guestId, sub);
+    if (!saved) {
+      console.warn('[push] Servidor não salvou a assinatura push.');
+      return 'error';
+    }
+
+    return 'granted';
+  } catch (err) {
+    console.warn('[push] Erro ao ativar notificações:', err);
+    return 'error';
+  }
+}
+
+export async function enablePushForAdmin(
+  guestId?: string
+): Promise<'granted' | 'denied' | 'unsupported' | 'error'> {
+  if (!isPushSupported()) return 'unsupported';
+
+  try {
+    const permission = await Notification.requestPermission();
+    if (permission !== 'granted') return 'denied';
+
+    const sub = await getOrCreateBrowserSubscription();
+    if (!sub) return 'error';
+
+    const saved = await saveAdminSubscriptionOnServer(sub, guestId);
+    if (!saved) {
+      console.warn('[push] Servidor não salvou a assinatura push do administrador.');
+      return 'error';
+    }
+
+    return 'granted';
+  } catch (err) {
+    console.warn('[push] Erro ao ativar notificações do administrador:', err);
+    return 'error';
+  }
 }
 
 // Re-sincroniza silenciosamente se o cliente já deu permissão antes
 export async function syncExistingPushSubscription(guestId: string): Promise<void> {
   if (!isPushSupported() || Notification.permission !== 'granted') return;
   try {
-    const reg = await registerServiceWorker();
-    const sub = await reg?.pushManager.getSubscription();
+    const sub = await getOrCreateBrowserSubscription();
     if (!sub) return;
+    await saveSubscriptionOnServer(guestId, sub);
+  } catch {
+    // silencioso
+  }
+}
+
+// Re-sincroniza silenciosamente a assinatura do administrador quando logado e com permissão
+export async function syncAdminPushSubscription(guestId?: string): Promise<void> {
+  if (!isPushSupported() || Notification.permission !== 'granted') return;
+  try {
+    const sub = await getOrCreateBrowserSubscription();
+    if (!sub) return;
+    await saveAdminSubscriptionOnServer(sub, guestId);
+  } catch {
+    // silencioso
+  }
+}
+
+// Remove a marcação de admin deste aparelho quando o administrador clica em "Sair"
+export async function unregisterAdminPushSubscription(): Promise<void> {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+  try {
+    const token = auth?.currentUser ? await auth.currentUser.getIdToken() : '';
+    if (!token) return;
+    const reg = await navigator.serviceWorker.getRegistration('/');
+    const sub = await reg?.pushManager?.getSubscription();
+    if (!sub?.endpoint) return;
     await fetch('/api/push', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
       body: JSON.stringify({
-        action: 'subscribe',
-        guestId,
-        subscription: sub.toJSON(),
+        action: 'unsubscribe-admin',
+        endpoint: sub.endpoint,
       }),
     });
   } catch {
@@ -89,7 +187,7 @@ export async function syncExistingPushSubscription(guestId: string): Promise<voi
 export async function sendPushStatusUpdate(orderId: string, status: OrderStatus): Promise<void> {
   try {
     const token = auth?.currentUser ? await auth.currentUser.getIdToken() : '';
-    await fetch('/api/push', {
+    const res = await fetch('/api/push', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -101,7 +199,11 @@ export async function sendPushStatusUpdate(orderId: string, status: OrderStatus)
         status,
       }),
     });
-  } catch {
-    // silencioso
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      console.warn('[push] Falha ao enviar push do admin:', res.status, data);
+    }
+  } catch (err) {
+    console.warn('[push] Erro de rede ao enviar push:', err);
   }
 }

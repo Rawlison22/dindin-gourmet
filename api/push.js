@@ -11,41 +11,104 @@ const ALLOWED_STATUSES = new Set([
   'Cancelado',
 ]);
 
+function normalizeSubscription(sub) {
+  if (!sub || typeof sub.endpoint !== 'string' || !sub.keys?.p256dh || !sub.keys?.auth) {
+    return null;
+  }
+  return {
+    endpoint: sub.endpoint,
+    keys: {
+      p256dh: String(sub.keys.p256dh),
+      auth: String(sub.keys.auth),
+    },
+  };
+}
+
+function subscriptionDocId(endpoint) {
+  return crypto.createHash('sha256').update(endpoint).digest('hex').slice(0, 32);
+}
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Método não permitido.' });
 
   try {
     const body = readBody(req);
-    const action = clean(body.action, 20);
+    const action = clean(body.action, 24);
 
-    // 1. Cliente salva/atualiza a assinatura push do aparelho
+    // 1. Cliente salva/atualiza a assinatura push do aparelho (merge para não apagar flag isAdmin caso seja o aparelho do admin)
     if (action === 'subscribe') {
       const guestId = clean(body.guestId, 40);
-      const sub = body.subscription;
-      if (!guestId || !sub || typeof sub.endpoint !== 'string' || !sub.keys?.p256dh || !sub.keys?.auth) {
+      const subscription = normalizeSubscription(body.subscription);
+      if (!guestId || !subscription) {
         return res.status(400).json({ error: 'Assinatura push inválida.' });
       }
 
-      const docId = crypto.createHash('sha256').update(sub.endpoint).digest('hex').slice(0, 32);
+      const docId = subscriptionDocId(subscription.endpoint);
       await getDb()
         .collection('push_subscriptions')
         .doc(docId)
-        .set({
-          guestId,
-          subscription: {
-            endpoint: sub.endpoint,
-            keys: {
-              p256dh: String(sub.keys.p256dh),
-              auth: String(sub.keys.auth),
-            },
+        .set(
+          {
+            guestId,
+            subscription,
+            updatedAt: Date.now(),
           },
-          updatedAt: Date.now(),
-        });
+          { merge: true }
+        );
 
       return res.status(200).json({ ok: true });
     }
 
-    // 2. Admin dispara notificação push ao atualizar status do pedido
+    // 2. Administrador salva/atualiza sua assinatura push exclusiva para receber novos pedidos e feedbacks
+    if (action === 'subscribe-admin') {
+      const isAdmin = await verifyAdmin(req.headers.authorization);
+      if (!isAdmin) return res.status(403).json({ error: 'Acesso negado.' });
+
+      const subscription = normalizeSubscription(body.subscription);
+      if (!subscription) {
+        return res.status(400).json({ error: 'Assinatura push inválida.' });
+      }
+
+      const guestId = clean(body.guestId, 40);
+      const docId = subscriptionDocId(subscription.endpoint);
+      const now = Date.now();
+      await getDb()
+        .collection('push_subscriptions')
+        .doc(docId)
+        .set(
+          {
+            ...(guestId ? { guestId } : {}),
+            isAdmin: true,
+            subscription,
+            adminUpdatedAt: now,
+            updatedAt: now,
+          },
+          { merge: true }
+        );
+
+      return res.status(200).json({ ok: true });
+    }
+
+    // 3. Administrador remove flag de admin push ao sair do painel
+    if (action === 'unsubscribe-admin') {
+      const isAdmin = await verifyAdmin(req.headers.authorization);
+      if (!isAdmin) return res.status(403).json({ error: 'Acesso negado.' });
+
+      const endpoint = typeof body.endpoint === 'string' ? body.endpoint.trim() : '';
+      if (!endpoint) {
+        return res.status(400).json({ error: 'Endpoint inválido.' });
+      }
+
+      const docId = subscriptionDocId(endpoint);
+      await getDb()
+        .collection('push_subscriptions')
+        .doc(docId)
+        .set({ isAdmin: false, updatedAt: Date.now() }, { merge: true });
+
+      return res.status(200).json({ ok: true });
+    }
+
+    // 4. Admin dispara notificação push ao atualizar status do pedido do cliente
     if (action === 'notify-status') {
       const isAdmin = await verifyAdmin(req.headers.authorization);
       if (!isAdmin) return res.status(403).json({ error: 'Acesso negado.' });

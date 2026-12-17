@@ -28,8 +28,20 @@ import {
   Bell,
   Download,
   Share,
+  ArrowDownLeft,
+  ArrowUpRight,
+  ClipboardList,
+  RefreshCw,
 } from 'lucide-react';
-import type { Product, ProductComponent, CartItem, CustomerProfile, Order, OrderStatus } from './types';
+import type {
+  Product,
+  ProductComponent,
+  CartItem,
+  CustomerProfile,
+  Order,
+  OrderStatus,
+  StockLogEntry,
+} from './types';
 import { OUT_OF_STOCK_MSG, checkCart, comboIncludes, isCombo, unitsAvailable } from './stock';
 import { INITIAL_PRODUCTS } from './data/mockProducts';
 import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
@@ -54,14 +66,28 @@ import {
 } from './services/orderService';
 import { notifyOrder } from './services/notifyService';
 import {
+  enablePushForAdmin,
   enablePushForGuest,
   isPushSupported,
   registerServiceWorker,
   sendPushStatusUpdate,
+  syncAdminPushSubscription,
   syncExistingPushSubscription,
+  unregisterAdminPushSubscription,
 } from './services/pushService';
 import { ADMIN_STATUS_BUTTONS, isFinalStatus, normalizeOrder } from './orderStatus';
 import { FeedbackModal } from './components/FeedbackModal';
+import {
+  getLocalGuestIdSync,
+  persistProfileLocally,
+  resolveDeviceSession,
+  syncDeviceSessionProfile,
+} from './services/deviceSessionService';
+import {
+  fetchStockLogs,
+  mergeStockLogsWithOrders,
+  recordManualStockLog,
+} from './services/stockLogService';
 
 const CONSENT_KEY = 'dindin_cookie_consent';
 const SAVED_KEYS = [
@@ -160,14 +186,8 @@ export function App() {
   });
   const saveAllowed = consent === 'accepted';
 
-  // Usuário temporário invisível na UI (mantido no localStorage para não perder pedidos ao sair do app)
-  const [guestId] = useState<string>(() => {
-    const saved = localStorage.getItem('dindin_guest_id');
-    if (saved) return saved;
-    const generated = 'CLI-' + Math.random().toString(36).substring(2, 8).toUpperCase();
-    localStorage.setItem('dindin_guest_id', generated);
-    return generated;
-  });
+  // Identificador do dispositivo (sincronizado entre localStorage, cookie, IndexedDB e servidor)
+  const [guestId, setGuestId] = useState<string>(() => getLocalGuestIdSync());
 
   // PWA & Notificações Push
   const [installPromptEvent, setInstallPromptEvent] = useState<any>(null);
@@ -177,6 +197,7 @@ export function App() {
   const [pushPermission, setPushPermission] = useState<NotificationPermission | 'unsupported'>(() =>
     !isPushSupported() ? 'unsupported' : Notification.permission
   );
+  const [enablingPush, setEnablingPush] = useState<boolean>(false);
 
   // Relógio para atualizar contagem regressiva de expiração do pagamento
   const [now, setNow] = useState<number>(() => Date.now());
@@ -187,12 +208,13 @@ export function App() {
 
   useEffect(() => {
     void registerServiceWorker();
-    void syncExistingPushSubscription(guestId);
+    if (guestId) void syncExistingPushSubscription(guestId);
 
-    // Abre direto na aba "Pedidos" se veio de uma notificação push
+    // Abre direto na aba "Pedidos" ou "Admin" se veio de uma notificação push
     const params = new URLSearchParams(window.location.search);
-    if (params.get('tab') === 'orders') {
-      setActiveTab('orders');
+    const tabParam = params.get('tab');
+    if (tabParam === 'orders' || tabParam === 'admin') {
+      setActiveTab(tabParam);
       window.history.replaceState({}, document.title, window.location.pathname);
     }
 
@@ -227,10 +249,39 @@ export function App() {
     }
   };
 
-  const handleEnablePush = async () => {
-    const res = await enablePushForGuest(guestId);
-    if (res === 'granted') setPushPermission('granted');
-    else if (res === 'denied') setPushPermission('denied');
+  const handleEnablePush = async (mode: 'guest' | 'admin' = 'guest') => {
+    if (enablingPush) return;
+    setEnablingPush(true);
+    try {
+      const activeGuestId = guestId || (await resolveDeviceSession()).guestId;
+      if (!guestId) setGuestId(activeGuestId);
+      const res =
+        mode === 'admin'
+          ? await enablePushForAdmin(activeGuestId)
+          : await enablePushForGuest(activeGuestId);
+      if (res === 'granted') {
+        setPushPermission('granted');
+        showStockNotice(
+          mode === 'admin'
+            ? 'Notificações do administrador ativadas!'
+            : 'Notificações ativadas com sucesso!'
+        );
+      } else if (res === 'denied') {
+        setPushPermission('denied');
+        showStockNotice('Permissão bloqueada. Libere as notificações nas configurações do navegador.');
+      } else if (res === 'unsupported') {
+        setPushPermission('unsupported');
+        if (isIos && !isStandalone) {
+          setShowIosInstallHelp(true);
+        } else {
+          showStockNotice('Este navegador não suporta notificações push.');
+        }
+      } else {
+        showStockNotice('Não foi possível ativar as notificações agora. Tente novamente.');
+      }
+    } finally {
+      setEnablingPush(false);
+    }
   };
 
   // Tema claro/escuro
@@ -249,7 +300,11 @@ export function App() {
   const adminUnlocked = !!adminUser && (!ADMIN_UID || adminUser.uid === ADMIN_UID);
 
   // Painel da loja
-  const [adminSection, setAdminSection] = useState<'orders' | 'products'>('orders');
+  const [adminSection, setAdminSection] = useState<'orders' | 'products' | 'accounting'>('orders');
+  const [stockLogs, setStockLogs] = useState<StockLogEntry[]>([]);
+  const [loadingStockLogs, setLoadingStockLogs] = useState<boolean>(false);
+  const [stockLogFilter, setStockLogFilter] = useState<'all' | 'in' | 'out'>('all');
+  const [showAccountingLog, setShowAccountingLog] = useState<boolean>(false);
   const [productDraft, setProductDraft] = useState<ProductDraft | null>(null);
   const [savingProduct, setSavingProduct] = useState<boolean>(false);
   const [adminMessage, setAdminMessage] = useState<string>('');
@@ -263,6 +318,7 @@ export function App() {
   const [productsError, setProductsError] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [cart, setCart] = useState<CartItem[]>([]);
+  const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
   const [isFeedbackOpen, setIsFeedbackOpen] = useState(false);
 
   // Perfil salvo do cliente
@@ -280,6 +336,24 @@ export function App() {
       distanceKm: 0,
     })
   );
+
+  useEffect(() => {
+    let active = true;
+    void resolveDeviceSession(getLocalGuestIdSync()).then((session) => {
+      if (!active) return;
+      setGuestId(session.guestId);
+      setProfile((prev) => {
+        const hasLocal = Boolean(prev.name.trim() || prev.whatsapp.trim());
+        if (session.profile && !hasLocal) {
+          return { ...prev, ...session.profile, guestId: session.guestId };
+        }
+        return prev.guestId === session.guestId ? prev : { ...prev, guestId: session.guestId };
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Frete e Checkout
   const [pickupMode, setPickupMode] = useState<boolean>(false);
@@ -307,8 +381,14 @@ export function App() {
   }, [guestOrders]);
 
   useEffect(() => {
-    if (saveAllowed) localStorage.setItem('dindin_customer_profile', JSON.stringify(profile));
-  }, [profile, saveAllowed]);
+    if (!saveAllowed) return;
+    localStorage.setItem('dindin_customer_profile', JSON.stringify(profile));
+    if (!guestId) return;
+    const timer = window.setTimeout(() => {
+      void syncDeviceSessionProfile(guestId, { ...profile, guestId });
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [profile, saveAllowed, guestId]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -339,24 +419,11 @@ export function App() {
 
     if (returnedOrderId) {
       setActiveTab('orders');
-      if (isPaid) {
-        setGuestOrders((prev) =>
-          prev.map((o) =>
-            o.id === returnedOrderId && o.status === 'Aguardando Pagamento'
-              ? { ...o, status: 'Pedido Recebido' }
-              : o
-          )
-        );
-        if (firebaseReady) {
-          void updateOrderStatusInFirestore(returnedOrderId, 'Pedido Recebido')
-            .catch(() => {})
-            .then(() =>
-              notifyOrder(returnedOrderId, {
-                transactionNsu: params.get('transaction_nsu') || '',
-                slug: params.get('slug') || '',
-              })
-            );
-        }
+      if (isPaid && firebaseReady) {
+        void notifyOrder(returnedOrderId, {
+          transactionNsu: params.get('transaction_nsu') || '',
+          slug: params.get('slug') || params.get('invoice_slug') || '',
+        });
       }
       window.history.replaceState({}, document.title, window.location.pathname);
     }
@@ -368,6 +435,10 @@ export function App() {
       SAVED_KEYS.filter((k) => k !== 'dindin_guest_id' && k !== 'dindin_orders').forEach((k) =>
         localStorage.removeItem(k)
       );
+      void persistProfileLocally(null);
+      if (guestId) void syncDeviceSessionProfile(guestId, null);
+    } else if (guestId) {
+      void syncDeviceSessionProfile(guestId, { ...profile, guestId });
     }
     setConsent(choice);
   };
@@ -403,19 +474,50 @@ export function App() {
 
   // Pedidos do cliente (Firestore em tempo real)
   useEffect(() => {
-    if (!firebaseReady) return;
+    if (!firebaseReady || !guestId) return;
     return subscribeGuestOrders(guestId, (list) => {
       setGuestOrders(list);
     });
   }, [guestId]);
 
-  // Todos os pedidos para o Admin (Firestore em tempo real)
+  const loadStockLogs = async () => {
+    if (!firebaseReady || !adminUnlocked) return;
+    setLoadingStockLogs(true);
+    try {
+      const list = await fetchStockLogs();
+      setStockLogs(list);
+    } finally {
+      setLoadingStockLogs(false);
+    }
+  };
+
+  // Todos os pedidos para o Admin (Firestore em tempo real) + sincroniza push exclusivo do admin
   useEffect(() => {
     if (!firebaseReady || !adminUnlocked) return;
-    return subscribeAllOrders((list) => {
+    let active = true;
+    void syncAdminPushSubscription(guestId);
+    void fetchStockLogs().then((list) => {
+      if (active) setStockLogs(list);
+    });
+    const unsubscribe = subscribeAllOrders((list) => {
       setAllOrders(list);
     });
-  }, [adminUnlocked]);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [adminUnlocked, guestId]);
+
+  useEffect(() => {
+    if (!firebaseReady || !adminUnlocked || adminSection !== 'accounting') return;
+    let active = true;
+    void fetchStockLogs().then((list) => {
+      if (active) setStockLogs(list);
+    });
+    return () => {
+      active = false;
+    };
+  }, [adminUnlocked, adminSection]);
 
   // Expiração automática de pedidos aguardando pagamento
   useEffect(() => {
@@ -460,7 +562,8 @@ export function App() {
     }
   };
 
-  const exitAdmin = () => {
+  const exitAdmin = async () => {
+    await unregisterAdminPushSubscription();
     if (auth) void signOut(auth);
     window.location.hash = '';
     setActiveTab('shop');
@@ -576,11 +679,13 @@ export function App() {
     }
     setSavingProduct(true);
     try {
+      const normalizedPrice = Math.round(price * 100) / 100;
+      const trimmedName = productDraft.name.trim();
       await saveProduct({
         id: productDraft.id,
-        name: productDraft.name.trim(),
+        name: trimmedName,
         description: productDraft.description.trim(),
-        price: Math.round(price * 100) / 100,
+        price: normalizedPrice,
         category: productDraft.isCombo ? 'Combos' : 'Gourmet',
         image: productDraft.image.trim() || DEFAULT_IMAGE,
         badge: productDraft.badge.trim() || undefined,
@@ -589,6 +694,51 @@ export function App() {
         components,
         previousStock: productDraft.previousStock,
       });
+
+      if (!productDraft.isCombo) {
+        if (!productDraft.id && stock > 0) {
+          const entry = await recordManualStockLog({
+            direction: 'in',
+            reason: 'product_create',
+            reasonLabel: 'Entrada — Cadastro inicial de produto',
+            items: [
+              {
+                productId: '',
+                productName: trimmedName,
+                quantity: stock,
+                unitPrice: normalizedPrice,
+                lineTotal: Math.round(normalizedPrice * stock * 100) / 100,
+              },
+            ],
+          });
+          if (entry) setStockLogs((prev) => [entry, ...prev]);
+        } else if (productDraft.id) {
+          const prevStock = productDraft.previousStock ?? stock;
+          const delta = stock - prevStock;
+          if (delta !== 0) {
+            const qty = Math.abs(delta);
+            const entry = await recordManualStockLog({
+              direction: delta > 0 ? 'in' : 'out',
+              reason: 'product_edit',
+              reasonLabel:
+                delta > 0
+                  ? 'Entrada manual — Edição de produto'
+                  : 'Saída manual — Edição de produto',
+              items: [
+                {
+                  productId: productDraft.id,
+                  productName: trimmedName,
+                  quantity: qty,
+                  unitPrice: normalizedPrice,
+                  lineTotal: Math.round(normalizedPrice * qty * 100) / 100,
+                },
+              ],
+            });
+            if (entry) setStockLogs((prev) => [entry, ...prev]);
+          }
+        }
+      }
+
       setProductDraft(null);
       setImageError('');
       setAdminMessage('Produto salvo!');
@@ -603,6 +753,24 @@ export function App() {
     if (!window.confirm(`Remover "${p.name}" do cardápio?`)) return;
     try {
       await deleteProduct(p.id);
+      if (!isCombo(p) && (p.stock ?? 0) > 0) {
+        const qty = p.stock ?? 0;
+        const entry = await recordManualStockLog({
+          direction: 'out',
+          reason: 'product_delete',
+          reasonLabel: 'Saída — Produto removido do cardápio',
+          items: [
+            {
+              productId: p.id,
+              productName: p.name,
+              quantity: qty,
+              unitPrice: p.price,
+              lineTotal: Math.round(p.price * qty * 100) / 100,
+            },
+          ],
+        });
+        if (entry) setStockLogs((prev) => [entry, ...prev]);
+      }
       setAdminMessage('Produto removido.');
     } catch {
       setAdminMessage('Não foi possível remover. Confira o login e as regras do Firestore.');
@@ -613,6 +781,25 @@ export function App() {
     if ((p.stock ?? 0) + delta < 0) return;
     try {
       await adjustStock(p.id, delta);
+      const qty = Math.abs(delta);
+      const entry = await recordManualStockLog({
+        direction: delta > 0 ? 'in' : 'out',
+        reason: 'manual_adjust',
+        reasonLabel:
+          delta > 0
+            ? `Entrada manual (+${qty}) no painel`
+            : `Saída manual (-${qty}) no painel`,
+        items: [
+          {
+            productId: p.id,
+            productName: p.name,
+            quantity: qty,
+            unitPrice: p.price,
+            lineTotal: Math.round(p.price * qty * 100) / 100,
+          },
+        ],
+      });
+      if (entry) setStockLogs((prev) => [entry, ...prev]);
     } catch {
       setAdminMessage('Não foi possível ajustar o estoque. Confira o login e as regras do Firestore.');
     }
@@ -621,6 +808,27 @@ export function App() {
   const handleSeedProducts = async () => {
     try {
       await seedProducts();
+      const seedItems = INITIAL_PRODUCTS.filter((p) => !isCombo(p) && (p.stock ?? 0) > 0).map(
+        (p) => {
+          const qty = p.stock ?? 0;
+          return {
+            productId: p.id,
+            productName: p.name,
+            quantity: qty,
+            unitPrice: p.price,
+            lineTotal: Math.round(p.price * qty * 100) / 100,
+          };
+        }
+      );
+      if (seedItems.length > 0) {
+        const entry = await recordManualStockLog({
+          direction: 'in',
+          reason: 'seed_import',
+          reasonLabel: 'Entrada — Importação inicial do cardápio',
+          items: seedItems,
+        });
+        if (entry) setStockLogs((prev) => [entry, ...prev]);
+      }
       setAdminMessage('Cardápio inicial importado!');
     } catch {
       setAdminMessage('Não foi possível importar. Confira o login e as regras do Firestore.');
@@ -650,7 +858,7 @@ export function App() {
   // Funções do Carrinho
   const addToCart = (product: Product) => {
     const check = checkCart(cartLinesWith(product.id, 1), products);
-    if (!check.ok) {
+    if (check.ok === false) {
       showStockNotice(check.message);
       return;
     }
@@ -668,7 +876,7 @@ export function App() {
   const updateQuantity = (productId: string, delta: number) => {
     if (delta > 0) {
       const check = checkCart(cartLinesWith(productId, delta), products);
-      if (!check.ok) {
+      if (check.ok === false) {
         showStockNotice(check.message);
         return;
       }
@@ -745,7 +953,7 @@ export function App() {
       return;
     }
 
-    if (!cartProblem.ok) {
+    if (cartProblem.ok === false) {
       setCheckoutError(cartProblem.message);
       return;
     }
@@ -756,29 +964,32 @@ export function App() {
 
     submittingRef.current = true;
     setSubmittingOrder(true);
-    const customerData: CustomerProfile & { pickup?: boolean } = pickupMode
-      ? {
-          ...profile,
-          name: profile.name.trim(),
-          whatsapp: profile.whatsapp.trim(),
-          guestId,
-          pickup: true,
-          street: 'Retirada no local — Cond. Bosque Tropical',
-          neighborhood: 'Muçumago',
-          city: 'João Pessoa - PB',
-          number: 'Retirada',
-          distanceKm: 0,
-        }
-      : {
-          ...profile,
-          name: profile.name.trim(),
-          whatsapp: profile.whatsapp.trim(),
-          number: profile.number.trim(),
-          guestId,
-          pickup: false,
-        };
-
     try {
+      const activeGuestId = guestId || (await resolveDeviceSession()).guestId;
+      if (!guestId) setGuestId(activeGuestId);
+
+      const customerData: CustomerProfile & { pickup?: boolean } = pickupMode
+        ? {
+            ...profile,
+            name: profile.name.trim(),
+            whatsapp: profile.whatsapp.trim(),
+            guestId: activeGuestId,
+            pickup: true,
+            street: 'Retirada no local — Cond. Bosque Tropical',
+            neighborhood: 'Muçumago',
+            city: 'João Pessoa - PB',
+            number: 'Retirada',
+            distanceKm: 0,
+          }
+        : {
+            ...profile,
+            name: profile.name.trim(),
+            whatsapp: profile.whatsapp.trim(),
+            number: profile.number.trim(),
+            guestId: activeGuestId,
+            pickup: false,
+          };
+
       // O SERVIDOR confere o estoque, debita e cria o pedido numa única operação segura
       let placed: Order | null = null;
       for (let attempt = 0; attempt < 3 && !placed; attempt++) {
@@ -800,9 +1011,12 @@ export function App() {
       if (!placed) throw new Error('Não foi possível registrar o pedido. Tente novamente.');
       const newOrder: Order = placed;
 
-      // dinheiro: já está confirmado. Pix/cartão: o aviso sai quando o pagamento for conferido.
-      if (newOrder.status === 'Pedido Recebido') void notifyOrder(newOrder.id);
+      if (consent !== 'declined') {
+        void syncDeviceSessionProfile(activeGuestId, customerData);
+      }
 
+      // Fallback no cliente para dinheiro (o servidor também já dispara em /api/place-order)
+      if (newOrder.status === 'Pedido Recebido') void notifyOrder(newOrder.id);
       setGuestOrders((prev) =>
         prev.some((o) => o.id === newOrder.id) ? prev : [newOrder, ...prev]
       );
@@ -873,6 +1087,15 @@ export function App() {
     void sendPushStatusUpdate(orderId, newStatus);
   };
 
+  useEffect(() => {
+    if (!selectedProductId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelectedProductId(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedProductId]);
+
   const filteredProducts = products.filter((p) => {
     if (!p.available) return false;
     const matchesSearch =
@@ -881,11 +1104,65 @@ export function App() {
     return matchesSearch;
   });
 
+  const selectedProduct = selectedProductId
+    ? products.find((p) => p.id === selectedProductId) ?? null
+    : null;
+
   const ordersToShowInAdmin = firebaseReady ? allOrders : guestOrders;
   const activeGuestOrders = guestOrders.filter((o) => !isFinalStatus(o.status));
   const finishedGuestOrders = guestOrders.filter((o) => isFinalStatus(o.status));
   const adminActiveOrders = ordersToShowInAdmin.filter((o) => !isFinalStatus(o.status));
   const adminFinishedOrders = ordersToShowInAdmin.filter((o) => isFinalStatus(o.status));
+
+  // Resumo da contagem de dindins (somente dindins individuais; combos usam o estoque dos dindins)
+  const simpleProducts = products.filter((p) => !isCombo(p));
+  const totalDindinsInStock = simpleProducts.reduce((acc, p) => acc + Math.max(0, p.stock ?? 0), 0);
+  const inStockFlavorsCount = simpleProducts.filter((p) => p.available && (p.stock ?? 0) > 0).length;
+  const outOfStockFlavorsCount = simpleProducts.filter((p) => !p.available || (p.stock ?? 0) <= 0).length;
+  const totalStockValue = simpleProducts.reduce(
+    (acc, p) => acc + Math.max(0, p.stock ?? 0) * p.price,
+    0
+  );
+
+  const mergedStockLogs = mergeStockLogsWithOrders(stockLogs, ordersToShowInAdmin);
+  const totalEnteredUnits = mergedStockLogs
+    .filter((l) => l.direction === 'in')
+    .reduce((acc, l) => acc + l.totalUnits, 0);
+  const totalExitedUnits = mergedStockLogs
+    .filter((l) => l.direction === 'out')
+    .reduce((acc, l) => acc + l.totalUnits, 0);
+  const filteredStockLogs =
+    stockLogFilter === 'all'
+      ? mergedStockLogs
+      : mergedStockLogs.filter((l) => l.direction === stockLogFilter);
+
+  const showPushPromptBanner = pushPermission === 'default' || (isIos && !isStandalone);
+
+  const renderPushBanner = () => {
+    if (!showPushPromptBanner) return null;
+    const needsIosInstall = isIos && !isStandalone;
+    return (
+      <div className="bg-rose-50 border border-rose-200 rounded-3xl p-3.5 flex items-center justify-between gap-3">
+        <div className="text-xs text-rose-900">
+          <p className="font-bold">Receber alertas do pedido no aparelho?</p>
+          <p className="text-rose-700">
+            {needsIosInstall
+              ? 'No iPhone/iPad, instale o app na Tela de Início para ativar as notificações.'
+              : 'Avisamos em tempo real quando seu pedido for confirmado e sair para entrega.'}
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={enablingPush}
+          onClick={needsIosInstall ? () => setShowIosInstallHelp(true) : () => void handleEnablePush('guest')}
+          className="bg-rose-500 hover:bg-rose-600 disabled:opacity-50 text-white font-bold text-xs px-3.5 py-2 rounded-full shrink-0 flex items-center gap-1.5"
+        >
+          <Bell className="w-3.5 h-3.5" />
+          <span>{needsIosInstall ? 'Como ativar' : enablingPush ? 'Ativando...' : 'Ativar'}</span>
+        </button>
+      </div>
+    );
+  };
 
   const renderAdminOrder = (order: Order) => (
     <div
@@ -951,10 +1228,10 @@ export function App() {
       {/* Header Estilo Marketplace */}
       <header className="sticky top-0 z-30 bg-gradient-to-r from-rose-500 via-pink-500 to-orange-500 text-white shadow-md rounded-b-3xl">
         <div className="max-w-4xl mx-auto px-4 pt-4 pb-5">
-          <div className="flex items-center justify-between mb-3">
+          <div className="flex items-start justify-between gap-2 mb-3">
             <div
               onClick={() => setActiveTab('shop')}
-              className="flex items-center gap-2.5 cursor-pointer"
+              className="flex items-center gap-2.5 cursor-pointer min-w-0 flex-1"
             >
               <img
                 src="/logo-sonho-realizado.png"
@@ -963,68 +1240,70 @@ export function App() {
                 height={48}
                 className="h-12 w-auto shrink-0 drop-shadow-md"
               />
-              <div>
-                <h1 className="font-extrabold text-lg leading-tight tracking-tight">
+              <div className="min-w-0">
+                <h1 className="font-extrabold text-base sm:text-lg leading-tight tracking-tight">
                   <span className="sr-only"></span>Dindins Gourmet | Sonho Realizado
                 </h1>
-                <p className="text-xs text-pink-100 flex items-center gap-1">
-                  <MapPin className="w-3 h-3" /> Saída: Cond. Bosque Tropical, Muçumago, João Pessoa/PB
+                <p className="text-[11px] sm:text-xs text-pink-100 flex items-start gap-1 mt-0.5 leading-snug">
+                  <MapPin className="w-3 h-3 shrink-0 mt-0.5" />
+                  <span>Saída: Cond. Bosque Tropical, Muçumago, João Pessoa/PB</span>
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-col items-center gap-1.5 shrink-0">
+              <div className="flex items-center gap-2">
+                {/* WhatsApp da loja */}
+                <a
+                  href={STORE_WHATSAPP_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="bg-white/15 backdrop-blur-md p-2 rounded-full border border-white/20 active:scale-95 transition-all"
+                  aria-label="Falar com a loja no WhatsApp"
+                  title="Falar com a loja no WhatsApp"
+                >
+                  <WhatsAppIcon className="w-4 h-4" />
+                </a>
+
+                <button
+                  type="button"
+                  onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+                  className="bg-white/15 backdrop-blur-md p-2 rounded-full border border-white/20 active:scale-95 transition-all"
+                  aria-label={theme === 'dark' ? 'Ativar tema claro' : 'Ativar tema escuro'}
+                >
+                  {theme === 'dark' ? (
+                    <Sun className="w-4 h-4 text-yellow-200" />
+                  ) : (
+                    <Moon className="w-4 h-4" />
+                  )}
+                </button>
+
+                {/* Ícone discreto de usuário para acesso direto ao login/painel Admin */}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('admin')}
+                  className={`p-2 rounded-full border transition-all active:scale-95 ${adminUnlocked
+                    ? 'bg-emerald-500/90 border-emerald-200 text-white'
+                    : 'bg-white/15 backdrop-blur-md border-white/20 text-white hover:bg-white/25'
+                    }`}
+                  aria-label="Área do Administrador"
+                  title="Acesso Administrativo"
+                >
+                  <UserIcon className="w-4 h-4" />
+                </button>
+              </div>
+
               {showInstallButton && (
                 <button
                   type="button"
                   onClick={handleInstallApp}
-                  className="bg-white text-rose-600 font-bold text-xs px-2.5 py-1.5 rounded-full shadow-xs flex items-center gap-1 active:scale-95 transition-all"
+                  className="bg-white text-rose-600 font-bold text-[11px] sm:text-xs px-2.5 py-1 rounded-full shadow-xs flex items-center justify-center gap-1 whitespace-nowrap active:scale-95 transition-all"
                   title="Instalar aplicativo no celular"
                 >
-                  <Download className="w-3.5 h-3.5" />
+                  <Download className="w-3.5 h-3.5 shrink-0" />
                   <span>Instalar App</span>
                 </button>
               )}
-
-              {/* WhatsApp da loja */}
-              <a
-                href={STORE_WHATSAPP_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="bg-white/15 backdrop-blur-md p-2 rounded-full border border-white/20 active:scale-95 transition-all"
-                aria-label="Falar com a loja no WhatsApp"
-                title="Falar com a loja no WhatsApp"
-              >
-                <WhatsAppIcon className="w-4 h-4" />
-              </a>
-
-              <button
-                type="button"
-                onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-                className="bg-white/15 backdrop-blur-md p-2 rounded-full border border-white/20 active:scale-95 transition-all"
-                aria-label={theme === 'dark' ? 'Ativar tema claro' : 'Ativar tema escuro'}
-              >
-                {theme === 'dark' ? (
-                  <Sun className="w-4 h-4 text-yellow-200" />
-                ) : (
-                  <Moon className="w-4 h-4" />
-                )}
-              </button>
-
-              {/* Ícone discreto de usuário para acesso direto ao login/painel Admin */}
-              <button
-                type="button"
-                onClick={() => setActiveTab('admin')}
-                className={`p-2 rounded-full border transition-all active:scale-95 ${
-                  adminUnlocked
-                    ? 'bg-emerald-500/90 border-emerald-200 text-white'
-                    : 'bg-white/15 backdrop-blur-md border-white/20 text-white hover:bg-white/25'
-                }`}
-                aria-label="Área do Administrador"
-                title="Acesso Administrativo"
-              >
-                <UserIcon className="w-4 h-4" />
-              </button>
             </div>
           </div>
 
@@ -1065,14 +1344,20 @@ export function App() {
               <Truck className="w-10 h-10 text-orange-500 shrink-0" />
             </div>
 
+            {renderPushBanner()}
+
             {/* Botão para abrir a central de erros e feedbacks */}
-            <div className="flex justify-center pt-1">
+            <div className="w-full flex justify-center pt-1">
               <button
                 type="button"
                 onClick={() => setIsFeedbackOpen(true)}
-                className="inline-flex items-center gap-2 bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 font-bold text-xs px-4 py-2.5 rounded-full shadow-xs active:scale-95 transition-all"
+                className="mx-auto inline-flex flex-col items-center justify-center text-center leading-snug bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 font-bold text-xs px-5 py-2 rounded-full shadow-xs active:scale-95 transition-all"
               >
-                <span>Identificou algum erro?, nos informe</span>
+                <span className="block w-full text-center">
+                  Tem algo de errado?
+                  <br />
+                  Informe aqui.
+                </span>
               </button>
             </div>
 
@@ -1097,12 +1382,17 @@ export function App() {
                     key={product.id}
                     className="bg-white rounded-3xl overflow-hidden shadow-sm border border-slate-100 flex flex-col justify-between hover:shadow-md transition-shadow"
                   >
-                    <div>
-                      <div className="relative h-36 bg-slate-100">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedProductId(product.id)}
+                      aria-label={`Ver detalhes de ${product.name}`}
+                      className="w-full text-left flex-1 flex flex-col cursor-pointer group focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-400 rounded-t-3xl"
+                    >
+                      <div className="relative h-36 w-full bg-slate-100 overflow-hidden">
                         <img
                           src={product.image}
                           alt={product.name}
-                          className={`w-full h-full object-cover ${soldOut ? 'grayscale opacity-60' : ''}`}
+                          className={`w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 ${soldOut ? 'grayscale opacity-60' : ''}`}
                         />
                         {soldOut && (
                           <span className="absolute bottom-2.5 left-2.5 bg-slate-800 text-white text-[10px] font-bold px-2.5 py-0.5 rounded-full shadow">
@@ -1120,7 +1410,7 @@ export function App() {
                           </span>
                         )}
                       </div>
-                      <div className="p-3">
+                      <div className="p-3 w-full">
                         <h3 className="font-bold text-slate-800 text-sm line-clamp-1">
                           {product.name}
                         </h3>
@@ -1133,7 +1423,7 @@ export function App() {
                           </p>
                         )}
                       </div>
-                    </div>
+                    </button>
 
                     <div className="px-3 pb-3 pt-1 flex items-center justify-between">
                       <span className="font-extrabold text-rose-600 text-base">
@@ -1219,7 +1509,7 @@ export function App() {
                         <span className="text-xs font-semibold text-rose-500">
                           R$ {(item.product.price * item.quantity).toFixed(2).replace('.', ',')}
                         </span>
-                        {item.quantity > stockOf(item.product.id) && (
+                        {!submittingOrder && item.quantity > stockOf(item.product.id) && (
                           <span className="block text-xs text-rose-600 font-semibold mt-0.5">
                             {stockOf(item.product.id) <= 0
                               ? OUT_OF_STOCK_MSG
@@ -1230,8 +1520,9 @@ export function App() {
                       <div className="flex items-center gap-2 bg-slate-100 rounded-full px-2.5 py-1">
                         <button
                           type="button"
+                          disabled={submittingOrder}
                           onClick={() => updateQuantity(item.product.id, -1)}
-                          className="text-slate-600"
+                          className="text-slate-600 disabled:opacity-40"
                         >
                           {item.quantity === 1 ? (
                             <Trash2 className="w-3.5 h-3.5 text-rose-500" />
@@ -1242,8 +1533,9 @@ export function App() {
                         <span className="text-xs font-bold">{item.quantity}</span>
                         <button
                           type="button"
+                          disabled={submittingOrder}
                           onClick={() => updateQuantity(item.product.id, 1)}
-                          className="text-slate-600"
+                          className="text-slate-600 disabled:opacity-40"
                         >
                           <Plus className="w-3.5 h-3.5" />
                         </button>
@@ -1392,11 +1684,10 @@ export function App() {
                     <button
                       type="button"
                       onClick={() => setPaymentMethod('pix')}
-                      className={`p-3 rounded-2xl border text-center flex flex-col items-center gap-1.5 transition-all ${
-                        paymentMethod === 'pix'
-                          ? 'border-rose-500 bg-rose-50 text-rose-700 font-bold'
-                          : 'border-slate-200 text-slate-600'
-                      }`}
+                      className={`p-3 rounded-2xl border text-center flex flex-col items-center gap-1.5 transition-all ${paymentMethod === 'pix'
+                        ? 'border-rose-500 bg-rose-50 text-rose-700 font-bold'
+                        : 'border-slate-200 text-slate-600'
+                        }`}
                     >
                       <QrCode className="w-5 h-5" />
                       <span className="text-xs">Pix Online</span>
@@ -1405,11 +1696,10 @@ export function App() {
                     <button
                       type="button"
                       onClick={() => setPaymentMethod('credit_card')}
-                      className={`p-3 rounded-2xl border text-center flex flex-col items-center gap-1.5 transition-all ${
-                        paymentMethod === 'credit_card'
-                          ? 'border-rose-500 bg-rose-50 text-rose-700 font-bold'
-                          : 'border-slate-200 text-slate-600'
-                      }`}
+                      className={`p-3 rounded-2xl border text-center flex flex-col items-center gap-1.5 transition-all ${paymentMethod === 'credit_card'
+                        ? 'border-rose-500 bg-rose-50 text-rose-700 font-bold'
+                        : 'border-slate-200 text-slate-600'
+                        }`}
                     >
                       <CreditCard className="w-5 h-5" />
                       <span className="text-xs">Cartão</span>
@@ -1418,11 +1708,10 @@ export function App() {
                     <button
                       type="button"
                       onClick={() => setPaymentMethod('cash')}
-                      className={`p-3 rounded-2xl border text-center flex flex-col items-center gap-1.5 transition-all ${
-                        paymentMethod === 'cash'
-                          ? 'border-rose-500 bg-rose-50 text-rose-700 font-bold'
-                          : 'border-slate-200 text-slate-600'
-                      }`}
+                      className={`p-3 rounded-2xl border text-center flex flex-col items-center gap-1.5 transition-all ${paymentMethod === 'cash'
+                        ? 'border-rose-500 bg-rose-50 text-rose-700 font-bold'
+                        : 'border-slate-200 text-slate-600'
+                        }`}
                     >
                       <Banknote className="w-5 h-5" />
                       <span className="text-xs">Dinheiro</span>
@@ -1446,7 +1735,7 @@ export function App() {
                   )}
                 </div>
 
-                {!cartProblem.ok && (
+                {!submittingOrder && cartProblem.ok === false && (
                   <p className="text-xs text-rose-600 font-semibold text-center">{cartProblem.message}</p>
                 )}
                 {checkoutError && (
@@ -1485,8 +1774,8 @@ export function App() {
                       {submittingOrder
                         ? 'Gerando pagamento...'
                         : paymentMethod === 'cash'
-                        ? 'Finalizar Pedido'
-                        : 'Ir para Pagamento InfinitePay'}
+                          ? 'Finalizar Pedido'
+                          : 'Ir para Pagamento InfinitePay'}
                     </span>
                     <ChevronRight className="w-4 h-4" />
                   </button>
@@ -1503,22 +1792,7 @@ export function App() {
               <Clock className="w-5 h-5 text-rose-500" /> Meus Pedidos
             </h2>
 
-            {pushPermission === 'default' && (
-              <div className="bg-rose-50 border border-rose-200 rounded-3xl p-3.5 flex items-center justify-between gap-3">
-                <div className="text-xs text-rose-900">
-                  <p className="font-bold">Receber alertas no celular?</p>
-                  <p className="text-rose-700">Avisamos em tempo real quando seu pedido sair para entrega.</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleEnablePush}
-                  className="bg-rose-500 hover:bg-rose-600 text-white font-bold text-xs px-3.5 py-2 rounded-full shrink-0 flex items-center gap-1.5"
-                >
-                  <Bell className="w-3.5 h-3.5" />
-                  <span>Ativar</span>
-                </button>
-              </div>
-            )}
+            {renderPushBanner()}
 
             {activeGuestOrders.length === 0 ? (
               <div className="bg-white rounded-3xl p-8 text-center border border-slate-100">
@@ -1550,13 +1824,12 @@ export function App() {
                         <p className="text-xs text-slate-400">Hoje às {order.createdAt}</p>
                       </div>
                       <span
-                        className={`font-bold text-xs px-3 py-1 rounded-full ${
-                          isWaitingPayment
-                            ? 'bg-amber-100 text-amber-800'
-                            : isExpired
+                        className={`font-bold text-xs px-3 py-1 rounded-full ${isWaitingPayment
+                          ? 'bg-amber-100 text-amber-800'
+                          : isExpired
                             ? 'bg-slate-200 text-slate-600'
                             : 'bg-rose-100 text-rose-700'
-                        }`}
+                          }`}
                       >
                         {order.status}
                       </span>
@@ -1624,11 +1897,10 @@ export function App() {
                           return (
                             <div key={step} className="flex flex-col items-center gap-1">
                               <div
-                                className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold ${
-                                  active
-                                    ? 'bg-emerald-500 text-white'
-                                    : 'bg-slate-100 text-slate-400'
-                                }`}
+                                className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold ${active
+                                  ? 'bg-emerald-500 text-white'
+                                  : 'bg-slate-100 text-slate-400'
+                                  }`}
                               >
                                 {idx < currentStepIndex ? (
                                   <CheckCircle2 className="w-4 h-4" />
@@ -1637,9 +1909,8 @@ export function App() {
                                 )}
                               </div>
                               <span
-                                className={`text-[10px] leading-tight ${
-                                  active ? 'font-bold text-slate-700' : 'text-slate-400'
-                                }`}
+                                className={`text-[10px] leading-tight ${active ? 'font-bold text-slate-700' : 'text-slate-400'
+                                  }`}
                               >
                                 {step}
                               </span>
@@ -1695,20 +1966,19 @@ export function App() {
                           <p className="text-xs text-slate-400">
                             {order.createdAtTimestamp
                               ? new Date(order.createdAtTimestamp).toLocaleString('pt-BR', {
-                                  day: '2-digit',
-                                  month: '2-digit',
-                                  hour: '2-digit',
-                                  minute: '2-digit',
-                                })
+                                day: '2-digit',
+                                month: '2-digit',
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })
                               : order.createdAt}
                           </p>
                         </div>
                         <span
-                          className={`font-bold text-xs px-3 py-1 rounded-full ${
-                            order.status === 'Entregue'
-                              ? 'bg-emerald-100 text-emerald-700'
-                              : 'bg-slate-200 text-slate-600'
-                          }`}
+                          className={`font-bold text-xs px-3 py-1 rounded-full ${order.status === 'Entregue'
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : 'bg-slate-200 text-slate-600'
+                            }`}
                         >
                           {order.status}
                         </span>
@@ -1764,7 +2034,7 @@ export function App() {
             >
               Entrar
             </button>
-            <button type="button" onClick={exitAdmin} className="w-full text-xs text-slate-400">
+            <button type="button" onClick={() => void exitAdmin()} className="w-full text-xs text-slate-400">
               Voltar para a loja
             </button>
           </form>
@@ -1783,30 +2053,85 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => setAdminSection('orders')}
-                  className={`px-3 py-1.5 rounded-full text-xs font-semibold ${
-                    adminSection === 'orders' ? 'bg-emerald-500 text-white' : 'bg-white/10'
-                  }`}
+                  className={`px-3 py-1.5 rounded-full text-xs font-semibold ${adminSection === 'orders' ? 'bg-emerald-500 text-white' : 'bg-white/10'
+                    }`}
                 >
                   Pedidos ({ordersToShowInAdmin.length})
                 </button>
                 <button
                   type="button"
                   onClick={() => setAdminSection('products')}
-                  className={`px-3 py-1.5 rounded-full text-xs font-semibold ${
-                    adminSection === 'products' ? 'bg-emerald-500 text-white' : 'bg-white/10'
-                  }`}
+                  className={`px-3 py-1.5 rounded-full text-xs font-semibold ${adminSection === 'products' ? 'bg-emerald-500 text-white' : 'bg-white/10'
+                    }`}
                 >
                   Produtos ({products.length})
                 </button>
                 <button
                   type="button"
-                  onClick={exitAdmin}
+                  onClick={() => setAdminSection('accounting')}
+                  className={`px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 ${adminSection === 'accounting' ? 'bg-emerald-500 text-white' : 'bg-white/10'
+                    }`}
+                >
+                  <ClipboardList className="w-3.5 h-3.5" />
+                  <span>Contabilidade</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void exitAdmin()}
                   className="ml-auto text-xs bg-white/10 hover:bg-white/20 px-3 py-1.5 rounded-full"
                 >
                   Sair
                 </button>
               </div>
             </div>
+
+            {(isPushSupported() || (isIos && !isStandalone)) && (
+              <div
+                className={`rounded-3xl p-3.5 border flex items-center justify-between gap-3 ${
+                  pushPermission === 'granted'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : pushPermission === 'denied'
+                      ? 'bg-amber-50 border-amber-200 text-amber-900'
+                      : 'bg-rose-50 border-rose-200 text-rose-900'
+                }`}
+              >
+                <div className="text-xs">
+                  <p className="font-bold flex items-center gap-1.5">
+                    <Bell className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {pushPermission === 'granted'
+                        ? 'Alertas push do administrador ativos'
+                        : pushPermission === 'denied'
+                          ? 'Notificações bloqueadas no navegador'
+                          : 'Ativar alertas push do administrador?'}
+                    </span>
+                  </p>
+                  <p className="opacity-85 mt-0.5">
+                    {pushPermission === 'granted'
+                      ? 'Apenas este aparelho de administrador receberá avisos de novos pedidos e feedbacks.'
+                      : pushPermission === 'denied'
+                        ? 'Libere as notificações nas configurações do navegador para receber alertas de novos pedidos e feedbacks.'
+                        : isIos && !isStandalone
+                          ? 'No iPhone/iPad, instale o app na Tela de Início para receber alertas de novos pedidos e feedbacks.'
+                          : 'Receba no aparelho sempre que houver um novo pedido ou feedback.'}
+                  </p>
+                </div>
+                {pushPermission !== 'granted' && pushPermission !== 'denied' && (
+                  <button
+                    type="button"
+                    disabled={enablingPush}
+                    onClick={
+                      isIos && !isStandalone
+                        ? () => setShowIosInstallHelp(true)
+                        : () => void handleEnablePush('admin')
+                    }
+                    className="bg-rose-500 hover:bg-rose-600 disabled:opacity-50 text-white font-bold text-xs px-3.5 py-2 rounded-full shrink-0"
+                  >
+                    {isIos && !isStandalone ? 'Como ativar' : enablingPush ? 'Ativando...' : 'Ativar'}
+                  </button>
+                )}
+              </div>
+            )}
 
             {adminMessage && (
               <p className="text-xs text-center font-semibold text-emerald-600">{adminMessage}</p>
@@ -1932,6 +2257,227 @@ export function App() {
                 {showAdminFinished && adminFinishedOrders.map(renderAdminOrder)}
               </div>
             )}
+
+            {adminSection === 'accounting' && (
+              <div className="space-y-4">
+                {/* Resumo da Contagem de Dindins + Botão para Log de Entrada e Saída */}
+                <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-200 space-y-3">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <p className="text-[11px] font-bold uppercase tracking-wide text-slate-400">
+                        Contagem Total de Dindins
+                      </p>
+                      <div className="flex items-baseline gap-2">
+                        <span className="text-3xl font-extrabold text-rose-600">
+                          {totalDindinsInStock}
+                        </span>
+                        <span className="text-xs font-bold text-slate-700">
+                          {totalDindinsInStock === 1 ? 'dindin em estoque' : 'dindins em estoque'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-500">
+                        {inStockFlavorsCount} sabor(es) disponíveis · {outOfStockFlavorsCount} esgotado(s) · Valor em estoque:{' '}
+                        <strong className="text-slate-700">
+                          R$ {totalStockValue.toFixed(2).replace('.', ',')}
+                        </strong>
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !showAccountingLog;
+                        setShowAccountingLog(next);
+                        if (next) void loadStockLogs();
+                      }}
+                      className={`px-4 py-2.5 rounded-full text-xs font-bold inline-flex items-center gap-1.5 transition-all active:scale-95 ${
+                        showAccountingLog
+                          ? 'bg-emerald-600 text-white shadow-sm'
+                          : 'bg-slate-800 hover:bg-slate-900 text-white shadow-xs'
+                      }`}
+                    >
+                      <ClipboardList className="w-4 h-4 shrink-0" />
+                      <span>
+                        {showAccountingLog
+                          ? `Ocultar Log de Entrada e Saída (${mergedStockLogs.length})`
+                          : `Log de Entrada e Saída (${mergedStockLogs.length})`}
+                      </span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-2.5">
+                      <p className="text-[11px] font-semibold text-emerald-700">Total de Entradas</p>
+                      <p className="text-base font-extrabold text-emerald-800">
+                        +{totalEnteredUnits} un.
+                      </p>
+                    </div>
+                    <div className="bg-rose-50 border border-rose-200 rounded-2xl p-2.5">
+                      <p className="text-[11px] font-semibold text-rose-600">Total de Saídas</p>
+                      <p className="text-base font-extrabold text-rose-700">
+                        -{totalExitedUnits} un.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {showAccountingLog && (
+                  <>
+                    <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-200 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <h3 className="font-extrabold text-sm text-slate-800 flex items-center gap-1.5">
+                            <ClipboardList className="w-4 h-4 text-rose-500" />
+                            <span>Log de Entrada e Saída de Dindin</span>
+                          </h3>
+                          <p className="text-xs text-slate-500">
+                            Histórico de movimentações, custos e frete por operação
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void loadStockLogs()}
+                          disabled={loadingStockLogs}
+                          className="bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs px-3 py-1.5 rounded-full inline-flex items-center gap-1 disabled:opacity-50"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${loadingStockLogs ? 'animate-spin' : ''}`} />
+                          <span>{loadingStockLogs ? 'Atualizando...' : 'Atualizar'}</span>
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setStockLogFilter('all')}
+                          className={`px-3 py-1.5 rounded-full text-xs font-semibold ${
+                            stockLogFilter === 'all'
+                              ? 'bg-slate-800 text-white'
+                              : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          Todos ({mergedStockLogs.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setStockLogFilter('in')}
+                          className={`px-3 py-1.5 rounded-full text-xs font-semibold ${
+                            stockLogFilter === 'in'
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          Entradas ({mergedStockLogs.filter((l) => l.direction === 'in').length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setStockLogFilter('out')}
+                          className={`px-3 py-1.5 rounded-full text-xs font-semibold ${
+                            stockLogFilter === 'out'
+                              ? 'bg-rose-600 text-white'
+                              : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          Saídas ({mergedStockLogs.filter((l) => l.direction === 'out').length})
+                        </button>
+                      </div>
+                    </div>
+
+                    {loadingStockLogs && mergedStockLogs.length === 0 ? (
+                      <p className="text-center text-sm text-slate-500 py-6">Carregando log...</p>
+                    ) : filteredStockLogs.length === 0 ? (
+                      <p className="text-center text-sm text-slate-500 py-6">
+                        Nenhuma movimentação encontrada para este filtro.
+                      </p>
+                    ) : (
+                      filteredStockLogs.map((log) => {
+                        const isEntry = log.direction === 'in';
+                        return (
+                          <div
+                            key={log.id}
+                            className="bg-white rounded-3xl p-4 shadow-sm border border-slate-200 space-y-2.5"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="space-y-0.5">
+                                <span
+                                  className={`inline-flex items-center gap-1 text-[11px] font-extrabold px-2.5 py-0.5 rounded-full ${
+                                    isEntry
+                                      ? 'bg-emerald-100 text-emerald-700'
+                                      : 'bg-rose-100 text-rose-700'
+                                  }`}
+                                >
+                                  {isEntry ? (
+                                    <ArrowDownLeft className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <ArrowUpRight className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>
+                                    {isEntry ? `ENTRADA (+${log.totalUnits})` : `SAÍDA (-${log.totalUnits})`}
+                                  </span>
+                                </span>
+                                <h4 className="font-bold text-sm text-slate-800 pt-1">
+                                  {log.reasonLabel}
+                                </h4>
+                                <p className="text-[11px] text-slate-400">
+                                  {log.createdAt || 'Data não informada'}
+                                  {log.orderId ? ` · Pedido ${log.orderId}` : ''}
+                                  {log.customerName ? ` · Cliente: ${log.customerName}` : ''}
+                                  {log.orderStatus ? ` · Status: ${log.orderStatus}` : ''}
+                                </p>
+                              </div>
+
+                              <div className="text-right shrink-0">
+                                <span className="block text-[10px] font-semibold uppercase text-slate-400">
+                                  Valor total
+                                </span>
+                                <span
+                                  className={`font-extrabold text-sm ${
+                                    isEntry ? 'text-emerald-700' : 'text-rose-600'
+                                  }`}
+                                >
+                                  R$ {log.totalCost.toFixed(2).replace('.', ',')}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="bg-slate-50 rounded-2xl p-2.5 text-xs space-y-1">
+                              {log.items.map((item, idx) => (
+                                <div
+                                  key={`${log.id}-${item.productId || item.productName}-${idx}`}
+                                  className="flex justify-between gap-2"
+                                >
+                                  <span className="text-slate-700">
+                                    {item.quantity}x {item.productName}
+                                  </span>
+                                  <span className="font-semibold text-slate-800 shrink-0">
+                                    R$ {item.lineTotal.toFixed(2).replace('.', ',')}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs border-t border-slate-100">
+                              <span className="text-slate-600">
+                                Dindins:{' '}
+                                <strong className="text-slate-800">
+                                  R$ {log.itemsSubtotal.toFixed(2).replace('.', ',')}
+                                </strong>
+                              </span>
+                              <span
+                                className={`font-semibold ${
+                                  log.hasShipping ? 'text-amber-700' : 'text-slate-500'
+                                }`}
+                              >
+                                Frete: {log.shippingNote}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -1942,6 +2488,153 @@ export function App() {
         </div>
       </main>
 
+      {/* Modal de detalhes do produto */}
+      {selectedProduct && (() => {
+        const modalQty = getProductQty(selectedProduct.id);
+        const modalStock = stockOf(selectedProduct.id);
+        const modalSoldOut = modalStock <= 0 || !selectedProduct.available;
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+            onClick={() => setSelectedProductId(null)}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="product-modal-title"
+          >
+            <div
+              className="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full overflow-hidden shadow-2xl max-h-[90vh] flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="relative h-56 sm:h-64 bg-slate-100 shrink-0">
+                <img
+                  src={selectedProduct.image}
+                  alt={selectedProduct.name}
+                  className={`w-full h-full object-cover ${modalSoldOut ? 'grayscale opacity-60' : ''}`}
+                />
+                <button
+                  type="button"
+                  onClick={() => setSelectedProductId(null)}
+                  aria-label="Fechar detalhes do produto"
+                  className="absolute top-3 right-3 bg-white hover:bg-slate-100 text-slate-800 p-2 rounded-full shadow-md transition-colors"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+                {selectedProduct.badge && (
+                  <span className="absolute top-3 left-3 bg-rose-500 text-white text-xs font-bold px-3 py-1 rounded-full shadow">
+                    {selectedProduct.badge}
+                  </span>
+                )}
+                {modalSoldOut ? (
+                  <span className="absolute bottom-3 left-3 bg-slate-800 text-white text-xs font-bold px-3 py-1 rounded-full shadow">
+                    Esgotado
+                  </span>
+                ) : modalStock <= 5 ? (
+                  <span className="absolute bottom-3 left-3 bg-amber-500 text-white text-xs font-bold px-3 py-1 rounded-full shadow">
+                    Últimas {modalStock} unidades
+                  </span>
+                ) : null}
+              </div>
+
+              <div className="p-5 space-y-4 overflow-y-auto">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    {selectedProduct.category && (
+                      <span className="text-[11px] font-bold uppercase tracking-wide text-rose-500">
+                        {selectedProduct.category}
+                      </span>
+                    )}
+                    <h3
+                      id="product-modal-title"
+                      className="font-extrabold text-lg text-slate-800 leading-snug"
+                    >
+                      {selectedProduct.name}
+                    </h3>
+                  </div>
+                  <span className="font-extrabold text-xl text-rose-600 shrink-0">
+                    R$ {selectedProduct.price.toFixed(2).replace('.', ',')}
+                  </span>
+                </div>
+
+                <p className="text-sm text-slate-600 leading-relaxed whitespace-pre-line">
+                  {selectedProduct.description || 'Sem descrição detalhada.'}
+                </p>
+
+                {isCombo(selectedProduct) && (
+                  <div className="bg-rose-50 border border-rose-200 rounded-2xl p-3">
+                    <p className="text-xs font-bold text-rose-700 mb-0.5">Itens do combo</p>
+                    <p className="text-xs text-rose-600 leading-relaxed">
+                      {comboIncludes(selectedProduct, products)}
+                    </p>
+                  </div>
+                )}
+
+                {!modalSoldOut && (
+                  <p className="text-xs text-slate-500">
+                    Disponível em estoque: <strong>{modalStock}</strong>{' '}
+                    {modalStock === 1 ? 'unidade' : 'unidades'}
+                  </p>
+                )}
+
+                <div className="pt-2 border-t border-slate-100">
+                  {modalSoldOut ? (
+                    <button
+                      type="button"
+                      onClick={() => addToCart(selectedProduct)}
+                      className="w-full bg-slate-200 text-slate-500 font-bold py-3.5 rounded-full text-sm"
+                    >
+                      Produto esgotado
+                    </button>
+                  ) : modalQty === 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => addToCart(selectedProduct)}
+                      className="w-full bg-gradient-to-r from-rose-500 to-orange-500 hover:opacity-95 active:scale-[0.99] text-white font-bold py-3.5 rounded-full shadow-lg shadow-rose-200 flex items-center justify-center gap-2 text-sm transition-all"
+                    >
+                      <ShoppingBag className="w-4 h-4" />
+                      <span>Adicionar ao carrinho</span>
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-3 bg-rose-50 border border-rose-200 rounded-full px-4 py-2.5">
+                        <button
+                          type="button"
+                          onClick={() => updateQuantity(selectedProduct.id, -1)}
+                          aria-label="Remover uma unidade"
+                          className="text-rose-600 hover:bg-rose-200 rounded-full p-1 transition-colors"
+                        >
+                          <Minus className="w-4 h-4" />
+                        </button>
+                        <span className="text-sm font-extrabold text-rose-700 min-w-[20px] text-center">
+                          {modalQty}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => updateQuantity(selectedProduct.id, 1)}
+                          aria-label="Adicionar uma unidade"
+                          className="text-rose-600 hover:bg-rose-200 rounded-full p-1 transition-colors"
+                        >
+                          <Plus className="w-4 h-4" />
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedProductId(null);
+                          setActiveTab('cart');
+                        }}
+                        className="flex-1 bg-gradient-to-r from-rose-500 to-orange-500 hover:opacity-95 text-white font-bold py-3.5 px-4 rounded-full shadow-lg shadow-rose-200 flex items-center justify-center gap-1.5 text-sm transition-all"
+                      >
+                        <ShoppingBag className="w-4 h-4" />
+                        <span>Ver carrinho</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
       {/* Modal de instrução de instalação no iPhone/iPad (Safari) */}
       {showIosInstallHelp && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
@@ -2158,7 +2851,7 @@ export function App() {
         </div>
       )}
 
-      {/* Aviso de estoque */}
+      {/* Aviso de estoque / notificações */}
       {stockNotice && (
         <div
           role="alert"
@@ -2193,38 +2886,40 @@ export function App() {
       )}
 
       {/* Barra de Navegação Inferior Fixa */}
-      <nav className="fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 rounded-t-3xl shadow-lg">
-        <div className="max-w-4xl mx-auto flex justify-around py-2.5">
+      <nav className="fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 rounded-t-3xl shadow-lg overflow-hidden">
+        <div className="max-w-4xl mx-auto grid grid-cols-3">
           <button
+            type="button"
             onClick={() => setActiveTab('shop')}
-            className={`flex flex-col items-center gap-1 text-xs font-semibold ${
-              activeTab === 'shop' ? 'text-rose-500' : 'text-slate-400'
-            }`}
+            className={`w-full py-2.5 px-2 flex flex-col items-center justify-center gap-1 text-xs font-semibold cursor-pointer transition-colors hover:bg-slate-100/70 active:bg-slate-100 dark:hover:bg-slate-700/40 dark:active:bg-slate-700/60 ${activeTab === 'shop' ? 'text-rose-500' : 'text-slate-400'
+              }`}
           >
             <Store className="w-5 h-5" />
             <span>Início</span>
           </button>
 
           <button
+            type="button"
             onClick={() => setActiveTab('cart')}
-            className={`relative flex flex-col items-center gap-1 text-xs font-semibold ${
-              activeTab === 'cart' ? 'text-rose-500' : 'text-slate-400'
-            }`}
+            className={`w-full py-2.5 px-2 flex flex-col items-center justify-center gap-1 text-xs font-semibold cursor-pointer transition-colors hover:bg-slate-100/70 active:bg-slate-100 dark:hover:bg-slate-700/40 dark:active:bg-slate-700/60 ${activeTab === 'cart' ? 'text-rose-500' : 'text-slate-400'
+              }`}
           >
-            <ShoppingBag className="w-5 h-5" />
-            {totalItems > 0 && (
-              <span className="absolute -top-1 right-1 bg-rose-500 text-white text-[10px] font-bold w-4 h-4 rounded-full flex items-center justify-center">
-                {totalItems}
-              </span>
-            )}
+            <span className="relative inline-flex">
+              <ShoppingBag className="w-5 h-5" />
+              {totalItems > 0 && (
+                <span className="absolute -top-1.5 -right-2 bg-rose-500 text-white text-[10px] font-bold min-w-[16px] h-4 px-1 rounded-full flex items-center justify-center">
+                  {totalItems}
+                </span>
+              )}
+            </span>
             <span>Carrinho</span>
           </button>
 
           <button
+            type="button"
             onClick={() => setActiveTab('orders')}
-            className={`flex flex-col items-center gap-1 text-xs font-semibold ${
-              activeTab === 'orders' ? 'text-rose-500' : 'text-slate-400'
-            }`}
+            className={`w-full py-2.5 px-2 flex flex-col items-center justify-center gap-1 text-xs font-semibold cursor-pointer transition-colors hover:bg-slate-100/70 active:bg-slate-100 dark:hover:bg-slate-700/40 dark:active:bg-slate-700/60 ${activeTab === 'orders' ? 'text-rose-500' : 'text-slate-400'
+              }`}
           >
             <Package className="w-5 h-5" />
             <span>Pedidos</span>

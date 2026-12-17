@@ -1,5 +1,6 @@
-import webpush from 'web-push';
+import { sendNotification, setVapidDetails } from 'web-push';
 import { getDb } from './_lib.js';
+import { money } from './_messages.js';
 
 const PUBLIC_KEY = (process.env.VITE_VAPID_PUBLIC_KEY || process.env.VAPID_PUBLIC_KEY || '').trim();
 const PRIVATE_KEY = (process.env.VAPID_PRIVATE_KEY || '').trim();
@@ -9,9 +10,30 @@ let configured = false;
 function ensureVapid() {
   if (configured) return true;
   if (!PUBLIC_KEY || !PRIVATE_KEY) return false;
-  webpush.setVapidDetails(SUBJECT, PUBLIC_KEY, PRIVATE_KEY);
+  setVapidDetails(SUBJECT, PUBLIC_KEY, PRIVATE_KEY);
   configured = true;
   return true;
+}
+
+async function deliverPushToDocs(docs, payloadObj) {
+  const payload = JSON.stringify(payloadObj);
+  let sent = 0;
+
+  for (const docSnap of docs) {
+    const sub = docSnap.data()?.subscription;
+    if (!sub?.endpoint) continue;
+    try {
+      await sendNotification(sub, payload);
+      sent++;
+    } catch (err) {
+      // Remove assinatura expirada ou revogada pelo usuário
+      if (err?.statusCode === 404 || err?.statusCode === 410) {
+        await docSnap.ref.delete().catch(() => {});
+      }
+    }
+  }
+
+  return sent;
 }
 
 const STATUS_COPY = {
@@ -62,27 +84,88 @@ export async function sendOrderStatusPush(orderId, status) {
 
   if (subsSnap.empty) return { ok: true, sent: 0 };
 
-  const payload = JSON.stringify({
+  const sent = await deliverPushToDocs(subsSnap.docs, {
     title: copy.title,
     body: copy.body(orderId),
     url: '/?tab=orders',
     tag: `order-${orderId}`,
   });
 
-  let sent = 0;
-  for (const docSnap of subsSnap.docs) {
-    const sub = docSnap.data()?.subscription;
-    if (!sub?.endpoint) continue;
-    try {
-      await webpush.sendNotification(sub, payload);
-      sent++;
-    } catch (err) {
-      // Remove assinatura expirada ou revogada pelo usuário
-      if (err?.statusCode === 404 || err?.statusCode === 410) {
-        await docSnap.ref.delete().catch(() => {});
-      }
-    }
-  }
+  return { ok: true, sent };
+}
+
+export async function sendAdminPush({ title, body, url = '/?tab=admin', tag = 'admin-alert' }) {
+  if (!ensureVapid()) return { ok: false, reason: 'vapid_nao_configurado' };
+
+  const db = getDb();
+  const subsSnap = await db
+    .collection('push_subscriptions')
+    .where('isAdmin', '==', true)
+    .get();
+
+  if (subsSnap.empty) return { ok: true, sent: 0 };
+
+  const sent = await deliverPushToDocs(subsSnap.docs, {
+    title,
+    body,
+    url,
+    tag,
+  });
 
   return { ok: true, sent };
+}
+
+export async function sendAdminNewOrderPush(order, { event = 'created' } = {}) {
+  if (!order?.id) return { ok: false, reason: 'pedido_invalido' };
+
+  const customerName = order.customer?.name || 'Cliente';
+  const totalLabel = money(order.total);
+  const payLabel =
+    order.paymentMethod === 'cash'
+      ? `Dinheiro${order.changeFor ? ` (troco p/ ${order.changeFor})` : ''}`
+      : order.paymentMethod === 'pix'
+        ? 'Pix'
+        : 'Cartão';
+
+  let title = `Novo Pedido ${order.id}`;
+  let body = `${customerName} — ${totalLabel} (${payLabel})`;
+
+  if (event === 'paid') {
+    title = `Pagamento Confirmado! ${order.id}`;
+    body = `${customerName} — ${totalLabel} (Pago via ${payLabel}).`;
+  } else if (order.paymentMethod !== 'cash') {
+    title = `Novo Pedido (Aguardando Pagamento) ${order.id}`;
+  } else {
+    title = `Novo Pedido Recebido! ${order.id}`;
+  }
+
+  return sendAdminPush({
+    title,
+    body,
+    url: '/?tab=admin',
+    tag: `admin-order-${order.id}-${event}`,
+  });
+}
+
+export async function sendAdminFeedbackPush({
+  id,
+  name,
+  rating,
+  issues = [],
+  persistent = false,
+}) {
+  const author = name || 'Cliente';
+  const title = persistent
+    ? 'Problema Persistente Confirmado'
+    : `Novo Feedback (${rating ?? '-'}/10)`;
+  const body = persistent
+    ? `Um cliente confirmou que o erro relatado por ${author} ainda está acontecendo.`
+    : `${author}${Array.isArray(issues) && issues.length > 0 ? `: ${issues[0]}` : ' enviou um relatório no site.'}`;
+
+  return sendAdminPush({
+    title,
+    body,
+    url: '/?tab=admin',
+    tag: `admin-feedback-${id || 'novo'}${persistent ? '-vote' : ''}`,
+  });
 }

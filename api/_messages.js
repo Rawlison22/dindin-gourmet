@@ -1,4 +1,4 @@
-// Aviso de pedido novo para a LOJA (email e/ou Telegram). Nada é enviado ao cliente.
+// Aviso de pedido novo e feedbacks para a LOJA (email e/ou Telegram).
 import nodemailer from 'nodemailer';
 
 export function normalizePhone(raw) {
@@ -10,7 +10,32 @@ export function normalizePhone(raw) {
 }
 
 export const money = (n) => `R$ ${Number(n || 0).toFixed(2).replace('.', ',')}`;
-const list = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
+const stripQuotes = (v) => String(v || '').trim().replace(/^["']|["']$/g, '').trim();
+const list = (v) =>
+  stripQuotes(v)
+    .split(/[,;]/)
+    .map((s) => stripQuotes(s))
+    .filter(Boolean);
+
+function getMailConfig() {
+  const user = stripQuotes(process.env.GMAIL_USER);
+  const pass = stripQuotes(process.env.GMAIL_APP_PASSWORD).replace(/\s+/g, '');
+  const notifyEmails = list(process.env.NOTIFY_EMAILS);
+  const feedbackEmail = stripQuotes(process.env.FEEDBACK_EMAIL) || 'luanrawlison22@gmail.com';
+  return { user, pass, notifyEmails, feedbackEmail };
+}
+
+function createMailTransport(user, pass) {
+  return nodemailer.createTransport({
+    host: 'smtp.gmail.com',
+    port: 465,
+    secure: true,
+    auth: { user, pass },
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 15000,
+  });
+}
 
 export function buildAlert(order) {
   const c = order.customer || {};
@@ -22,14 +47,22 @@ export function buildAlert(order) {
     (order.stockShortage
       ? '\n⚠ ESTOQUE INSUFICIENTE para este pedido pago. Reponha ou combine com o cliente.\n'
       : '');
+  const isPaidOnline =
+    order.paymentMethod !== 'cash' &&
+    (Boolean(order.paidVerified) || order.status === 'Pedido Recebido');
   const pay =
     order.paymentMethod === 'cash'
       ? `dinheiro na entrega${order.changeFor ? `, troco para ${order.changeFor}` : ''}`
-      : 'PAGO online (Pix ou cartão)';
+      : isPaidOnline
+        ? 'PAGO online (Pix ou cartão)'
+        : `AGUARDANDO PAGAMENTO online (${order.paymentMethod === 'pix' ? 'Pix' : 'Cartão'}) — não preparar antes da confirmação`;
   const items = (order.items || [])
-    .map((i) => `- ${i.quantity}x ${i.product?.name || 'Item'} (${money((i.product?.price || 0) * i.quantity)})`)
+    .map(
+      (i) =>
+        `- ${i.quantity}x ${i.product?.name || 'Item'} (${money((i.product?.price || 0) * i.quantity)})`
+    )
     .join('\n');
-  const site = (process.env.SITE_URL || '').replace(/\/$/, '');
+  const site = (process.env.SITE_URL || '').trim().replace(/\/$/, '');
 
   const text = [
     `NOVO PEDIDO ${order.id}`,
@@ -49,29 +82,51 @@ export function buildAlert(order) {
     .filter((l) => l !== undefined)
     .join('\n');
 
-  const subject = `Novo pedido ${order.id} - ${money(order.total)}${order.paidAfterExpiry ? ' (CONFERIR PAGAMENTO)' : ''}`;
+  const prefix =
+    order.paymentMethod !== 'cash' && !isPaidOnline
+      ? `Pedido aguardando pagamento ${order.id}`
+      : `Novo pedido ${order.id}`;
+  const subject = `${prefix} - ${money(order.total)}${
+    order.paidAfterExpiry ? ' (CONFERIR PAGAMENTO)' : ''
+  }`;
   return { subject, text };
 }
 
-async function sendEmail({ subject, text }) {
-  const user = process.env.GMAIL_USER;
-  const pass = process.env.GMAIL_APP_PASSWORD;
-  const to = list(process.env.NOTIFY_EMAILS);
-  if (!user || !pass || to.length === 0) return null; // canal não configurado
+export async function sendOrderEmail(order) {
+  const { user, pass, notifyEmails, feedbackEmail } = getMailConfig();
+  const recipients = notifyEmails.length > 0 ? notifyEmails : feedbackEmail ? [feedbackEmail] : [];
+
+  if (!user || !pass || recipients.length === 0) {
+    console.error('[email] Variáveis ausentes:', {
+      hasUser: Boolean(user),
+      hasPass: Boolean(pass),
+      recipientsCount: recipients.length,
+    });
+    return { ok: false, error: 'email_nao_configurado' };
+  }
+
+  const { subject, text } = buildAlert(order);
   try {
-    const transport = nodemailer.createTransport({ service: 'gmail', auth: { user, pass } });
-    await transport.sendMail({ from: `"Sonho Realizado - Pedidos" <${user}>`, to: to.join(', '), subject, text });
+    const transport = createMailTransport(user, pass);
+    await transport.sendMail({
+      from: `"Dindins Gourmet | Sonho Realizado - Pedidos" <${user}>`,
+      to: recipients.join(', '),
+      subject,
+      text,
+    });
     return { ok: true };
   } catch (err) {
-    console.error('email falhou', err instanceof Error ? err.message : err);
-    return { ok: false };
+    console.error('[email] Falha ao enviar e-mail do pedido:', err);
+    return { ok: false, error: err instanceof Error ? err.message : 'falha_smtp' };
   }
 }
 
-async function sendTelegram({ subject, text }) {
-  const token = process.env.TELEGRAM_BOT_TOKEN;
+export async function sendTelegramAlert(order) {
+  const token = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
   const chats = list(process.env.TELEGRAM_CHAT_IDS);
-  if (!token || chats.length === 0) return null; // canal não configurado
+  if (!token || chats.length === 0) return { ok: false, skipped: true, error: 'telegram_nao_configurado' };
+
+  const { subject, text } = buildAlert(order);
   let ok = false;
   for (const chat_id of chats) {
     try {
@@ -82,35 +137,45 @@ async function sendTelegram({ subject, text }) {
         signal: AbortSignal.timeout(8000),
       });
       if (res.ok) ok = true;
-      else console.error('telegram falhou', res.status);
+      else console.error('[telegram] Falhou:', res.status);
     } catch (err) {
-      console.error('telegram erro de rede', err instanceof Error ? err.message : err);
+      console.error('[telegram] Erro de rede:', err instanceof Error ? err.message : err);
     }
   }
-  return { ok };
+  return { ok, error: ok ? undefined : 'telegram_falhou' };
 }
 
-// Sucesso se pelo menos um canal configurado entregou
 export async function sendAlert(order) {
-  const msg = buildAlert(order);
-  const results = (await Promise.all([sendEmail(msg), sendTelegram(msg)])).filter(Boolean);
-  if (results.length === 0) return { ok: false, error: 'nenhum_canal_configurado' };
-  return { ok: results.some((r) => r.ok) };
+  const [emailRes, telegramRes] = await Promise.all([
+    sendOrderEmail(order),
+    sendTelegramAlert(order),
+  ]);
+  const ok = Boolean(emailRes?.ok || telegramRes?.ok);
+  return {
+    ok,
+    emailOk: Boolean(emailRes?.ok),
+    telegramOk: Boolean(telegramRes?.ok),
+    error: ok ? undefined : emailRes?.error || telegramRes?.error || 'falha_envio',
+  };
 }
 
 export async function sendFeedbackEmail({ subject, text, attachments = [] }) {
-  const user = process.env.GMAIL_USER;
-  const pass = process.env.GMAIL_APP_PASSWORD;
-  const fallbackList = list(process.env.NOTIFY_EMAILS);
-  const target = process.env.FEEDBACK_EMAIL || 'luanrawlison22@gmail.com';
-  const recipients = Array.from(new Set([target, ...fallbackList])).filter(Boolean);
+  const { user, pass, notifyEmails, feedbackEmail } = getMailConfig();
+  const recipients = Array.from(new Set([feedbackEmail, ...notifyEmails])).filter(Boolean);
+
   if (!user || !pass || recipients.length === 0) {
+    console.error('[feedback-email] Variáveis ausentes:', {
+      hasUser: Boolean(user),
+      hasPass: Boolean(pass),
+      recipientsCount: recipients.length,
+    });
     return { ok: false, error: 'email_nao_configurado' };
   }
+
   try {
-    const transport = nodemailer.createTransport({ service: 'gmail', auth: { user, pass } });
+    const transport = createMailTransport(user, pass);
     await transport.sendMail({
-      from: `"Sonho Realizado - Feedbacks" <${user}>`,
+      from: `"Dindins Gourmet | Sonho Realizado - Feedbacks" <${user}>`,
       to: recipients.join(', '),
       subject,
       text,
@@ -118,7 +183,7 @@ export async function sendFeedbackEmail({ subject, text, attachments = [] }) {
     });
     return { ok: true };
   } catch (err) {
-    console.error('email feedback falhou', err instanceof Error ? err.message : err);
-    return { ok: false, error: 'falha_envio_email' };
+    console.error('[feedback-email] Falha ao enviar e-mail de feedback:', err);
+    return { ok: false, error: err instanceof Error ? err.message : 'falha_envio_email' };
   }
 }

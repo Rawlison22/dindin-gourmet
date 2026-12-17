@@ -8,6 +8,77 @@ export class OrderError extends Error {
 const PAYMENTS = ['pix', 'credit_card', 'cash'];
 export const PAYMENT_TTL_MS = 15 * 60 * 1000;
 
+const moneyLabel = (n) => `R$ ${Number(n || 0).toFixed(2).replace('.', ',')}`;
+const paymentName = (m) => (m === 'pix' ? 'Pix' : m === 'credit_card' ? 'Cartão' : m === 'cash' ? 'Dinheiro' : 'Pedido');
+
+function buildOrderStockLog(order, { direction, reason, pickup = false, now = Date.now() }) {
+  const c = order.customer || {};
+  const isPickup = Boolean(
+    pickup ||
+      c.pickup ||
+      c.number === 'Retirada' ||
+      String(c.street || '').startsWith('Retirada no local')
+  );
+  const items = (Array.isArray(order.items) ? order.items : [])
+    .filter((line) => line?.product && Number(line?.quantity) > 0)
+    .map((line) => {
+      const unitPrice = Number(line.product.price || 0);
+      const quantity = Number(line.quantity || 0);
+      return {
+        productId: line.product.id || '',
+        productName: line.product.name || 'Dindin',
+        quantity,
+        unitPrice,
+        lineTotal: Math.round(unitPrice * quantity * 100) / 100,
+      };
+    });
+
+  const totalUnits = items.reduce((acc, item) => acc + item.quantity, 0);
+  const itemsSubtotal = Number(order.subtotal ?? items.reduce((a, b) => a + b.lineTotal, 0));
+  const fee = isPickup ? 0 : Number(order.deliveryFee || 0);
+  const hasShipping = !isPickup && fee > 0;
+  const dist = Number.isFinite(c.distanceKm) ? ` · ${c.distanceKm} km` : '';
+  const shippingNote = isPickup
+    ? 'Não (Retirada no local)'
+    : hasShipping
+      ? `Sim (${moneyLabel(fee)}${dist})`
+      : `Não (Frete grátis${dist})`;
+
+  let reasonLabel = `Saída por pedido (${paymentName(order.paymentMethod)})`;
+  if (reason === 'order_cancelled') {
+    reasonLabel = 'Entrada por pedido cancelado (devolução ao estoque)';
+  } else if (reason === 'order_expired') {
+    reasonLabel = 'Entrada por pedido expirado (devolução ao estoque)';
+  } else if (reason === 'order_reclaimed') {
+    reasonLabel = `Saída por pagamento confirmado após expiração (${paymentName(order.paymentMethod)})`;
+  }
+
+  return {
+    direction,
+    reason,
+    reasonLabel,
+    totalUnits,
+    items,
+    orderId: order.id,
+    customerName: c.name || 'Cliente',
+    paymentMethod: order.paymentMethod || 'pix',
+    orderStatus: order.status || '',
+    itemsSubtotal: Math.round(itemsSubtotal * 100) / 100,
+    hasShipping,
+    shippingFee: Math.round(fee * 100) / 100,
+    shippingNote,
+    totalCost: Math.round((order.total ?? itemsSubtotal + fee) * 100) / 100,
+    createdAt: new Date(now).toLocaleString('pt-BR', {
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      timeZone: 'America/Fortaleza',
+    }),
+    createdAtTimestamp: now,
+  };
+}
+
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const num = (v, min, max, fallback = 0) => {
   const n = Number(v);
@@ -142,6 +213,15 @@ export async function placeOrder(db, raw, { now = Date.now() } = {}) {
 
     for (const i of items) tx.update(i.ref, { stock: i.newStock });
     tx.create(orderRef, order);
+    tx.create(
+      db.collection('stock_logs').doc(),
+      buildOrderStockLog(order, {
+        direction: 'out',
+        reason: 'order_placed',
+        pickup: input.pickup,
+        now,
+      })
+    );
     return order;
   });
 }
@@ -202,6 +282,17 @@ export async function releaseOrder(db, orderId, mode, { now = Date.now() } = {})
       ...(restock ? { stockReturned: true } : {}),
       releasedAt: now,
     });
+    if (restock && validLines.length > 0) {
+      const reason = mode === 'expire' ? 'order_expired' : 'order_cancelled';
+      tx.create(
+        db.collection('stock_logs').doc(),
+        buildOrderStockLog({ ...o, id: orderId, status: newStatus }, {
+          direction: 'in',
+          reason,
+          now,
+        })
+      );
+    }
     return { ok: true, status: newStatus };
   });
 }
@@ -233,6 +324,16 @@ export async function reclaimStock(db, orderId) {
       });
     });
     tx.update(ref, { stockReturned: false, ...(shortage ? { stockShortage: true } : {}) });
+    if (validLines.length > 0) {
+      tx.create(
+        db.collection('stock_logs').doc(),
+        buildOrderStockLog({ ...o, id: orderId }, {
+          direction: 'out',
+          reason: 'order_reclaimed',
+          now: Date.now(),
+        })
+      );
+    }
     return { shortage };
   });
 }

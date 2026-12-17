@@ -1,7 +1,11 @@
-import { getDb, readBody } from './_lib.js';
+import { getDb, makeDeps, readBody } from './_lib.js';
+import { processOrder } from './_notify.js';
+import { sendAdminNewOrderPush } from './_push.js';
 import { OrderError, placeOrder, releaseOrder, sweepExpired } from './_stock.js';
 
-const HANDLE = (process.env.INFINITEPAY_HANDLE || process.env.VITE_INFINITEPAY_HANDLE || '').replace(/^\$/, '').trim();
+const HANDLE = (process.env.INFINITEPAY_HANDLE || process.env.VITE_INFINITEPAY_HANDLE || '')
+  .replace(/^\$/, '')
+  .trim();
 
 async function createCheckoutLink(order, origin) {
   const items = order.items.map((i) => ({
@@ -54,18 +58,64 @@ export default async function handler(req, res) {
       throw err;
     }
 
-    if (order.paymentMethod !== 'cash') {
-      const origin = (process.env.SITE_URL || `https://${req.headers['x-forwarded-host'] || req.headers.host}`).replace(/\/$/, '');
-      try {
-        if (!HANDLE) throw new Error('sem_handle');
-        const url = await createCheckoutLink(order, origin);
-        await db.collection('orders').doc(order.id).update({ checkoutUrl: url });
-        order = { ...order, checkoutUrl: url };
-      } catch (err) {
-        console.error('link de pagamento', err instanceof Error ? err.message : err);
-        await releaseOrder(db, order.id, 'link_failed').catch((e) => console.error('devolver estoque', e));
-        return res.status(502).json({ error: 'Não foi possível gerar o pagamento. Tente novamente.', code: 'payment_link' });
+    if (order.paymentMethod === 'cash') {
+      // Dispara imediatamente no servidor (não depende de o cliente continuar na página)
+      const notifyRes = await processOrder(makeDeps(), order.id).catch((err) => {
+        console.error('place-order notify cash', err);
+        return null;
+      });
+      if (notifyRes?.failed?.length) {
+        console.error('place-order notify cash falhou:', notifyRes.failed);
       }
+      return res.status(200).json({ order });
+    }
+
+    const origin = (
+      process.env.SITE_URL || `https://${req.headers['x-forwarded-host'] || req.headers.host}`
+    ).replace(/\/$/, '');
+
+    try {
+      if (!HANDLE) throw new Error('sem_handle');
+      const url = await createCheckoutLink(order, origin);
+      await db.collection('orders').doc(order.id).update({ checkoutUrl: url });
+      order = { ...order, checkoutUrl: url };
+
+      // Notifica imediatamente que um novo pedido Pix/Cartão foi gerado (e-mail + push exclusivo do admin)
+      const deps = makeDeps();
+      await Promise.all([
+        (async () => {
+          if (await deps.claim(order.id, 'created_email').catch(() => false)) {
+            const mailRes = await deps.sendEmail(order).catch((err) => {
+              console.error('place-order email criado erro:', err);
+              return { ok: false };
+            });
+            if (!mailRes?.ok) {
+              await deps.release(order.id, 'created_email').catch(() => {});
+              console.error('place-order email criado falhou:', mailRes);
+            }
+          }
+        })(),
+        (async () => {
+          if (await deps.claim(order.id, 'created_admin_push').catch(() => false)) {
+            const pushRes = await sendAdminNewOrderPush(order, { event: 'created' }).catch((err) => {
+              console.error('place-order admin push criado erro:', err);
+              return { ok: false };
+            });
+            if (!pushRes?.ok) {
+              await deps.release(order.id, 'created_admin_push').catch(() => {});
+            }
+          }
+        })(),
+      ]);
+    } catch (err) {
+      console.error('link de pagamento', err instanceof Error ? err.message : err);
+      await releaseOrder(db, order.id, 'link_failed').catch((e) =>
+        console.error('devolver estoque', e)
+      );
+      return res.status(502).json({
+        error: 'Não foi possível gerar o pagamento. Tente novamente.',
+        code: 'payment_link',
+      });
     }
     return res.status(200).json({ order });
   } catch (err) {
