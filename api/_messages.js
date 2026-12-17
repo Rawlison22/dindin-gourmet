@@ -10,7 +10,6 @@ export function normalizePhone(raw) {
 }
 
 export const money = (n) => `R$ ${Number(n || 0).toFixed(2).replace('.', ',')}`;
-<<<<<<< HEAD
 const stripQuotes = (v) => String(v || '').trim().replace(/^["']|["']$/g, '').trim();
 const list = (v) =>
   stripQuotes(v)
@@ -23,19 +22,6 @@ function getMailConfig() {
   const pass = stripQuotes(process.env.GMAIL_APP_PASSWORD).replace(/\s+/g, '');
   const notifyEmails = list(process.env.NOTIFY_EMAILS);
   const feedbackEmail = stripQuotes(process.env.FEEDBACK_EMAIL) || 'luanrawlison22@gmail.com';
-=======
-const list = (v) =>
-  String(v || '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-
-function getMailConfig() {
-  const user = (process.env.GMAIL_USER || '').trim();
-  const pass = (process.env.GMAIL_APP_PASSWORD || '').replace(/\s+/g, '').trim();
-  const notifyEmails = list(process.env.NOTIFY_EMAILS);
-  const feedbackEmail = (process.env.FEEDBACK_EMAIL || 'luanrawlison22@gmail.com').trim();
->>>>>>> 2967f8630890fd4bff7c44dff3b93d64c4c13861
   return { user, pass, notifyEmails, feedbackEmail };
 }
 
@@ -45,12 +31,9 @@ function createMailTransport(user, pass) {
     port: 465,
     secure: true,
     auth: { user, pass },
-<<<<<<< HEAD
     connectionTimeout: 10000,
     greetingTimeout: 10000,
     socketTimeout: 15000,
-=======
->>>>>>> 2967f8630890fd4bff7c44dff3b93d64c4c13861
   });
 }
 

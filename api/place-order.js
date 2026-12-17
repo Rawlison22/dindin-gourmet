@@ -1,9 +1,6 @@
 import { getDb, makeDeps, readBody } from './_lib.js';
 import { processOrder } from './_notify.js';
-<<<<<<< HEAD
 import { sendAdminNewOrderPush } from './_push.js';
-=======
->>>>>>> 2967f8630890fd4bff7c44dff3b93d64c4c13861
 import { OrderError, placeOrder, releaseOrder, sweepExpired } from './_stock.js';
 
 const HANDLE = (process.env.INFINITEPAY_HANDLE || process.env.VITE_INFINITEPAY_HANDLE || '')
@@ -83,7 +80,6 @@ export default async function handler(req, res) {
       await db.collection('orders').doc(order.id).update({ checkoutUrl: url });
       order = { ...order, checkoutUrl: url };
 
-<<<<<<< HEAD
       // Notifica imediatamente que um novo pedido Pix/Cartão foi gerado (e-mail + push exclusivo do admin)
       const deps = makeDeps();
       await Promise.all([
@@ -111,20 +107,6 @@ export default async function handler(req, res) {
           }
         })(),
       ]);
-=======
-      // Notifica imediatamente que um novo pedido Pix/Cartão foi gerado (aguardando pagamento)
-      const deps = makeDeps();
-      if (await deps.claim(order.id, 'created_email').catch(() => false)) {
-        const mailRes = await deps.sendEmail(order).catch((err) => {
-          console.error('place-order email criado erro:', err);
-          return { ok: false };
-        });
-        if (!mailRes?.ok) {
-          await deps.release(order.id, 'created_email').catch(() => {});
-          console.error('place-order email criado falhou:', mailRes);
-        }
-      }
->>>>>>> 2967f8630890fd4bff7c44dff3b93d64c4c13861
     } catch (err) {
       console.error('link de pagamento', err instanceof Error ? err.message : err);
       await releaseOrder(db, order.id, 'link_failed').catch((e) =>
