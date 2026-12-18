@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -56,40 +56,82 @@ export const ReviewsModal: React.FC<ReviewsModalProps> = ({
   const [reviews, setReviews] = useState<ProductReview[]>([]);
   const [averageRating, setAverageRating] = useState<number>(0);
   const [loadingList, setLoadingList] = useState(false);
+  const hasLoadedOnceRef = useRef(false);
+  const lastSignatureRef = useRef<string>('');
+  const latestMetaRef = useRef<{ ts: number; count: number }>({ ts: 0, count: 0 });
 
-  const loadReviews = async () => {
-    setLoadingList(true);
-    try {
-      const res = await fetch('/api/feedback?kind=reviews');
-      const data = await res.json();
-      if (res.ok && Array.isArray(data.reviews)) {
-        setReviews(data.reviews);
-        setAverageRating(Number(data.averageRating || 0));
-      }
-    } catch {
-      // silencioso
-    } finally {
-      setLoadingList(false);
-    }
-  };
+  const openContextRef = useRef({
+    pendingOrders,
+    initialOrderId,
+    initialTab,
+    defaultName,
+  });
+  useEffect(() => {
+    openContextRef.current = { pendingOrders, initialOrderId, initialTab, defaultName };
+  }, [pendingOrders, initialOrderId, initialTab, defaultName]);
 
   useEffect(() => {
     if (!open) return;
-    void loadReviews();
 
+    const ctx = openContextRef.current;
     const targetOrder =
-      (initialOrderId && pendingOrders.find((o) => o.id === initialOrderId)) || pendingOrders[0];
+      (ctx.initialOrderId && ctx.pendingOrders.find((o) => o.id === ctx.initialOrderId)) ||
+      ctx.pendingOrders[0];
     setSelectedOrderId(targetOrder ? targetOrder.id : '');
-    setName((prev) => targetOrder?.customer?.name || prev || defaultName);
+    setName((prev) => targetOrder?.customer?.name || prev || ctx.defaultName);
     setSubmitError('');
     setSubmitSuccess('');
 
-    if (initialTab) {
-      setTab(initialTab);
+    if (ctx.initialTab) {
+      setTab(ctx.initialTab);
     } else {
-      setTab(pendingOrders.length > 0 ? 'rate' : 'list');
+      setTab(ctx.pendingOrders.length > 0 ? 'rate' : 'list');
     }
-  }, [open, initialOrderId, initialTab, pendingOrders, defaultName]);
+
+    let cancelled = false;
+    const syncReviewsIfNeeded = () => {
+      const firstLoad = !hasLoadedOnceRef.current;
+      if (firstLoad) {
+        setLoadingList(true);
+      }
+
+      const query = firstLoad
+        ? '/api/feedback?kind=reviews'
+        : `/api/feedback?kind=reviews&after=${latestMetaRef.current.ts}&count=${latestMetaRef.current.count}`;
+
+      fetch(query)
+        .then((res) => res.json().then((data) => ({ ok: res.ok, data })))
+        .then(({ ok, data }) => {
+          if (cancelled || !ok || data?.unchanged || !Array.isArray(data.reviews)) return;
+          const nextList = data.reviews as ProductReview[];
+          const nextSig = `${nextList.length}:${nextList[0]?.id ?? ''}:${nextList[0]?.createdAtTimestamp ?? 0}`;
+          hasLoadedOnceRef.current = true;
+          if (nextSig !== lastSignatureRef.current) {
+            lastSignatureRef.current = nextSig;
+            latestMetaRef.current = {
+              ts: Number(nextList[0]?.createdAtTimestamp || 0),
+              count: nextList.length,
+            };
+            setReviews(nextList);
+            setAverageRating(Number(data.averageRating || 0));
+          }
+        })
+        .catch(() => {
+          // silencioso
+        })
+        .finally(() => {
+          if (!cancelled && firstLoad) setLoadingList(false);
+        });
+    };
+
+    syncReviewsIfNeeded();
+    const pollTimer = window.setInterval(syncReviewsIfNeeded, 20_000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(pollTimer);
+    };
+  }, [open]);
 
   if (!open) return null;
 
@@ -146,14 +188,21 @@ export const ReviewsModal: React.FC<ReviewsModalProps> = ({
       }
 
       if (data.review) {
-        const nextList = [data.review as ProductReview, ...reviews];
+        const nextReview = data.review as ProductReview;
+        const nextList = [nextReview, ...reviews];
+        hasLoadedOnceRef.current = true;
+        lastSignatureRef.current = `${nextList.length}:${nextList[0]?.id ?? ''}:${nextList[0]?.createdAtTimestamp ?? 0}`;
+        latestMetaRef.current = {
+          ts: Number(nextList[0]?.createdAtTimestamp || 0),
+          count: nextList.length,
+        };
         setReviews(nextList);
         const avg =
           nextList.length > 0
             ? Number((nextList.reduce((sum, r) => sum + r.rating, 0) / nextList.length).toFixed(1))
             : 0;
         setAverageRating(avg);
-        onOrderReviewed(selectedOrder.id, data.review as ProductReview);
+        onOrderReviewed(selectedOrder.id, nextReview);
       }
 
       setComment('');

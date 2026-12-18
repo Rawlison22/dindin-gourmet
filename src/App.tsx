@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   ShoppingBag,
   Search,
@@ -1514,9 +1514,13 @@ export function App() {
 
   const ordersToShowInAdmin = firebaseReady ? allOrders : guestOrders;
   const activeGuestOrders = guestOrders.filter((o) => !isFinalStatus(o.status));
-  const finishedGuestOrders = guestOrders.filter((o) => isFinalStatus(o.status));
-  const pendingReviewOrders = finishedGuestOrders.filter(
-    (o) => o.status === 'Entregue' && o.reviewed !== true
+  const finishedGuestOrders = useMemo(
+    () => guestOrders.filter((o) => isFinalStatus(o.status)),
+    [guestOrders]
+  );
+  const pendingReviewOrders = useMemo(
+    () => finishedGuestOrders.filter((o) => o.status === 'Entregue' && o.reviewed !== true),
+    [finishedGuestOrders]
   );
   const adminActiveOrders = ordersToShowInAdmin.filter((o) => !isFinalStatus(o.status));
   const adminFinishedOrders = ordersToShowInAdmin.filter((o) => isFinalStatus(o.status));

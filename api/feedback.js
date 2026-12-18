@@ -35,6 +35,18 @@ export default async function handler(req, res) {
   if (req.method === 'GET' && kind === 'reviews') {
     try {
       const snap = await db.collection('reviews').orderBy('createdAtTimestamp', 'desc').limit(100).get();
+      const latestTs = Number(snap.docs[0]?.data()?.createdAtTimestamp || 0);
+      const afterParam = Number(req.query?.after);
+      const countParam = Number(req.query?.count);
+      if (
+        Number.isFinite(afterParam) &&
+        Number.isFinite(countParam) &&
+        afterParam === latestTs &&
+        countParam === snap.size
+      ) {
+        return res.status(200).json({ unchanged: true, totalReviews: snap.size });
+      }
+
       const reviews = snap.docs.map((doc) => {
         const d = doc.data() || {};
         return {
