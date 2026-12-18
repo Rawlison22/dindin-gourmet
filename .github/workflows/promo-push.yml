@@ -1,16 +1,17 @@
 name: Notificações promocionais
 
-# Dispara mensagens aleatórias ("Venha pedir o seu dindin conosco") ao longo do dia.
-# Horários (UTC) -> Fortaleza/João Pessoa (UTC-3): 09h, 11h, 13h, 15h, 17h e 19h,
-# com uma espera aleatória de até 25 minutos para o horário nunca ser sempre o mesmo.
-# O servidor só envia entre 08h e 21h e respeita um intervalo mínimo de 1h entre promoções.
+# Dispara mensagens aleatórias ("Venha pedir o seu dindin conosco") e lembretes
+# insistentes para clientes com pedidos entregues avaliarem seus sabores.
+# Horários (UTC) -> Fortaleza/João Pessoa (UTC-3): 08h às 20h a cada hora,
+# com espera aleatória de até 25 minutos para o horário nunca ser sempre o mesmo.
+# O servidor controla intervalos mínimos (promoção: 1h; avaliação: aleatório entre 20 e 65 min).
 #
 # Configure em GitHub > Settings > Secrets and variables > Actions:
 #   SITE_URL     -> ex.: https://dindin-gourmets.vercel.app
 #   CRON_SECRET  -> o MESMO valor da variável CRON_SECRET cadastrada na Vercel
 on:
   schedule:
-    - cron: '0 12,14,16,18,20,22 * * *'
+    - cron: '0 11,12,13,14,15,16,17,18,19,20,21,22,23 * * *'
   workflow_dispatch: # permite testar manualmente (envia na hora, ignorando horário e intervalo)
 
 jobs:
@@ -31,3 +32,14 @@ jobs:
             -H "Authorization: Bearer ${CRON_SECRET}" \
             -H "Content-Type: application/json" \
             -d "{\"action\":\"promo\",\"force\":${FORCE}}"
+
+      - name: Dispara lembretes aleatórios de avaliação
+        env:
+          SITE_URL: ${{ secrets.SITE_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}
+        run: |
+          curl -fsS -X POST "${SITE_URL%/}/api/push" \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            -H "Content-Type: application/json" \
+            -d "{\"action\":\"review-reminders\",\"force\":${FORCE}}"

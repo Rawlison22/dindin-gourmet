@@ -66,6 +66,28 @@ export interface Order {
   status: OrderStatus;
   createdAt: string;
   createdAtTimestamp?: number;
+  deliveredAt?: number;
+  reviewed?: boolean;
+  reviewedAt?: number;
+}
+
+export interface ReviewItemSnapshot {
+  productId: string;
+  productName: string;
+  quantity: number;
+  isCombo?: boolean;
+  componentsSummary?: string;
+}
+
+export interface ProductReview {
+  id: string;
+  orderId: string;
+  name: string;
+  rating: number;
+  comment: string;
+  items: ReviewItemSnapshot[];
+  createdAt: string;
+  createdAtTimestamp: number;
 }
 
 export type StockLogDirection = 'in' | 'out';

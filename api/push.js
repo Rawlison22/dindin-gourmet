@@ -6,6 +6,7 @@ import {
   sendProductHighlightPush,
   sendLowStockPush,
   sendPromoPush,
+  sendReviewReminderPushes,
 } from './_push.js';
 
 const ALLOWED_STATUSES = new Set([
@@ -189,6 +190,15 @@ export default async function handler(req, res) {
       }
       if (!isCronAuthorized(req)) return res.status(403).json({ error: 'Acesso negado.' });
       return res.status(200).json(await sendPromoPush({ force: body.force === true }));
+    }
+
+    // 8. Lembretes aleatórios e insistentes para avaliar pedidos entregues ainda não avaliados
+    if (action === 'review-reminders') {
+      if (!(process.env.CRON_SECRET || '').trim()) {
+        return res.status(503).json({ error: 'CRON_SECRET não configurado na Vercel.' });
+      }
+      if (!isCronAuthorized(req)) return res.status(403).json({ error: 'Acesso negado.' });
+      return res.status(200).json(await sendReviewReminderPushes({ force: body.force === true }));
     }
 
     return res.status(400).json({ error: 'Ação inválida.' });

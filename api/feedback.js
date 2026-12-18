@@ -1,7 +1,7 @@
 import { FieldValue } from 'firebase-admin/firestore';
-import { clean, getDb, readBody } from './_lib.js';
+import { clean, getDb, isOrderId, readBody } from './_lib.js';
 import { sendFeedbackEmail } from './_messages.js';
-import { sendAdminFeedbackPush } from './_push.js';
+import { sendAdminFeedbackPush, sendAdminReviewPush } from './_push.js';
 
 const VOTE_PUSH_COOLDOWN_MS = 60 * 1000; // no máximo 1 notificação por minuto por feedback
 const MAX_ATTACHMENT_BYTES = 3.5 * 1024 * 1024; // ~3.5MB para caber no payload serverless
@@ -29,6 +29,36 @@ function parseDataUrl(dataUrl, fileName = 'anexo') {
 export default async function handler(req, res) {
   const db = getDb();
   const col = db.collection('feedbacks');
+
+  const kind = clean(req.query?.kind, 20);
+
+  if (req.method === 'GET' && kind === 'reviews') {
+    try {
+      const snap = await db.collection('reviews').orderBy('createdAtTimestamp', 'desc').limit(100).get();
+      const reviews = snap.docs.map((doc) => {
+        const d = doc.data() || {};
+        return {
+          id: doc.id,
+          orderId: d.orderId || doc.id,
+          name: d.name || 'Cliente',
+          rating: typeof d.rating === 'number' ? d.rating : 5,
+          comment: d.comment || '',
+          items: Array.isArray(d.items) ? d.items : [],
+          createdAt: d.createdAt || '',
+          createdAtTimestamp: Number(d.createdAtTimestamp || 0),
+        };
+      });
+      const totalReviews = reviews.length;
+      const averageRating =
+        totalReviews > 0
+          ? Number((reviews.reduce((sum, r) => sum + Number(r.rating || 0), 0) / totalReviews).toFixed(1))
+          : 0;
+      return res.status(200).json({ reviews, totalReviews, averageRating });
+    } catch (err) {
+      console.error('GET /api/feedback?kind=reviews', err);
+      return res.status(500).json({ error: 'Erro ao carregar avaliações.' });
+    }
+  }
 
   if (req.method === 'GET') {
     try {
@@ -63,6 +93,187 @@ export default async function handler(req, res) {
 
   const body = readBody(req);
   const action = clean(body.action, 20) || 'create';
+
+  if (action === 'create-review') {
+    const orderId = clean(body.orderId, 40);
+    const guestId = clean(body.guestId, 40);
+    const name = clean(body.name, 80);
+    const comment = clean(body.comment, 1500);
+    const rawRating = Number(body.rating);
+    const rating = Number.isFinite(rawRating) ? Math.min(5, Math.max(1, Math.round(rawRating))) : 0;
+
+    if (!isOrderId(orderId) || !guestId) {
+      return res.status(400).json({ error: 'Pedido inválido para avaliação.' });
+    }
+    if (!name) {
+      return res.status(400).json({ error: 'Informe seu nome para publicar a avaliação.' });
+    }
+    if (rating < 1 || rating > 5) {
+      return res.status(400).json({ error: 'Escolha uma nota de 1 a 5 estrelas.' });
+    }
+    if (!comment) {
+      return res.status(400).json({ error: 'Escreva um comentário sobre o seu pedido.' });
+    }
+
+    try {
+      const orderRef = db.collection('orders').doc(orderId);
+      const reviewRef = db.collection('reviews').doc(orderId);
+
+      // Pré-carrega nomes dos produtos caso haja combos no pedido
+      const orderPreSnap = await orderRef.get();
+      if (!orderPreSnap.exists) {
+        return res.status(404).json({ error: 'Pedido não encontrado.' });
+      }
+      const preOrder = orderPreSnap.data() || {};
+      const componentIds = Array.from(
+        new Set(
+          (Array.isArray(preOrder.items) ? preOrder.items : [])
+            .flatMap((it) => (Array.isArray(it?.product?.components) ? it.product.components : []))
+            .map((c) => clean(c?.productId, 100))
+            .filter(Boolean)
+        )
+      );
+      const productNameMap = new Map();
+      if (componentIds.length > 0) {
+        const compRefs = componentIds.map((cid) => db.collection('products').doc(cid));
+        const compDocs = await db.getAll(...compRefs);
+        for (const docSnap of compDocs) {
+          if (docSnap.exists) {
+            productNameMap.set(docSnap.id, clean(docSnap.data()?.name, 80) || 'Sabor');
+          }
+        }
+      }
+
+      const now = Date.now();
+      const createdAt = new Date(now).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+
+      const txRes = await db.runTransaction(async (tx) => {
+        const [orderSnap, existingReviewSnap] = await Promise.all([
+          tx.get(orderRef),
+          tx.get(reviewRef),
+        ]);
+
+        if (!orderSnap.exists) return { status: 404, error: 'Pedido não encontrado.' };
+        const orderData = orderSnap.data() || {};
+
+        if (orderData.customer?.guestId !== guestId) {
+          return { status: 403, error: 'Você só pode avaliar pedidos feitos neste dispositivo.' };
+        }
+        if (orderData.status !== 'Entregue') {
+          return {
+            status: 400,
+            error: 'A avaliação só fica disponível após o pedido ser entregue e finalizado.',
+          };
+        }
+        if (orderData.reviewed === true || existingReviewSnap.exists) {
+          return { status: 409, error: 'Este pedido já foi avaliado.' };
+        }
+
+        // Vincula exclusivamente os sabores/combos presentes no pedido
+        const rawItems = Array.isArray(orderData.items) ? orderData.items : [];
+        const items = rawItems
+          .map((item) => {
+            const p = item?.product || {};
+            const qty = Math.max(1, Math.floor(Number(item?.quantity) || 1));
+            const comps = Array.isArray(p.components) ? p.components : [];
+            const isCombo = comps.length > 0;
+            const componentsSummary = isCombo
+              ? comps
+                  .map((c) => {
+                    const cQty = Math.max(1, Math.floor(Number(c?.quantity) || 1));
+                    const cName = productNameMap.get(clean(c?.productId, 100)) || 'Sabor';
+                    return `${cQty}x ${cName}`;
+                  })
+                  .join(', ')
+              : '';
+            return {
+              productId: clean(p.id, 100) || 'item',
+              productName: clean(p.name, 100) || 'Dindin Gourmet',
+              quantity: qty,
+              ...(isCombo ? { isCombo: true, componentsSummary } : {}),
+            };
+          })
+          .filter((it) => it.productName);
+
+        const reviewDoc = {
+          orderId,
+          guestId,
+          name,
+          rating,
+          comment,
+          items,
+          createdAt,
+          createdAtTimestamp: now,
+        };
+
+        tx.set(reviewRef, reviewDoc);
+        tx.update(orderRef, {
+          reviewed: true,
+          reviewedAt: now,
+          reviewReminderNextAt: FieldValue.delete(),
+        });
+
+        return { status: 200, review: { id: reviewRef.id, ...reviewDoc } };
+      });
+
+      if (txRes.status !== 200) {
+        return res.status(txRes.status).json({ error: txRes.error });
+      }
+
+      const itemsSummary = txRes.review.items
+        .map((it) =>
+          it.componentsSummary
+            ? `${it.quantity}x ${it.productName} (${it.componentsSummary})`
+            : `${it.quantity}x ${it.productName}`
+        )
+        .join('\n- ');
+
+      const starsText = `${'★'.repeat(rating)}${'☆'.repeat(5 - rating)} (${rating}/5)`;
+      await Promise.all([
+        sendFeedbackEmail({
+          subject: `[Nova Avaliação ${rating}/5] ${name} - Pedido ${orderId}`,
+          text: [
+            `NOVA AVALIAÇÃO DE CLIENTE - SONHO REALIZADO`,
+            ``,
+            `Pedido: ${orderId}`,
+            `Data: ${createdAt}`,
+            `Cliente: ${name}`,
+            `Nota: ${starsText}`,
+            ``,
+            `Itens avaliados:`,
+            `- ${itemsSummary || 'Sem itens'}`,
+            ``,
+            `Comentário:`,
+            comment,
+          ].join('\n'),
+        }).catch((err) => console.error('POST /api/feedback review email erro:', err)),
+        sendAdminReviewPush({
+          orderId,
+          name,
+          rating,
+          comment,
+          items: txRes.review.items,
+        }).catch((err) => console.error('POST /api/feedback review push erro:', err)),
+      ]);
+
+      return res.status(200).json({
+        ok: true,
+        review: {
+          id: txRes.review.id,
+          orderId: txRes.review.orderId,
+          name: txRes.review.name,
+          rating: txRes.review.rating,
+          comment: txRes.review.comment,
+          items: txRes.review.items,
+          createdAt: txRes.review.createdAt,
+          createdAtTimestamp: txRes.review.createdAtTimestamp,
+        },
+      });
+    } catch (err) {
+      console.error('POST /api/feedback create-review', err);
+      return res.status(500).json({ error: 'Erro ao salvar sua avaliação.' });
+    }
+  }
 
   if (action === 'create') {
     const name = clean(body.name, 80);

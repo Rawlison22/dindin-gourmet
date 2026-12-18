@@ -85,7 +85,7 @@ const STATUS_COPY = {
   },
   Entregue: {
     title: 'Pedido Entregue!',
-    body: (id) => `Pedido ${id} entregue! Bom apetite e obrigado pela preferência.`,
+    body: (id) => `Pedido ${id} entregue! Bom apetite — depois conta pra gente o que achou ⭐`,
   },
   Cancelado: {
     title: 'Pedido Cancelado',
@@ -120,6 +120,22 @@ export async function sendOrderStatusPush(orderId, status) {
     url: '/?tab=orders',
     tag: `order-${orderId}`,
   });
+
+  // Marca entrega para liberar e iniciar lembretes aleatórios e insistentes de avaliação
+  if (status === 'Entregue' && order.reviewed !== true) {
+    const now = Date.now();
+    await db
+      .collection('orders')
+      .doc(orderId)
+      .set(
+        {
+          deliveredAt: order.deliveredAt || now,
+          reviewReminderNextAt: order.reviewReminderNextAt || now + 5 * 60 * 1000,
+        },
+        { merge: true }
+      )
+      .catch(() => {});
+  }
 
   return { ok: true, sent };
 }
@@ -200,6 +216,19 @@ export async function sendAdminFeedbackPush({
     body,
     url: '/?tab=admin',
     tag: `admin-feedback-${id || 'novo'}${vote ? '-vote' : ''}`,
+  });
+}
+
+export async function sendAdminReviewPush({ orderId, name, rating, comment, items = [] }) {
+  const author = name || 'Cliente';
+  const stars = '★'.repeat(Math.max(1, Math.min(5, Number(rating) || 5)));
+  const firstItem = Array.isArray(items) && items[0]?.productName ? ` (${items[0].productName})` : '';
+  const snippet = String(comment || '').trim().slice(0, 90);
+  return sendAdminPush({
+    title: `Nova Avaliação ${stars} — ${author}`,
+    body: `${orderId}${firstItem}: ${snippet}`,
+    url: '/?reviews=1',
+    tag: `admin-review-${orderId || 'nova'}`,
   });
 }
 
@@ -424,4 +453,135 @@ export async function sendPromoPush({ force = false } = {}) {
 
   await metaRef.set({ lastSentAt: Date.now(), lastBody: template }, { merge: true });
   return { ok: true, sent, title, body };
+}
+
+// ---------- Lembretes aleatórios e insistentes de avaliação ----------
+const REVIEW_FIRST_DELAY_MS = 5 * 60 * 1000; // 5 min após entrega para começar a cobrar
+const REVIEW_MIN_GAP_MS = 20 * 60 * 1000;
+const REVIEW_MAX_EXTRA_GAP_MS = 45 * 60 * 1000; // intervalo aleatório entre 20 min e 65 min
+
+const REVIEW_REMINDER_TITLES = [
+  'Já provou seu dindin? ⭐',
+  'Sua avaliação está pendente!',
+  'Conta pra gente o que achou! 🍨',
+  'De 1 a 5 estrelas, qual a sua nota?',
+  'Ei! Ainda estamos esperando sua opinião ⭐',
+  'Avalie o seu pedido na Sonho Realizado!',
+  'Não esqueça de deixar suas 5 estrelas ⭐',
+  'Como estava o seu dindin hoje?',
+];
+
+const REVIEW_REMINDER_BODIES = [
+  'Ei, {nome}! Já saboreou {sabores}? Toque aqui e avalie seu pedido com estrelas e comentário ⭐',
+  'Conta pra gente, {nome}! Que nota você dá para {sabores}? Leva só 10 segundos!',
+  'Ainda não vimos sua avaliação de {sabores}, {nome}! Sua opinião ajuda outros clientes 🍨⭐',
+  'Psiu, {nome}! Deixa sua nota de 1 a 5 estrelas para {sabores} do pedido {pedido}!',
+  'Você pediu {sabores} e ainda não avaliou! Toque aqui para contar o que achou ⭐',
+  'Estamos curiosos, {nome}: {sabores} estava irresistível? Deixe seu comentário!',
+  'Lembrete amigo: avalie {sabores} agora e compartilhe sua experiência na Sonho Realizado ⭐',
+  'Falta só a sua avaliação de {sabores}, {nome}! Toque para dar suas estrelas.',
+  'O que achou de {sabores}? Avalie seu pedido {pedido} agora mesmo!',
+  'Sua opinião vale muito para nós, {nome}! Avalie {sabores} em poucos segundos ⭐',
+];
+
+function summarizeOrderFlavors(order) {
+  const items = Array.isArray(order?.items) ? order.items : [];
+  const names = items
+    .map((it) => shortFlavorName(it?.product?.name))
+    .filter(Boolean);
+  if (names.length === 0) return 'seus dindins';
+  if (names.length === 1) return names[0];
+  if (names.length === 2) return `${names[0]} e ${names[1]}`;
+  return `${names[0]}, ${names[1]} e mais`;
+}
+
+export async function sendReviewReminderPushes({ force = false } = {}) {
+  if (!ensureVapid()) return { ok: false, reason: 'vapid_nao_configurado' };
+
+  const hour = hourInFortaleza();
+  if (!force && (hour < PROMO_START_HOUR || hour >= PROMO_END_HOUR)) {
+    return { ok: true, sent: 0, skipped: 'fora_do_horario' };
+  }
+
+  const db = getDb();
+  const now = Date.now();
+  const snap = await db.collection('orders').where('status', '==', 'Entregue').get();
+
+  const dueByGuest = new Map();
+  for (const docSnap of snap.docs) {
+    const order = docSnap.data() || {};
+    const orderId = order.id || docSnap.id;
+    const guestId = order.customer?.guestId;
+    if (!guestId || order.reviewed === true) continue;
+
+    const baseDeliveredAt = Number(order.deliveredAt || order.createdAtTimestamp || 0);
+    const nextAt = Number(order.reviewReminderNextAt || (baseDeliveredAt + REVIEW_FIRST_DELAY_MS));
+    if (!force && now < nextAt) continue;
+
+    const list = dueByGuest.get(guestId) || [];
+    list.push({ ref: docSnap.ref, orderId, ...order });
+    dueByGuest.set(guestId, list);
+  }
+
+  if (dueByGuest.size === 0) {
+    return { ok: true, sent: 0, pendingGuests: 0 };
+  }
+
+  let totalSent = 0;
+  let notifiedGuests = 0;
+
+  for (const [guestId, orders] of dueByGuest.entries()) {
+    const subsSnap = await db
+      .collection('push_subscriptions')
+      .where('guestId', '==', guestId)
+      .get();
+    if (subsSnap.empty) continue;
+
+    const target = pick(orders);
+    const firstName =
+      String(target.customer?.name || 'Cliente')
+        .trim()
+        .split(/\s+/)[0] || 'Cliente';
+    const flavorsText = summarizeOrderFlavors(target);
+
+    let pool = REVIEW_REMINDER_BODIES;
+    const withoutRepeat = pool.filter((b) => b !== target.lastReviewReminderTemplate);
+    if (withoutRepeat.length > 0) pool = withoutRepeat;
+    const template = pick(pool);
+
+    const title = pick(REVIEW_REMINDER_TITLES);
+    const body = template
+      .replace(/\{nome\}/g, firstName)
+      .replace(/\{sabores\}/g, flavorsText)
+      .replace(/\{pedido\}/g, target.orderId);
+
+    const sent = await deliverPushToDocs(
+      subsSnap.docs,
+      {
+        title,
+        body,
+        url: `/?reviews=1&orderId=${encodeURIComponent(target.orderId)}`,
+        tag: `review-reminder-${target.orderId}`,
+      },
+      { ttl: 4 * 60 * 60 }
+    );
+
+    if (sent > 0) {
+      totalSent += sent;
+      notifiedGuests += 1;
+      const nextDelay = REVIEW_MIN_GAP_MS + Math.floor(Math.random() * REVIEW_MAX_EXTRA_GAP_MS);
+      await target.ref
+        .set(
+          {
+            reviewReminderNextAt: now + nextDelay,
+            reviewReminderCount: Number(target.reviewReminderCount || 0) + 1,
+            lastReviewReminderTemplate: template,
+          },
+          { merge: true }
+        )
+        .catch(() => {});
+    }
+  }
+
+  return { ok: true, sent: totalSent, notifiedGuests, pendingGuests: dueByGuest.size };
 }

@@ -78,6 +78,13 @@ select {
 .dark .bg-blue-50 { background-color: rgba(59, 130, 246, 0.15); }
 .dark .text-blue-800 { color: #93c5fd; }
 
+.dark .bg-amber-50 { background-color: rgba(245, 158, 11, 0.14); }
+.dark .border-amber-200 { border-color: rgba(245, 158, 11, 0.4); }
+.dark .text-amber-900,
+.dark .text-amber-800 { color: #fde68a; }
+.dark .text-amber-700,
+.dark .text-amber-600 { color: #fbbf24; }
+
 .dark .from-amber-100 { --tw-gradient-from: #78350f; }
 .dark .to-orange-100 { --tw-gradient-to: #7c2d12; }
 .dark .border-orange-200 { border-color: #9a3412; }

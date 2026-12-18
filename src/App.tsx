@@ -34,6 +34,7 @@ import {
   RefreshCw,
   Film,
   Share2,
+  Star,
 } from 'lucide-react';
 import type {
   Product,
@@ -43,6 +44,7 @@ import type {
   CustomerProfile,
   Order,
   OrderStatus,
+  ProductReview,
   StockLogEntry,
 } from './types';
 import { OUT_OF_STOCK_MSG, checkCart, comboIncludes, isCombo, unitsAvailable } from './stock';
@@ -83,6 +85,7 @@ import {
 } from './services/pushService';
 import { ADMIN_STATUS_BUTTONS, isFinalStatus, normalizeOrder } from './orderStatus';
 import { FeedbackModal } from './components/FeedbackModal';
+import { ReviewsModal } from './components/ReviewsModal';
 import { ProductMediaCarousel } from './components/ProductMediaCarousel';
 import {
   INLINE_BUDGET_CHARS,
@@ -438,13 +441,51 @@ export function App() {
     return new URLSearchParams(window.location.search).get('produto');
   });
 
+  const [isFeedbackOpen, setIsFeedbackOpen] = useState(false);
+  const [isReviewsOpen, setIsReviewsOpen] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    return params.get('reviews') === '1' || params.get('tab') === 'reviews';
+  });
+  const [reviewTargetOrderId, setReviewTargetOrderId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return new URLSearchParams(window.location.search).get('orderId');
+  });
+  const [reviewInitialTab, setReviewInitialTab] = useState<'list' | 'rate' | undefined>(() => {
+    if (typeof window === 'undefined') return undefined;
+    const params = new URLSearchParams(window.location.search);
+    return params.get('reviews') === '1' || params.get('tab') === 'reviews' ? 'rate' : undefined;
+  });
+
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    if (params.has('produto')) {
+    if (params.has('produto') || params.has('reviews') || params.has('orderId') || params.get('tab') === 'reviews') {
       window.history.replaceState({}, document.title, window.location.pathname);
     }
   }, []);
-  const [isFeedbackOpen, setIsFeedbackOpen] = useState(false);
+  const [reviewReminderToast, setReviewReminderToast] = useState<string>('');
+  const [publicReviewsSummary, setPublicReviewsSummary] = useState<{ count: number; avg: number }>({
+    count: 0,
+    avg: 0,
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/feedback?kind=reviews')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data && typeof data.totalReviews === 'number') {
+          setPublicReviewsSummary({
+            count: data.totalReviews,
+            avg: Number(data.averageRating || 0),
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Perfil salvo do cliente
   const [profile, setProfile] = useState<CustomerProfile>(() =>
@@ -1474,8 +1515,106 @@ export function App() {
   const ordersToShowInAdmin = firebaseReady ? allOrders : guestOrders;
   const activeGuestOrders = guestOrders.filter((o) => !isFinalStatus(o.status));
   const finishedGuestOrders = guestOrders.filter((o) => isFinalStatus(o.status));
+  const pendingReviewOrders = finishedGuestOrders.filter(
+    (o) => o.status === 'Entregue' && o.reviewed !== true
+  );
   const adminActiveOrders = ordersToShowInAdmin.filter((o) => !isFinalStatus(o.status));
   const adminFinishedOrders = ordersToShowInAdmin.filter((o) => isFinalStatus(o.status));
+
+  const openReviewsCenter = (orderId?: string | null, preferredTab?: 'list' | 'rate') => {
+    setReviewTargetOrderId(orderId ?? null);
+    setReviewInitialTab(preferredTab);
+    setReviewReminderToast('');
+    setIsReviewsOpen(true);
+  };
+
+  const handleOrderReviewed = (orderId: string, review: ProductReview) => {
+    setGuestOrders((prev) =>
+      prev.map((o) => (o.id === orderId ? { ...o, reviewed: true, reviewedAt: Date.now() } : o))
+    );
+    setAllOrders((prev) =>
+      prev.map((o) => (o.id === orderId ? { ...o, reviewed: true, reviewedAt: Date.now() } : o))
+    );
+    setPublicReviewsSummary((prev) => {
+      const nextCount = prev.count + 1;
+      const nextAvg = Number(
+        ((prev.avg * prev.count + review.rating) / nextCount).toFixed(1)
+      );
+      return { count: nextCount, avg: nextAvg };
+    });
+    setReviewReminderToast('');
+  };
+
+  const pendingReviewOrdersRef = useRef<Order[]>(pendingReviewOrders);
+  useEffect(() => {
+    pendingReviewOrdersRef.current = pendingReviewOrders;
+  }, [pendingReviewOrders]);
+
+  // Lembretes aleatórios e insistentes dentro do app enquanto houver pedido entregue não avaliado
+  useEffect(() => {
+    if (pendingReviewOrders.length === 0 || isReviewsOpen) {
+      return;
+    }
+
+    const REMINDER_LINES = [
+      (flavor: string) => `Já provou seu ${flavor}? Toque aqui para deixar suas 5 estrelas ⭐`,
+      (flavor: string) => `Ei! Ainda estamos esperando sua avaliação de ${flavor} 🍨⭐`,
+      (flavor: string) => `Que nota de 1 a 5 estrelas você dá para ${flavor}? Avalie agora!`,
+      (flavor: string) => `Não esqueça de avaliar ${flavor}! Seu comentário ajuda outros clientes ⭐`,
+      (flavor: string) => `Conta pra gente o que achou de ${flavor}! Leva só 10 segundos ⭐`,
+    ];
+
+    let cancelled = false;
+    let hideTimer: number | undefined;
+    let nextTimer: number | undefined;
+
+    const triggerReminder = () => {
+      const currentPending = pendingReviewOrdersRef.current;
+      if (cancelled || currentPending.length === 0) return;
+      const target = currentPending[Math.floor(Math.random() * currentPending.length)];
+      const flavor =
+        target.items.map((it) => it.product.name).slice(0, 2).join(' e ') || 'seus dindins';
+      const msg = REMINDER_LINES[Math.floor(Math.random() * REMINDER_LINES.length)](flavor);
+      setReviewReminderToast(msg);
+
+      if (
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        Notification.permission === 'granted' &&
+        'serviceWorker' in navigator
+      ) {
+        void navigator.serviceWorker.ready
+          .then((reg) =>
+            reg.showNotification('Avalie seu pedido! ⭐', {
+              body: msg,
+              lang: 'pt-BR',
+              icon: '/icon-192.png',
+              badge: '/favicon-32.png',
+              tag: `review-local-${target.id}`,
+              renotify: true,
+              data: { url: `/?reviews=1&orderId=${encodeURIComponent(target.id)}` },
+            } as NotificationOptions)
+          )
+          .catch(() => {});
+      }
+
+      hideTimer = window.setTimeout(() => {
+        if (!cancelled) setReviewReminderToast('');
+      }, 9000);
+
+      const nextDelay = 30_000 + Math.floor(Math.random() * 45_000);
+      nextTimer = window.setTimeout(triggerReminder, nextDelay);
+    };
+
+    const initialDelay = 12_000 + Math.floor(Math.random() * 18_000);
+    nextTimer = window.setTimeout(triggerReminder, initialDelay);
+
+    return () => {
+      cancelled = true;
+      if (nextTimer) window.clearTimeout(nextTimer);
+      if (hideTimer) window.clearTimeout(hideTimer);
+    };
+  }, [pendingReviewOrders.length, isReviewsOpen]);
 
   // Resumo da contagem de dindins (somente dindins individuais; combos usam o estoque dos dindins)
   const simpleProducts = products.filter((p) => !isCombo(p));
@@ -1720,12 +1859,58 @@ export function App() {
 
         {renderPushBanner()}
 
-        {/* Botão para abrir a central de erros e feedbacks */}
-        <div className="w-full flex justify-center pt-1">
+        {/* Chamada insistente quando o cliente já recebeu o pedido e ainda não avaliou */}
+        {pendingReviewOrders.length > 0 && (
+          <div className="bg-gradient-to-r from-amber-50 to-rose-50 border border-amber-200 rounded-3xl p-4 flex items-center justify-between gap-3 shadow-xs">
+            <div className="min-w-0 flex-1">
+              <p className="font-extrabold text-xs sm:text-sm text-amber-900 flex items-center gap-1.5">
+                <Star className="w-4 h-4 fill-amber-400 text-amber-500 shrink-0" />
+                <span>Seu pedido foi entregue! Avalie seus dindins</span>
+              </p>
+              <p className="text-[11px] sm:text-xs text-amber-700 mt-0.5 leading-snug">
+                Você tem {pendingReviewOrders.length}{' '}
+                {pendingReviewOrders.length === 1
+                  ? 'pedido aguardando suas 5 estrelas e comentário.'
+                  : 'pedidos aguardando suas 5 estrelas e comentário.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => openReviewsCenter(pendingReviewOrders[0].id, 'rate')}
+              className="shrink-0 bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs px-4 py-2 rounded-full shadow-xs active:scale-95 transition-all"
+            >
+              Avaliar agora
+            </button>
+          </div>
+        )}
+
+        {/* Botões para abrir a Central de Avaliações e a Central de Erros */}
+        <div className="w-full flex flex-wrap items-center justify-center gap-2.5 pt-1">
+          <button
+            type="button"
+            onClick={() => openReviewsCenter(pendingReviewOrders[0]?.id ?? null)}
+            className="inline-flex flex-col items-center justify-center text-center leading-snug bg-white hover:bg-amber-50 text-amber-700 border border-amber-200 font-bold text-xs px-5 py-2 rounded-full shadow-xs active:scale-95 transition-all"
+          >
+            <span className="flex items-center justify-center gap-1.5">
+              <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-500" />
+              <span>Central de Avaliações</span>
+              {pendingReviewOrders.length > 0 && (
+                <span className="bg-rose-500 text-white text-[10px] font-extrabold px-1.5 py-0.2 rounded-full">
+                  {pendingReviewOrders.length}
+                </span>
+              )}
+            </span>
+            <span className="text-[10px] font-semibold text-amber-600 mt-0.5">
+              {publicReviewsSummary.count > 0
+                ? `★ ${publicReviewsSummary.avg.toFixed(1)} • ${publicReviewsSummary.count} ${publicReviewsSummary.count === 1 ? 'avaliação' : 'avaliações'}`
+                : 'Veja comentários e avalie seu pedido'}
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={() => setIsFeedbackOpen(true)}
-            className="mx-auto inline-flex flex-col items-center justify-center text-center leading-snug bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 font-bold text-xs px-5 py-2 rounded-full shadow-xs active:scale-95 transition-all"
+            className="inline-flex flex-col items-center justify-center text-center leading-snug bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 font-bold text-xs px-5 py-2 rounded-full shadow-xs active:scale-95 transition-all"
           >
             <span className="block w-full text-center">
               Tem algo de errado?
@@ -2170,6 +2355,27 @@ export function App() {
 
         {renderPushBanner()}
 
+        {pendingReviewOrders.length > 0 && (
+          <div className="bg-amber-50 border border-amber-200 rounded-3xl p-4 flex items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <p className="font-extrabold text-xs sm:text-sm text-amber-900 flex items-center gap-1.5">
+                <Star className="w-4 h-4 fill-amber-400 text-amber-500 shrink-0" />
+                <span>Avalie seus sabores entregues!</span>
+              </p>
+              <p className="text-[11px] sm:text-xs text-amber-700 mt-0.5 leading-snug">
+                Já consumiu seu dindin? Sua opinião com 5 estrelas e comentário ajuda toda a loja.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => openReviewsCenter(pendingReviewOrders[0].id, 'rate')}
+              className="shrink-0 bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs px-4 py-2 rounded-full active:scale-95 transition-all"
+            >
+              Avaliar pedido
+            </button>
+          </div>
+        )}
+
         {activeGuestOrders.length === 0 ? (
           <div className="bg-white rounded-3xl p-8 text-center border border-slate-100">
             <p className="text-slate-500 text-sm">
@@ -2365,6 +2571,29 @@ export function App() {
                   <p className="text-xs font-bold text-slate-800">
                     Total: R$ {order.total.toFixed(2).replace('.', ',')}
                   </p>
+                  {order.status === 'Entregue' && (
+                    <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+                      {order.reviewed ? (
+                        <button
+                          type="button"
+                          onClick={() => openReviewsCenter(null, 'list')}
+                          className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-full"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Pedido avaliado • Ver avaliações</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => openReviewsCenter(order.id, 'rate')}
+                          className="inline-flex items-center gap-1.5 text-xs font-bold text-white bg-amber-500 hover:bg-amber-600 px-4 py-2 rounded-full shadow-xs active:scale-95 transition-all"
+                        >
+                          <Star className="w-3.5 h-3.5 fill-white" />
+                          <span>Avaliar este pedido</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               ))}
           </div>
@@ -3359,6 +3588,33 @@ export function App() {
     )
   }
 
+  {/* Lembrete insistente flutuante de avaliação */}
+  {
+    reviewReminderToast && !stockNotice && pendingReviewOrders.length > 0 && (
+      <div
+        role="status"
+        className="fixed safe-toast-top inset-x-3 z-50 max-w-md mx-auto bg-amber-500 text-white text-xs sm:text-sm font-bold rounded-2xl px-4 py-3 shadow-xl flex items-center justify-between gap-3"
+      >
+        <button
+          type="button"
+          onClick={() => openReviewsCenter(pendingReviewOrders[0].id, 'rate')}
+          className="text-left flex-1 flex items-center gap-2 min-w-0"
+        >
+          <Star className="w-4 h-4 fill-white shrink-0" />
+          <span className="leading-snug break-words">{reviewReminderToast}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setReviewReminderToast('')}
+          aria-label="Dispensar lembrete"
+          className="p-1 rounded-full hover:bg-white/20 shrink-0"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+    )
+  }
+
   {/* Aviso de cookies */ }
   {
     consent === null && (
@@ -3463,6 +3719,18 @@ export function App() {
         open={isFeedbackOpen}
         onClose={() => setIsFeedbackOpen(false)}
         defaultName={profile.name}
+      />
+
+      <ReviewsModal
+        open={isReviewsOpen}
+        onClose={() => setIsReviewsOpen(false)}
+        guestId={guestId}
+        defaultName={profile.name}
+        pendingOrders={pendingReviewOrders}
+        products={products}
+        initialOrderId={reviewTargetOrderId}
+        initialTab={reviewInitialTab}
+        onOrderReviewed={handleOrderReviewed}
       />
     </div>
   );
