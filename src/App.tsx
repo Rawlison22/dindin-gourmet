@@ -1105,16 +1105,13 @@ export function App() {
     window.setTimeout(() => setStockNotice(''), 4500);
   };
 
-  const formatProductContents = (product: Product): string => {
+  const formatProductPresentationLines = (product: Product): string[] => {
     if (isCombo(product) && product.components && product.components.length > 0) {
-      const parts = product.components.map(
-        (c) => `${c.quantity}x ${products.find((p) => p.id === c.productId)?.name ?? 'item'}`
+      return product.components.map(
+        (c) => `• ${c.quantity}x ${products.find((p) => p.id === c.productId)?.name ?? 'item'}`
       );
-      if (parts.length === 1) return parts[0];
-      if (parts.length === 2) return `${parts[0]} e ${parts[1]}`;
-      return `${parts.slice(0, -1).join(', ')} e ${parts[parts.length - 1]}`;
     }
-    return `1x ${product.name}`;
+    return [`• 1x ${product.name}`];
   };
 
   const buildShareImageFile = async (product: Product): Promise<File | null> => {
@@ -1144,6 +1141,15 @@ export function App() {
     }
   };
 
+  const formatShareDescription = (raw?: string, max = 140): string => {
+    const normalized = (raw ?? '').replace(/\s+/g, ' ').trim();
+    if (!normalized) return '';
+    if (normalized.length <= max) return normalized;
+    const cut = normalized.slice(0, max - 1);
+    const lastSpace = cut.lastIndexOf(' ');
+    return `${(lastSpace > 40 ? cut.slice(0, lastSpace) : cut).trimEnd()}…`;
+  };
+
   const handleShare = async (product?: Product) => {
     const shareUrl = product
       ? `${window.location.origin}/?produto=${encodeURIComponent(product.id)}`
@@ -1152,14 +1158,28 @@ export function App() {
       ? `${product.name} — Dindins Gourmet | Sonho Realizado`
       : 'Dindins Gourmet | Sonho Realizado';
 
+    const compactDesc = product ? formatShareDescription(product.description) : '';
+    const itemLines = product ? formatProductPresentationLines(product) : [];
     const shareText = product
       ? [
-          `${product.name} — R$ ${product.price.toFixed(2).replace('.', ',')}`,
-          `Inclui: ${formatProductContents(product)}`,
-          ...(product.description?.trim() ? [product.description.trim()] : []),
-          'Peça o seu na Dindins Gourmet | Sonho Realizado:',
+          '🍨 Dindins Gourmet | Sonho Realizado',
+          '',
+          `✨ ${product.name}`,
+          `💰 Valor: R$ ${product.price.toFixed(2).replace('.', ',')}`,
+          '',
+          '📦 O que vem:',
+          ...itemLines,
+          ...(compactDesc ? ['', `📝 ${compactDesc}`] : []),
+          '',
+          '👇 Peça o seu pelo site:',
         ].join('\n')
-      : 'Conheça os dindins gourmet artesanais da Sonho Realizado! Peça pelo site e acompanhe em tempo real:';
+      : [
+          '🍨 Dindins Gourmet | Sonho Realizado',
+          '',
+          'Sabores artesanais preparados com carinho!',
+          '',
+          '👇 Confira o cardápio completo e faça seu pedido:',
+        ].join('\n');
 
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       if (product) {
@@ -1169,7 +1189,6 @@ export function App() {
             await navigator.share({
               title: shareTitle,
               text: `${shareText}\n${shareUrl}`,
-              url: shareUrl,
               files: [imageFile],
             });
             return;

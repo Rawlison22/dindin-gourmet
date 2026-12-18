@@ -68,9 +68,13 @@ export default async function handler(req, res) {
           }
         }
 
-        const extraDesc = clean(product.description, 220);
+        const normalizedDesc = clean(String(product.description || '').replace(/\s+/g, ' '), 120);
+        const extraDesc =
+          normalizedDesc.length >= 120
+            ? `${normalizedDesc.slice(0, 117).replace(/\s+\S*$/, '')}…`
+            : normalizedDesc;
         title = priceText
-          ? `${name} (${priceText}) — Dindins Gourmet | Sonho Realizado`
+          ? `${name} — ${priceText}`
           : `${name} — Dindins Gourmet | Sonho Realizado`;
         description = [
           `Inclui: ${contents}`,
