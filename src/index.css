@@ -9,6 +9,32 @@ body {
   font-family: 'Inter', system-ui, -apple-system, sans-serif;
   -webkit-tap-highlight-color: transparent;
   touch-action: pan-x pan-y;
+  overflow-x: hidden;
+}
+
+/* Respeita área segura no iOS (notch, Dynamic Island e barra inferior) */
+.safe-page {
+  min-height: 100dvh;
+  padding-bottom: calc(6rem + env(safe-area-inset-bottom));
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+.safe-header {
+  padding-top: env(safe-area-inset-top);
+}
+.safe-bottom-bar {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.safe-toast-top {
+  top: calc(6rem + env(safe-area-inset-top));
+}
+.safe-cookie-bottom {
+  bottom: calc(5rem + env(safe-area-inset-bottom));
+}
+.safe-modal-overlay {
+  padding-top: env(safe-area-inset-top);
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
 }
 
 input,

@@ -241,7 +241,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
   const activeBadge = getRatingBadge(rating);
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div className="fixed inset-0 z-50 pt-[env(safe-area-inset-top)] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
       <style>{`
         @keyframes emojiPopFade {
           0% { transform: translate(0, 0) scale(0.5); opacity: 1; }
@@ -256,7 +256,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
         }
       `}</style>
 
-      <div className="bg-white w-full max-w-xl max-h-[92vh] rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden">
+      <div className="bg-white w-full max-w-xl max-h-[90dvh] rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden">
         {/* Cabeçalho */}
         <div className="bg-gradient-to-r from-rose-500 via-pink-500 to-orange-500 text-white px-5 py-4 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
@@ -312,7 +312,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
         </div>
 
         {/* Conteúdo com rolagem */}
-        <div className="p-5 overflow-y-auto space-y-4">
+        <div className="p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] sm:pb-5 overflow-y-auto space-y-4">
           {tab === 'report' ? (
             <form onSubmit={handleSubmit} className="space-y-4">
               <div>

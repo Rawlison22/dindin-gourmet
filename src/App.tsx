@@ -1427,9 +1427,9 @@ export function App() {
   );
 
   return (
-    <div className="min-h-screen pb-24 bg-slate-50 text-slate-800">
+    <div className="safe-page bg-slate-50 text-slate-800">
       {/* Header Estilo Marketplace */}
-      <header className="sticky top-0 z-30 bg-gradient-to-r from-rose-500 via-pink-500 to-orange-500 text-white shadow-md rounded-b-3xl">
+      <header className="sticky top-0 z-30 safe-header bg-gradient-to-r from-rose-500 via-pink-500 to-orange-500 text-white shadow-md rounded-b-3xl">
         <div className="max-w-4xl mx-auto px-4 pt-4 pb-5">
           <div className="flex items-start justify-between gap-2 mb-3">
             <div
@@ -2709,14 +2709,14 @@ export function App() {
       const modalSoldOut = modalStock <= 0 || !selectedProduct.available;
       return (
         <div
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="fixed inset-0 z-50 safe-modal-overlay bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={() => setSelectedProductId(null)}
           role="dialog"
           aria-modal="true"
           aria-labelledby="product-modal-title"
         >
           <div
-            className="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full overflow-hidden shadow-2xl max-h-[90vh] flex flex-col"
+            className="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full overflow-hidden shadow-2xl max-h-[90dvh] flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="relative h-56 sm:h-64 bg-slate-100 shrink-0">
@@ -2752,7 +2752,7 @@ export function App() {
               ) : null}
             </div>
 
-            <div className="p-5 space-y-4 overflow-y-auto">
+            <div className="p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] sm:pb-5 space-y-4 overflow-y-auto">
               <div className="flex items-start justify-between gap-3">
                 <div>
                   {selectedProduct.category && (
@@ -2856,8 +2856,8 @@ export function App() {
   {/* Modal de instrução de instalação no iPhone/iPad (Safari) */ }
   {
     showIosInstallHelp && (
-      <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-        <div className="bg-white rounded-3xl max-w-sm w-full p-5 space-y-4 shadow-2xl">
+      <div className="fixed inset-0 z-50 safe-modal-overlay bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="bg-white rounded-3xl max-w-sm w-full p-5 space-y-4 shadow-2xl max-h-[90dvh] overflow-y-auto">
           <div className="flex items-center justify-between">
             <h3 className="font-extrabold text-base text-slate-800">
               Instalar no iPhone / iPad
@@ -2903,10 +2903,10 @@ export function App() {
   {/* Modal de produto (admin) */ }
   {
     productDraft && adminUnlocked && (
-      <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="fixed inset-0 z-50 safe-modal-overlay bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
         <form
           onSubmit={handleSaveProduct}
-          className="bg-white rounded-3xl max-w-sm w-full p-5 space-y-3 shadow-2xl max-h-[90vh] overflow-y-auto"
+          className="bg-white rounded-3xl max-w-sm w-full p-5 space-y-3 shadow-2xl max-h-[90dvh] overflow-y-auto"
         >
           <div className="flex items-center justify-between">
             <h3 className="font-extrabold text-base text-slate-800">
@@ -3173,7 +3173,7 @@ export function App() {
     stockNotice && (
       <div
         role="alert"
-        className="fixed top-24 inset-x-3 z-50 max-w-md mx-auto bg-slate-800 text-white text-sm font-semibold rounded-2xl px-4 py-3 shadow-xl text-center"
+        className="fixed safe-toast-top inset-x-3 z-50 max-w-md mx-auto bg-slate-800 text-white text-sm font-semibold rounded-2xl px-4 py-3 shadow-xl text-center"
       >
         {stockNotice}
       </div>
@@ -3183,7 +3183,7 @@ export function App() {
   {/* Aviso de cookies */ }
   {
     consent === null && (
-      <div className="fixed bottom-20 inset-x-3 z-40 max-w-md mx-auto bg-white rounded-3xl shadow-2xl border border-slate-200 p-4 space-y-3">
+      <div className="fixed safe-cookie-bottom inset-x-3 z-40 max-w-md mx-auto bg-white rounded-3xl shadow-2xl border border-slate-200 p-4 space-y-3">
         <p className="text-xs text-slate-600 leading-relaxed">
           🍪 Posso lembrar de você neste aparelho? Se aceitar, guardo seu nome, endereço e o tema
           escolhido para agilizar os próximos pedidos.
@@ -3207,7 +3207,7 @@ export function App() {
   }
 
   {/* Barra de Navegação Inferior Fixa */ }
-      <nav className="fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 rounded-t-3xl shadow-lg overflow-hidden">
+      <nav className="fixed bottom-0 inset-x-0 z-30 safe-bottom-bar bg-white border-t border-slate-200 rounded-t-3xl shadow-lg overflow-hidden">
         <div className="max-w-4xl mx-auto grid grid-cols-3">
           <button
             type="button"
