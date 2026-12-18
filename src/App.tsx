@@ -33,6 +33,7 @@ import {
   ClipboardList,
   RefreshCw,
   Film,
+  Share2,
 } from 'lucide-react';
 import type {
   Product,
@@ -432,7 +433,17 @@ export function App() {
   const [productsError, setProductsError] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [cart, setCart] = useState<CartItem[]>([]);
-  const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
+  const [selectedProductId, setSelectedProductId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return new URLSearchParams(window.location.search).get('produto');
+  });
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('produto')) {
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+  }, []);
   const [isFeedbackOpen, setIsFeedbackOpen] = useState(false);
 
   // Perfil salvo do cliente
@@ -1094,6 +1105,38 @@ export function App() {
     window.setTimeout(() => setStockNotice(''), 4500);
   };
 
+  const handleShare = async (product?: Product) => {
+    const shareUrl = product
+      ? `${window.location.origin}/?produto=${encodeURIComponent(product.id)}`
+      : window.location.origin;
+    const shareTitle = product
+      ? `${product.name} — Dindins Gourmet | Sonho Realizado`
+      : 'Dindins Gourmet | Sonho Realizado';
+    const shareText = product
+      ? `Olha esse dindin de ${product.name} (R$ ${product.price.toFixed(2).replace('.', ',')})! Peça o seu na Dindins Gourmet | Sonho Realizado:`
+      : 'Conheça os dindins gourmet artesanais da Sonho Realizado! Peça pelo site e acompanhe em tempo real:';
+
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({ title: shareTitle, text: shareText, url: shareUrl });
+        return;
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
+      }
+    }
+
+    try {
+      await navigator.clipboard.writeText(`${shareText} ${shareUrl}`);
+      showStockNotice(
+        product
+          ? 'Link do sabor copiado! Agora é só colar e compartilhar.'
+          : 'Link da loja copiado! Agora é só colar e compartilhar.'
+      );
+    } catch {
+      showStockNotice(`Compartilhe este link: ${shareUrl}`);
+    }
+  };
+
   // Funções do Carrinho
   const addToCart = (product: Product) => {
     const check = checkCart(cartLinesWith(product.id, 1), products);
@@ -1490,7 +1533,18 @@ export function App() {
             </div>
 
             <div className="flex flex-col items-center gap-1.5 shrink-0">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 sm:gap-2">
+                {/* Compartilhar loja */}
+                <button
+                  type="button"
+                  onClick={() => void handleShare()}
+                  className="bg-white/15 backdrop-blur-md p-2 rounded-full border border-white/20 active:scale-95 transition-all"
+                  aria-label="Compartilhar loja"
+                  title="Compartilhar loja"
+                >
+                  <Share2 className="w-4 h-4" />
+                </button>
+
                 {/* WhatsApp da loja */}
                 <a
                   href={STORE_WHATSAPP_URL}
@@ -2763,6 +2817,15 @@ export function App() {
                 alt={selectedProduct.name}
                 dimmed={modalSoldOut}
               />
+              <button
+                type="button"
+                onClick={() => void handleShare(selectedProduct)}
+                aria-label={`Compartilhar ${selectedProduct.name}`}
+                title="Compartilhar produto"
+                className="absolute top-3 right-14 z-10 bg-white hover:bg-slate-100 text-slate-800 p-2 rounded-full shadow-md transition-colors"
+              >
+                <Share2 className="w-5 h-5" />
+              </button>
               <button
                 type="button"
                 onClick={() => setSelectedProductId(null)}
