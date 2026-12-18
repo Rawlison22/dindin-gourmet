@@ -66,7 +66,6 @@ async function getClientSubscriptionDocs(db) {
   const snap = await db.collection('push_subscriptions').get();
   return snap.docs.filter((d) => d.data()?.isAdmin !== true);
 }
-
 const STATUS_COPY = {
   'Pedido Recebido': {
     title: 'Pedido Recebido!',

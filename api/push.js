@@ -37,7 +37,6 @@ function isCronAuthorized(req) {
   const expected = Buffer.from(`Bearer ${secret}`);
   return received.length === expected.length && crypto.timingSafeEqual(received, expected);
 }
-
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Método não permitido.' });
 
