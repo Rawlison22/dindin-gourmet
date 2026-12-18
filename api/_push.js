@@ -367,67 +367,113 @@ export async function sendLowStockPush({ productIds = [] } = {}) {
   return { ok: true, sent };
 }
 
-// ---------- Promoções aleatórias ao longo do dia ----------
-const PROMO_START_HOUR = 8; // 08:00 (horário de Fortaleza/João Pessoa)
-const PROMO_END_HOUR = 21; // até 20:59
-const PROMO_MIN_GAP_MS = 60 * 60 * 1000; // no mínimo 1h entre promoções
+// ---------- Notificações pós-refeição (máximo 2 por dia) ----------
+const REVIEW_START_HOUR = 8; // 08:00 (horário de Fortaleza/João Pessoa)
+const REVIEW_END_HOUR = 21; // até 20:59
+const PROMO_MAX_PER_DAY = 2;
 
-const PROMO_TITLES = [
-  'Venha pedir o seu dindin conosco!',
-  'Bateu aquela vontade?',
-  'Hora do dindin!',
-  'Seu momento doce chegou!',
-  'Dindins Gourmet | Sonho Realizado',
-  'Que tal um docinho gelado?',
-  'Chegou a hora de se mimar!',
-  'O dindin está te esperando!',
+// Horários padrão após café da manhã, almoço e janta (fuso America/Fortaleza)
+const MEAL_SLOTS = [
+  { id: 'breakfast', label: 'pós-café da manhã', startMinutes: 8 * 60 + 30, endMinutes: 10 * 60 + 30 },
+  { id: 'lunch', label: 'pós-almoço', startMinutes: 13 * 60, endMinutes: 15 * 60 },
+  { id: 'dinner', label: 'pós-janta', startMinutes: 20 * 60, endMinutes: 21 * 60 + 30 },
 ];
 
-const PROMO_BODIES = [
-  'Venha pedir o seu dindin conosco! Geladinho, cremoso e feito com carinho.',
-  'Que tal adoçar o seu dia com um dindin gourmet? Faça seu pedido!',
-  'Bateu aquela vontade de algo geladinho? Peça já o seu dindin!',
-  'O dindin perfeito está esperando por você. Venha pedir o seu!',
-  'Dia quente pede dindin gelado. Venha pedir o seu conosco!',
-  'Seu momento doce está a um toque de distância. Peça o seu dindin!',
-  'Hoje tem dindin fresquinho! Garanta o seu antes que acabe.',
-  'Um dindin cai bem a qualquer hora. Venha pedir o seu!',
-  'Presenteie você mesmo: peça um dindin gourmet agora!',
-  'Chame a família e peça dindins para todo mundo. Venha pedir conosco!',
-  'Já provou os nossos sabores hoje? Venha pedir o seu dindin!',
-  'Dê uma pausa no dia e saboreie um dindin gourmet. Peça já o seu!',
-  'Tem dindin de {sabor} esperando por você. Venha pedir o seu!',
-  'Que tal um dindin de {sabor} agora? Peça conosco!',
-  'Está com vontade de doce? O dindin de {sabor} está pronto para você!',
-  'Dindin de {sabor} geladinho te chamando. Venha pedir o seu conosco!',
+const MEAL_PLANS = [
+  ['breakfast', 'lunch'],
+  ['lunch', 'dinner'],
+  ['breakfast', 'dinner'],
 ];
 
-const hourInFortaleza = (date = new Date()) =>
-  Number(
-    new Intl.DateTimeFormat('en-US', {
-      hour: 'numeric',
-      hourCycle: 'h23',
-      timeZone: 'America/Fortaleza',
-    }).format(date)
+const MEAL_TITLES = {
+  breakfast: [
+    'Depois do café, que tal um docinho?',
+    'Hora do dindin da manhã!',
+    'Comece o dia mais doce!',
+    'Dindins Gourmet | Sonho Realizado',
+  ],
+  lunch: [
+    'Sobremesa depois do almoço?',
+    'Bateu aquela vontade pós-almoço?',
+    'Hora da sobremesa geladinha!',
+    'Depois do almoço pede um dindin!',
+  ],
+  dinner: [
+    'Sobremesa depois do jantar?',
+    'Feche a noite com um dindin!',
+    'Bateu vontade de doce à noite?',
+    'Seu momento doce da noite chegou!',
+  ],
+};
+
+const MEAL_BODIES = {
+  breakfast: [
+    'Depois do café da manhã, um dindin geladinho cai super bem. Peça já o seu!',
+    'Já pensou em um dindin de {sabor} de sobremesa hoje? Venha pedir conosco!',
+    'Café tomado! Agora só falta um dindin gourmet de {sabor} para adoçar sua manhã.',
+    'Que tal garantir seus dindins para o dia todo? Temos {sabor} fresquinho esperando por você!',
+  ],
+  lunch: [
+    'Depois do almoço, nada melhor que um dindin cremoso de sobremesa! Venha pedir o seu.',
+    'Hora da sobremesa pós-almoço! Tem dindin de {sabor} geladinho esperando por você.',
+    'Almoçou e bateu aquela vontade de doce? Peça agora seu dindin de {sabor}!',
+    'Refresque sua tarde depois do almoço com um dindin gourmet de {sabor}!',
+  ],
+  dinner: [
+    'Depois do jantar, você merece uma sobremesa! Peça seu dindin gourmet agora.',
+    'Jantou e bateu vontade de doce? O dindin de {sabor} está te esperando!',
+    'Feche a noite com chave de ouro: peça um dindin geladinho de {sabor}!',
+    'Sobremesa da noite garantida! Temos dindin de {sabor} pronto para você.',
+  ],
+};
+
+function getFortalezaClock(date = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Fortaleza',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(date);
+
+  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  const hour = Number(map.hour);
+  const minute = Number(map.minute);
+  return {
+    dateKey: `${map.year}-${map.month}-${map.day}`,
+    hour,
+    minute,
+    minutesOfDay: hour * 60 + minute,
+  };
+}
+
+function getActiveMealSlot(minutesOfDay) {
+  return (
+    MEAL_SLOTS.find(
+      (slot) => minutesOfDay >= slot.startMinutes && minutesOfDay < slot.endMinutes
+    ) || null
   );
+}
 
-// Dispara uma mensagem promocional ALEATÓRIA para todos os clientes com notificações ativas.
-// Chamado várias vezes ao dia por um agendador externo (veja .github/workflows/promo-push.yml).
+// Dispara no máximo 2 notificações por dia, sempre após os horários padrão de refeição
+// (café da manhã, almoço e janta). Chamado pelo agendador (.github/workflows/promo-push.yml).
 export async function sendPromoPush({ force = false } = {}) {
   if (!ensureVapid()) return { ok: false, reason: 'vapid_nao_configurado' };
 
-  const hour = hourInFortaleza();
-  if (!force && (hour < PROMO_START_HOUR || hour >= PROMO_END_HOUR)) {
-    return { ok: true, sent: 0, skipped: 'fora_do_horario' };
+  const clock = getFortalezaClock();
+  const activeSlot = getActiveMealSlot(clock.minutesOfDay);
+  if (!force && !activeSlot) {
+    return { ok: true, sent: 0, skipped: 'fora_da_janela_refeicao' };
   }
+
+  const slot =
+    activeSlot ||
+    MEAL_SLOTS.find((s) => clock.minutesOfDay < s.endMinutes) ||
+    MEAL_SLOTS[MEAL_SLOTS.length - 1];
 
   const db = getDb();
-  const metaRef = db.collection('meta').doc('promo_push');
-  const meta = (await metaRef.get()).data() || {};
-  if (!force && meta.lastSentAt && Date.now() - meta.lastSentAt < PROMO_MIN_GAP_MS) {
-    return { ok: true, sent: 0, skipped: 'intervalo_minimo' };
-  }
-
   const productsSnap = await db.collection('products').get();
   const flavors = productsSnap.docs
     .map((d) => d.data() || {})
@@ -437,22 +483,115 @@ export async function sendPromoPush({ force = false } = {}) {
   // Sem nenhum sabor disponível não faz sentido chamar o cliente para pedir
   if (flavors.length === 0) return { ok: true, sent: 0, skipped: 'sem_estoque' };
 
-  let pool = PROMO_BODIES;
-  const withoutRepeat = pool.filter((b) => b !== meta.lastBody);
+  const clients = await getClientSubscriptionDocs(db);
+  if (clients.length === 0) return { ok: true, sent: 0, skipped: 'sem_clientes' };
+
+  const metaRef = db.collection('meta').doc('promo_push');
+  const now = Date.now();
+  let lastBody = '';
+
+  if (!force) {
+    const claim = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(metaRef);
+      const meta = snap.exists ? snap.data() || {} : {};
+      const sameDay = meta.dailyDate === clock.dateKey;
+      const dailyCount = sameDay ? Number(meta.dailyCount || 0) : 0;
+      const sentSlots = sameDay && Array.isArray(meta.sentSlots) ? meta.sentSlots : [];
+      const plannedSlots =
+        sameDay && Array.isArray(meta.plannedSlots) && meta.plannedSlots.length === PROMO_MAX_PER_DAY
+          ? meta.plannedSlots
+          : pick(MEAL_PLANS);
+
+      if (dailyCount >= PROMO_MAX_PER_DAY) {
+        return { ok: false, skipped: 'limite_diario' };
+      }
+      if (sentSlots.includes(slot.id)) {
+        return { ok: false, skipped: 'janela_ja_enviada' };
+      }
+
+      const slotIndex = MEAL_SLOTS.findIndex((s) => s.id === slot.id);
+      const remainingSlotsFromHere = MEAL_SLOTS.length - slotIndex;
+      const remainingNeeded = PROMO_MAX_PER_DAY - dailyCount;
+
+      // Segue o plano de 2 refeições do dia, mas compensa na(s) última(s) janela(s) se alguma anterior falhou
+      if (!plannedSlots.includes(slot.id) && remainingSlotsFromHere > remainingNeeded) {
+        if (!sameDay) {
+          tx.set(
+            metaRef,
+            {
+              dailyDate: clock.dateKey,
+              dailyCount: 0,
+              sentSlots: [],
+              plannedSlots,
+            },
+            { merge: true }
+          );
+        }
+        return { ok: false, skipped: 'fora_do_plano_diario' };
+      }
+
+      tx.set(
+        metaRef,
+        {
+          dailyDate: clock.dateKey,
+          dailyCount: dailyCount + 1,
+          sentSlots: [...sentSlots, slot.id],
+          plannedSlots,
+          lastSentAt: now,
+        },
+        { merge: true }
+      );
+      return { ok: true, lastBody: meta.lastBody || '' };
+    });
+
+    if (!claim.ok) {
+      return { ok: true, sent: 0, skipped: claim.skipped, meal: slot.id };
+    }
+    lastBody = claim.lastBody;
+  } else {
+    const meta = (await metaRef.get()).data() || {};
+    lastBody = meta.lastBody || '';
+  }
+
+  let pool = MEAL_BODIES[slot.id] || MEAL_BODIES.lunch;
+  const withoutRepeat = pool.filter((b) => b !== lastBody);
   if (withoutRepeat.length > 0) pool = withoutRepeat;
   const template = pick(pool);
   const body = template.replace('{sabor}', pick(flavors));
-  const title = pick(PROMO_TITLES);
+  const title = pick(MEAL_TITLES[slot.id] || MEAL_TITLES.lunch);
 
-  const clients = await getClientSubscriptionDocs(db);
   const sent = await deliverPushToDocs(
     clients,
     { title, body, url: '/', tag: 'promo' },
     { ttl: 2 * 60 * 60 }
   );
 
-  await metaRef.set({ lastSentAt: Date.now(), lastBody: template }, { merge: true });
-  return { ok: true, sent, title, body };
+  if (!force && sent === 0) {
+    // Libera a vaga se nenhum aparelho recebeu de fato
+    await db
+      .runTransaction(async (tx) => {
+        const snap = await tx.get(metaRef);
+        if (!snap.exists) return;
+        const meta = snap.data() || {};
+        if (meta.dailyDate !== clock.dateKey) return;
+        const nextSentSlots = (Array.isArray(meta.sentSlots) ? meta.sentSlots : []).filter(
+          (id) => id !== slot.id
+        );
+        tx.set(
+          metaRef,
+          {
+            dailyCount: Math.max(0, Number(meta.dailyCount || 1) - 1),
+            sentSlots: nextSentSlots,
+          },
+          { merge: true }
+        );
+      })
+      .catch(() => {});
+  } else {
+    await metaRef.set({ lastBody: template }, { merge: true }).catch(() => {});
+  }
+
+  return { ok: true, sent, meal: slot.id, title, body };
 }
 
 // ---------- Lembretes aleatórios e insistentes de avaliação ----------
@@ -498,8 +637,8 @@ function summarizeOrderFlavors(order) {
 export async function sendReviewReminderPushes({ force = false } = {}) {
   if (!ensureVapid()) return { ok: false, reason: 'vapid_nao_configurado' };
 
-  const hour = hourInFortaleza();
-  if (!force && (hour < PROMO_START_HOUR || hour >= PROMO_END_HOUR)) {
+  const { hour } = getFortalezaClock();
+  if (!force && (hour < REVIEW_START_HOUR || hour >= REVIEW_END_HOUR)) {
     return { ok: true, sent: 0, skipped: 'fora_do_horario' };
   }
 
