@@ -1,4 +1,18 @@
 {
+  "rewrites": [
+    {
+      "source": "/",
+      "has": [
+        { "type": "query", "key": "produto" },
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*(WhatsApp|facebookexternalhit|Facebot|Twitterbot|TelegramBot|Discordbot|Slackbot|LinkedInBot|Applebot|Pinterest).*"
+        }
+      ],
+      "destination": "/api/share-product"
+    }
+  ],
   "headers": [
     {
       "source": "/(.*)",

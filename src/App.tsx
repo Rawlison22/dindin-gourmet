@@ -1105,6 +1105,45 @@ export function App() {
     window.setTimeout(() => setStockNotice(''), 4500);
   };
 
+  const formatProductContents = (product: Product): string => {
+    if (isCombo(product) && product.components && product.components.length > 0) {
+      const parts = product.components.map(
+        (c) => `${c.quantity}x ${products.find((p) => p.id === c.productId)?.name ?? 'item'}`
+      );
+      if (parts.length === 1) return parts[0];
+      if (parts.length === 2) return `${parts[0]} e ${parts[1]}`;
+      return `${parts.slice(0, -1).join(', ')} e ${parts[parts.length - 1]}`;
+    }
+    return `1x ${product.name}`;
+  };
+
+  const buildShareImageFile = async (product: Product): Promise<File | null> => {
+    const rawUrl =
+      product.image?.trim() ||
+      product.media?.find((item) => item.type === 'image' && item.url?.trim())?.url?.trim() ||
+      '';
+    if (!rawUrl) return null;
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 3500);
+    try {
+      const res = await fetch(rawUrl, { signal: controller.signal });
+      if (!res.ok) return null;
+      const blob = await res.blob();
+      if (!blob.type.startsWith('image/')) return null;
+      const ext = blob.type.split('/')[1]?.split(';')[0]?.replace('jpeg', 'jpg') || 'jpg';
+      const slug = (product.name || 'dindin')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'dindin';
+      return new File([blob], `${slug}.${ext}`, { type: blob.type });
+    } catch {
+      return null;
+    } finally {
+      window.clearTimeout(timer);
+    }
+  };
+
   const handleShare = async (product?: Product) => {
     const shareUrl = product
       ? `${window.location.origin}/?produto=${encodeURIComponent(product.id)}`
@@ -1112,11 +1151,34 @@ export function App() {
     const shareTitle = product
       ? `${product.name} — Dindins Gourmet | Sonho Realizado`
       : 'Dindins Gourmet | Sonho Realizado';
+
     const shareText = product
-      ? `Olha esse dindin de ${product.name} (R$ ${product.price.toFixed(2).replace('.', ',')})! Peça o seu na Dindins Gourmet | Sonho Realizado:`
+      ? [
+          `${product.name} — R$ ${product.price.toFixed(2).replace('.', ',')}`,
+          `Inclui: ${formatProductContents(product)}`,
+          ...(product.description?.trim() ? [product.description.trim()] : []),
+          'Peça o seu na Dindins Gourmet | Sonho Realizado:',
+        ].join('\n')
       : 'Conheça os dindins gourmet artesanais da Sonho Realizado! Peça pelo site e acompanhe em tempo real:';
 
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      if (product) {
+        try {
+          const imageFile = await buildShareImageFile(product);
+          if (imageFile && typeof navigator.canShare === 'function' && navigator.canShare({ files: [imageFile] })) {
+            await navigator.share({
+              title: shareTitle,
+              text: `${shareText}\n${shareUrl}`,
+              url: shareUrl,
+              files: [imageFile],
+            });
+            return;
+          }
+        } catch (err) {
+          if (err instanceof Error && err.name === 'AbortError') return;
+        }
+      }
+
       try {
         await navigator.share({ title: shareTitle, text: shareText, url: shareUrl });
         return;
@@ -1126,10 +1188,10 @@ export function App() {
     }
 
     try {
-      await navigator.clipboard.writeText(`${shareText} ${shareUrl}`);
+      await navigator.clipboard.writeText(`${shareText}\n${shareUrl}`);
       showStockNotice(
         product
-          ? 'Link do sabor copiado! Agora é só colar e compartilhar.'
+          ? 'Detalhes e link do sabor copiados! Agora é só colar e compartilhar.'
           : 'Link da loja copiado! Agora é só colar e compartilhar.'
       );
     } catch {
