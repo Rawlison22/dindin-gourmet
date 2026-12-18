@@ -10,17 +10,18 @@ export function normalizePhone(raw) {
 }
 
 export const money = (n) => `R$ ${Number(n || 0).toFixed(2).replace('.', ',')}`;
+const stripQuotes = (v) => String(v || '').trim().replace(/^["']|["']$/g, '').trim();
 const list = (v) =>
-  String(v || '')
-    .split(',')
-    .map((s) => s.trim())
+  stripQuotes(v)
+    .split(/[,;]/)
+    .map((s) => stripQuotes(s))
     .filter(Boolean);
 
 function getMailConfig() {
-  const user = (process.env.GMAIL_USER || '').trim();
-  const pass = (process.env.GMAIL_APP_PASSWORD || '').replace(/\s+/g, '').trim();
+  const user = stripQuotes(process.env.GMAIL_USER);
+  const pass = stripQuotes(process.env.GMAIL_APP_PASSWORD).replace(/\s+/g, '');
   const notifyEmails = list(process.env.NOTIFY_EMAILS);
-  const feedbackEmail = (process.env.FEEDBACK_EMAIL || 'luanrawlison22@gmail.com').trim();
+  const feedbackEmail = stripQuotes(process.env.FEEDBACK_EMAIL) || 'luanrawlison22@gmail.com';
   return { user, pass, notifyEmails, feedbackEmail };
 }
 
@@ -30,6 +31,9 @@ function createMailTransport(user, pass) {
     port: 465,
     secure: true,
     auth: { user, pass },
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 15000,
   });
 }
 
@@ -50,8 +54,8 @@ export function buildAlert(order) {
     order.paymentMethod === 'cash'
       ? `dinheiro na entrega${order.changeFor ? `, troco para ${order.changeFor}` : ''}`
       : isPaidOnline
-        ? 'PAGO online (Pix ou cartão)'
-        : `AGUARDANDO PAGAMENTO online (${order.paymentMethod === 'pix' ? 'Pix' : 'Cartão'}) — não preparar antes da confirmação`;
+        ? 'PAGO pelo site (Pix ou cartão)'
+        : `AGUARDANDO PAGAMENTO pelo site (${order.paymentMethod === 'pix' ? 'Pix' : 'Cartão'}) — não preparar antes da confirmação`;
   const items = (order.items || [])
     .map(
       (i) =>

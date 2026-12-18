@@ -4,6 +4,12 @@ export interface ProductComponent {
   quantity: number;
 }
 
+// Foto ou vídeo extra da vitrine do produto (a foto principal continua em `Product.image`)
+export interface ProductMedia {
+  type: 'image' | 'video';
+  url: string; // endereço https:// (Firebase Storage ou link) ou, só para fotos pequenas, data:image/...
+}
+
 export interface Product {
   id: string;
   name: string;
@@ -11,6 +17,7 @@ export interface Product {
   price: number;
   category?: string;
   image: string;
+  media?: ProductMedia[]; // fotos e vídeos adicionais, exibidos ao abrir o produto
   badge?: string;
   available: boolean;
   stock?: number; // unidades em estoque (sem valor = esgotado)
@@ -59,4 +66,46 @@ export interface Order {
   status: OrderStatus;
   createdAt: string;
   createdAtTimestamp?: number;
+}
+
+export type StockLogDirection = 'in' | 'out';
+
+export type StockLogReason =
+  | 'order_placed'
+  | 'order_reclaimed'
+  | 'order_cancelled'
+  | 'order_expired'
+  | 'manual_adjust'
+  | 'product_create'
+  | 'product_edit'
+  | 'product_delete'
+  | 'seed_import';
+
+export interface StockLogItem {
+  productId: string;
+  productName: string;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+}
+
+export interface StockLogEntry {
+  id: string;
+  direction: StockLogDirection;
+  reason: StockLogReason;
+  reasonLabel: string;
+  totalUnits: number;
+  items: StockLogItem[];
+  orderId?: string;
+  customerName?: string;
+  paymentMethod?: Order['paymentMethod'];
+  orderStatus?: string;
+  itemsSubtotal: number;
+  hasShipping: boolean;
+  shippingFee: number;
+  shippingNote: string;
+  totalCost: number;
+  createdAt: string;
+  createdAtTimestamp: number;
+  source?: 'firestore' | 'order_history';
 }

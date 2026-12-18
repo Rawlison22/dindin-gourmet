@@ -262,7 +262,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
           <div className="flex items-center gap-2.5">
             <MessageSquareWarning className="w-5 h-5 shrink-0" />
             <div>
-              <h2 className="font-extrabold text-base leading-tight">Central de Erros e FeedBacks</h2>
+              <h2 className="font-extrabold text-base leading-tight">Central de Erros e Avaliações</h2>
               <p className="text-[11px] text-pink-100">Sua opinião ajuda a melhorar nosso atendimento</p>
             </div>
           </div>
@@ -298,7 +298,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
                 : 'text-slate-600 hover:bg-slate-200/70'
             }`}
           >
-            <span>FeedBacks</span>
+            <span>Avaliações</span>
             {feedbacks.length > 0 && (
               <span
                 className={`text-[10px] px-1.5 py-0.2 rounded-full ${

@@ -26,6 +26,7 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     self.registration.showNotification(data.title, {
       body: data.body,
+      lang: 'pt-BR',
       icon: '/icon-192.png',
       badge: '/favicon-32.png',
       tag: data.tag,

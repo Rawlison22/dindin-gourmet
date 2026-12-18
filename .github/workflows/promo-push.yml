@@ -1,0 +1,33 @@
+name: Notificações promocionais
+
+# Dispara mensagens aleatórias ("Venha pedir o seu dindin conosco") ao longo do dia.
+# Horários (UTC) -> Fortaleza/João Pessoa (UTC-3): 09h, 11h, 13h, 15h, 17h e 19h,
+# com uma espera aleatória de até 25 minutos para o horário nunca ser sempre o mesmo.
+# O servidor só envia entre 08h e 21h e respeita um intervalo mínimo de 1h entre promoções.
+#
+# Configure em GitHub > Settings > Secrets and variables > Actions:
+#   SITE_URL     -> ex.: https://dindin-gourmets.vercel.app
+#   CRON_SECRET  -> o MESMO valor da variável CRON_SECRET cadastrada na Vercel
+on:
+  schedule:
+    - cron: '0 12,14,16,18,20,22 * * *'
+  workflow_dispatch: # permite testar manualmente (envia na hora, ignorando horário e intervalo)
+
+jobs:
+  promo:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Espera aleatória (até 25 minutos)
+        if: github.event_name == 'schedule'
+        run: sleep $((RANDOM % 1500))
+
+      - name: Dispara a notificação promocional
+        env:
+          SITE_URL: ${{ secrets.SITE_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}
+        run: |
+          curl -fsS -X POST "${SITE_URL%/}/api/push" \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            -H "Content-Type: application/json" \
+            -d "{\"action\":\"promo\",\"force\":${FORCE}}"

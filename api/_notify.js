@@ -1,4 +1,4 @@
-import { sendOrderStatusPush } from './_push.js';
+import { sendAdminNewOrderPush, sendOrderStatusPush } from './_push.js';
 
 // Cada canal sai UMA vez por pedido (claim) e só depois de o pedido estar realmente confirmado:
 // dinheiro, ou pagamento online conferido na InfinitePay (payment_check).
@@ -37,6 +37,21 @@ export async function processOrder(deps, orderId, { transactionNsu = '', slug = 
   // Push de confirmação inicial para o cliente (1x por pedido)
   if (order.status === 'Pedido Recebido' && (await deps.claim(orderId, 'initial_push'))) {
     await sendOrderStatusPush(orderId, 'Pedido Recebido').catch(() => {});
+  }
+
+  // Push exclusivo para o Administrador quando o pedido é recebido ou pago (1x por pedido)
+  if (order.status === 'Pedido Recebido' && (await deps.claim(orderId, 'admin_push'))) {
+    const adminPushRes = await sendAdminNewOrderPush(order, {
+      event: order.paymentMethod === 'cash' ? 'created' : 'paid',
+    }).catch((err) => {
+      console.error('processOrder admin_push erro:', err);
+      return { ok: false };
+    });
+    if (adminPushRes?.ok) {
+      sent.push('admin_push');
+    } else {
+      await deps.release(orderId, 'admin_push').catch(() => {});
+    }
   }
 
   const withinRateLimit = await deps.allowAlert();

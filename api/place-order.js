@@ -1,5 +1,6 @@
 import { getDb, makeDeps, readBody } from './_lib.js';
 import { processOrder } from './_notify.js';
+import { sendAdminNewOrderPush, sendLowStockPush } from './_push.js';
 import { OrderError, placeOrder, releaseOrder, sweepExpired } from './_stock.js';
 
 const HANDLE = (process.env.INFINITEPAY_HANDLE || process.env.VITE_INFINITEPAY_HANDLE || '')
@@ -39,6 +40,16 @@ async function createCheckoutLink(order, origin) {
   return url;
 }
 
+// A cada compra: avisa os clientes que restam poucas unidades dos sabores que acabaram de sair do estoque
+async function notifyLowStock(order) {
+  const productIds = (Array.isArray(order?.items) ? order.items : [])
+    .map((line) => line?.product?.id)
+    .filter(Boolean);
+  await sendLowStockPush({ productIds }).catch((err) =>
+    console.error('place-order poucas unidades', err)
+  );
+}
+
 // Cria o pedido, debita o estoque e (Pix/cartão) gera o link de pagamento. Tudo no servidor.
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Método não permitido.' });
@@ -66,6 +77,7 @@ export default async function handler(req, res) {
       if (notifyRes?.failed?.length) {
         console.error('place-order notify cash falhou:', notifyRes.failed);
       }
+      await notifyLowStock(order);
       return res.status(200).json({ order });
     }
 
@@ -79,18 +91,33 @@ export default async function handler(req, res) {
       await db.collection('orders').doc(order.id).update({ checkoutUrl: url });
       order = { ...order, checkoutUrl: url };
 
-      // Notifica imediatamente que um novo pedido Pix/Cartão foi gerado (aguardando pagamento)
+      // Notifica imediatamente que um novo pedido Pix/Cartão foi gerado (e-mail + push exclusivo do admin)
       const deps = makeDeps();
-      if (await deps.claim(order.id, 'created_email').catch(() => false)) {
-        const mailRes = await deps.sendEmail(order).catch((err) => {
-          console.error('place-order email criado erro:', err);
-          return { ok: false };
-        });
-        if (!mailRes?.ok) {
-          await deps.release(order.id, 'created_email').catch(() => {});
-          console.error('place-order email criado falhou:', mailRes);
-        }
-      }
+      await Promise.all([
+        (async () => {
+          if (await deps.claim(order.id, 'created_email').catch(() => false)) {
+            const mailRes = await deps.sendEmail(order).catch((err) => {
+              console.error('place-order email criado erro:', err);
+              return { ok: false };
+            });
+            if (!mailRes?.ok) {
+              await deps.release(order.id, 'created_email').catch(() => {});
+              console.error('place-order email criado falhou:', mailRes);
+            }
+          }
+        })(),
+        (async () => {
+          if (await deps.claim(order.id, 'created_admin_push').catch(() => false)) {
+            const pushRes = await sendAdminNewOrderPush(order, { event: 'created' }).catch((err) => {
+              console.error('place-order admin push criado erro:', err);
+              return { ok: false };
+            });
+            if (!pushRes?.ok) {
+              await deps.release(order.id, 'created_admin_push').catch(() => {});
+            }
+          }
+        })(),
+      ]);
     } catch (err) {
       console.error('link de pagamento', err instanceof Error ? err.message : err);
       await releaseOrder(db, order.id, 'link_failed').catch((e) =>
@@ -101,6 +128,7 @@ export default async function handler(req, res) {
         code: 'payment_link',
       });
     }
+    await notifyLowStock(order);
     return res.status(200).json({ order });
   } catch (err) {
     console.error('place-order', err);

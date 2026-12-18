@@ -27,6 +27,7 @@ function toData(input: Omit<ProductInput, 'id' | 'previousStock'>) {
   const data: Record<string, unknown> = { ...rest };
   if (badge) data.badge = badge; // o Firestore não aceita "undefined"
   if (!input.components?.length) delete data.components;
+  if (!input.media?.length) delete data.media;
   return data;
 }
 
@@ -60,12 +61,13 @@ export async function saveProduct(input: ProductInput): Promise<void> {
   }
   // produto existente: o estoque é ajustado pela DIFERENÇA, assim uma venda que aconteceu
   // enquanto o formulário estava aberto não é apagada
-  const { stock, badge, components, ...fields } = rest;
+  const { stock, badge, components, media, ...fields } = rest;
   const delta = stock - (previousStock ?? stock);
   await updateDoc(doc(db, 'products', id), {
     ...fields,
     badge: badge ? badge : deleteField(),
     components: components?.length ? components : deleteField(),
+    media: media?.length ? media : deleteField(),
     stock: increment(delta),
   });
 }
