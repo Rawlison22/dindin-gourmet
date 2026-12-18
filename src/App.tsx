@@ -1888,15 +1888,15 @@ export function App() {
           </div>
         )}
 
-        {/* Botões para abrir a Central de Avaliações e a Central de Erros */}
-        <div className="w-full flex flex-wrap items-center justify-center gap-2.5 pt-1">
+        {/* Botões em grade (lado a lado) para Central de Avaliações e Central de Erros */}
+        <div className="w-full grid grid-cols-2 gap-2.5 sm:gap-3 pt-1">
           <button
             type="button"
             onClick={() => openReviewsCenter(pendingReviewOrders[0]?.id ?? null)}
-            className="inline-flex flex-col items-center justify-center text-center leading-snug bg-white hover:bg-amber-50 text-amber-700 border border-amber-200 font-bold text-xs px-5 py-2 rounded-full shadow-xs active:scale-95 transition-all"
+            className="w-full h-full flex flex-col items-center justify-center text-center leading-snug bg-white hover:bg-amber-50 text-amber-700 border border-amber-200 font-bold text-[11px] sm:text-xs px-3 sm:px-5 py-2.5 rounded-2xl shadow-xs active:scale-95 transition-all"
           >
-            <span className="flex items-center justify-center gap-1.5">
-              <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-500" />
+            <span className="flex items-center justify-center gap-1 sm:gap-1.5 flex-wrap">
+              <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-500 shrink-0" />
               <span>Central de Avaliações</span>
               {pendingReviewOrders.length > 0 && (
                 <span className="bg-rose-500 text-white text-[10px] font-extrabold px-1.5 py-0.2 rounded-full">
@@ -1904,17 +1904,17 @@ export function App() {
                 </span>
               )}
             </span>
-            <span className="text-[10px] font-semibold text-amber-600 mt-0.5">
+            <span className="text-[10px] font-semibold text-amber-600 mt-0.5 leading-tight">
               {publicReviewsSummary.count > 0
                 ? `★ ${publicReviewsSummary.avg.toFixed(1)} • ${publicReviewsSummary.count} ${publicReviewsSummary.count === 1 ? 'avaliação' : 'avaliações'}`
-                : 'Veja comentários e avalie seu pedido'}
+                : 'Veja e avalie pedidos'}
             </span>
           </button>
 
           <button
             type="button"
             onClick={() => setIsFeedbackOpen(true)}
-            className="inline-flex flex-col items-center justify-center text-center leading-snug bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 font-bold text-xs px-5 py-2 rounded-full shadow-xs active:scale-95 transition-all"
+            className="w-full h-full flex flex-col items-center justify-center text-center leading-snug bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 font-bold text-[11px] sm:text-xs px-3 sm:px-5 py-2.5 rounded-2xl shadow-xs active:scale-95 transition-all"
           >
             <span className="block w-full text-center">
               Tem algo de errado?
