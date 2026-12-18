@@ -1,23 +1,48 @@
 import { getDb, makeDeps, readBody } from './_lib.js';
 import { processOrder } from './_notify.js';
 import { sendAdminNewOrderPush, sendLowStockPush } from './_push.js';
-import { OrderError, placeOrder, releaseOrder, sweepExpired } from './_stock.js';
+import { calculateShippingOnServer } from './_shipping.js';
+import {
+  OrderError,
+  computeCouponDiscountCents,
+  normalizeCouponCode,
+  placeOrder,
+  releaseOrder,
+  sweepExpired,
+} from './_stock.js';
 
 const HANDLE = (process.env.INFINITEPAY_HANDLE || process.env.VITE_INFINITEPAY_HANDLE || '')
   .replace(/^\$/, '')
   .trim();
 
 async function createCheckoutLink(order, origin) {
-  const items = order.items.map((i) => ({
-    name: i.product.name.slice(0, 80) || 'Dindin Gourmet',
-    description: (i.product.description || i.product.name).slice(0, 120),
-    price: Math.max(1, Math.round(i.product.price * 100)),
-    quantity: i.quantity,
-  }));
-  const feeCents = Math.round(order.deliveryFee * 100);
-  if (feeCents > 0) {
-    const desc = `Entrega (${order.customer.distanceKm} km)`;
-    items.push({ name: desc, description: desc, price: feeCents, quantity: 1 });
+  const totalCents = Math.max(1, Math.round(Number(order.total || 0) * 100));
+  let items;
+  if (Number(order.discount) > 0) {
+    const summary = (order.items || [])
+      .map((i) => `${i.quantity}x ${i.product?.name || 'Dindin'}`)
+      .join(', ')
+      .slice(0, 120);
+    items = [
+      {
+        name: `Pedido ${order.id} (Cupom ${order.couponCode || 'DESC'})`.slice(0, 80),
+        description: summary || 'Dindins Gourmet | Sonho Realizado',
+        price: totalCents,
+        quantity: 1,
+      },
+    ];
+  } else {
+    items = order.items.map((i) => ({
+      name: i.product.name.slice(0, 80) || 'Dindin Gourmet',
+      description: (i.product.description || i.product.name).slice(0, 120),
+      price: Math.max(1, Math.round(i.product.price * 100)),
+      quantity: i.quantity,
+    }));
+    const feeCents = Math.round(order.deliveryFee * 100);
+    if (feeCents > 0) {
+      const desc = `Entrega (${order.customer.distanceKm} km)`;
+      items.push({ name: desc, description: desc, price: feeCents, quantity: 1 });
+    }
   }
   const res = await fetch('https://api.checkout.infinitepay.io/links', {
     method: 'POST',
@@ -55,11 +80,69 @@ export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Método não permitido.' });
   try {
     const db = getDb();
+    const rawBody = readBody(req);
+
+    // Validação prévia de cupom de desconto no carrinho
+    if (rawBody?.action === 'validate-coupon') {
+      const code = normalizeCouponCode(rawBody.code);
+      if (!code) return res.status(400).json({ error: 'Informe um código de cupom.' });
+      const snap = await db.collection('coupons').doc(code).get();
+      if (!snap.exists) return res.status(404).json({ error: 'Cupom não encontrado.' });
+      const coupon = snap.data() || {};
+      const subtotalCents = Math.max(0, Math.round(Number(rawBody.subtotal || 0) * 100));
+      const deliveryFeeCents = Math.max(0, Math.round(Number(rawBody.deliveryFee || 0) * 100));
+      const online = rawBody.paymentMethod !== 'cash';
+      try {
+        const discountCents = computeCouponDiscountCents(coupon, {
+          subtotalCents,
+          deliveryFeeCents,
+          online,
+        });
+        return res.status(200).json({
+          ok: true,
+          coupon: {
+            code,
+            type: coupon.type,
+            value: Number(coupon.value || 0),
+            discount: discountCents / 100,
+          },
+        });
+      } catch (err) {
+        if (err instanceof OrderError) {
+          return res.status(400).json({ error: err.message, code: err.code });
+        }
+        throw err;
+      }
+    }
+
     await sweepExpired(db).catch(() => {}); // libera reservas vencidas antes de conferir o estoque
+
+    // Conferência de frete no servidor para pedidos com entrega
+    let orderPayload = rawBody;
+    const isPickup = Boolean(rawBody?.pickup || rawBody?.customer?.pickup);
+    if (!isPickup && rawBody?.customer?.cep) {
+      const ship = await calculateShippingOnServer(rawBody.customer.cep);
+      if (ship?.error === 'cep_not_found') {
+        return res.status(400).json({ error: 'CEP não encontrado. Confira e calcule o frete novamente.' });
+      }
+      if (ship?.ok) {
+        orderPayload = {
+          ...rawBody,
+          deliveryFee: ship.fee,
+          customer: {
+            ...rawBody.customer,
+            distanceKm: ship.distanceKm,
+            ...(ship.street && !rawBody.customer.street ? { street: ship.street } : {}),
+            ...(ship.neighborhood && !rawBody.customer.neighborhood ? { neighborhood: ship.neighborhood } : {}),
+            ...(ship.city && !rawBody.customer.city ? { city: ship.city } : {}),
+          },
+        };
+      }
+    }
 
     let order;
     try {
-      order = await placeOrder(db, readBody(req));
+      order = await placeOrder(db, orderPayload);
     } catch (err) {
       if (err instanceof OrderError) {
         const status = err.code === 'invalid' ? 400 : 409;

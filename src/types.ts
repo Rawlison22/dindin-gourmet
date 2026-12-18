@@ -15,6 +15,7 @@ export interface Product {
   name: string;
   description: string;
   price: number;
+  costPrice?: number; // custo unitário de produção (opcional, usado na Contabilidade)
   category?: string;
   image: string;
   media?: ProductMedia[]; // fotos e vídeos adicionais, exibidos ao abrir o produto
@@ -58,6 +59,9 @@ export interface Order {
   items: CartItem[];
   subtotal: number;
   deliveryFee: number;
+  discount?: number;
+  couponCode?: string;
+  costSubtotal?: number;
   total: number;
   paymentMethod: 'pix' | 'credit_card' | 'cash';
   changeFor?: string;
@@ -69,6 +73,26 @@ export interface Order {
   deliveredAt?: number;
   reviewed?: boolean;
   reviewedAt?: number;
+}
+
+export interface StoreSettings {
+  open: boolean;
+  closedMessage: string;
+  updatedAt?: number;
+}
+
+export type CouponType = 'percent' | 'fixed' | 'free_shipping';
+
+export interface Coupon {
+  code: string;
+  type: CouponType;
+  value: number;
+  minSubtotal?: number;
+  maxUses?: number;
+  usedCount?: number;
+  active: boolean;
+  expiresAt?: number;
+  createdAtTimestamp?: number;
 }
 
 export interface ReviewItemSnapshot {
@@ -123,6 +147,8 @@ export interface StockLogEntry {
   paymentMethod?: Order['paymentMethod'];
   orderStatus?: string;
   itemsSubtotal: number;
+  discount?: number;
+  couponCode?: string;
   hasShipping: boolean;
   shippingFee: number;
   shippingNote: string;

@@ -9,12 +9,13 @@ service cloud.firestore {
 
     function validProduct(d) {
       return d.keys().hasOnly([
-          'name', 'description', 'price', 'category',
+          'name', 'description', 'price', 'costPrice', 'category',
           'image', 'media', 'badge', 'available', 'stock', 'components'
         ])
         && d.name is string && d.name.size() > 0 && d.name.size() <= 80
         && d.description is string && d.description.size() <= 300
         && d.price is number && d.price >= 0 && d.price <= 1000
+        && (!('costPrice' in d) || (d.costPrice is number && d.costPrice >= 0 && d.costPrice <= 1000))
         && d.category in ['Gourmet', 'Caseiro', 'Combos', 'Adicionais']
         && d.image is string && d.image.size() <= 1000000
         && d.available is bool
@@ -48,8 +49,8 @@ service cloud.firestore {
     }
 
     match /orders/{orderId} {
-      // Qualquer um lê (o app filtra pelo guestId no cliente)
-      allow read: if true;
+      // Apenas o Admin lê diretamente no Firestore (clientes consultam seus pedidos via /api/device-session)
+      allow read: if isAdmin();
 
       // Pedidos são criados pelo servidor (/api/place-order via Admin SDK)
       allow create: if false;
@@ -59,6 +60,17 @@ service cloud.firestore {
 
       // Apenas o Admin pode apagar
       allow delete: if isAdmin();
+    }
+
+    // Configurações públicas da loja (aberta/fechada e aviso)
+    match /settings/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Cupons de desconto (admin gerencia; cliente valida via /api/place-order)
+    match /coupons/{code} {
+      allow read, write: if isAdmin();
     }
 
     // Usado só pelo backend (Admin SDK) – bloqueado no cliente

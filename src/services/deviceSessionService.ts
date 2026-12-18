@@ -150,7 +150,7 @@ function getWebGLSignature(): string {
   }
 }
 
-function collectDeviceInfo() {
+export function collectDeviceInfo() {
   if (typeof window === 'undefined') return {};
   return {
     platform: navigator.platform || '',

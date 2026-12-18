@@ -50,6 +50,8 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
 }) => {
   const [tab, setTab] = useState<'report' | 'list'>('report');
   const [name, setName] = useState(defaultName);
+  const [nameEdited, setNameEdited] = useState(false);
+  const effectiveName = nameEdited ? name : (name || defaultName);
   const [selectedIssues, setSelectedIssues] = useState<string[]>([]);
   const [description, setDescription] = useState('');
   const [rating, setRating] = useState<number>(10);
@@ -74,28 +76,24 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
   const [sadBannerId, setSadBannerId] = useState<string | null>(null);
 
   useEffect(() => {
-    if (defaultName && !name) setName(defaultName);
-  }, [defaultName]);
-
-  const loadFeedbacks = async () => {
-    setLoadingList(true);
-    try {
-      const res = await fetch('/api/feedback');
-      const data = await res.json();
-      if (res.ok && Array.isArray(data.feedbacks)) {
-        setFeedbacks(data.feedbacks);
-      }
-    } catch {
-      // silencioso
-    } finally {
-      setLoadingList(false);
-    }
-  };
-
-  useEffect(() => {
-    if (open) {
-      loadFeedbacks();
-    }
+    if (!open) return;
+    let active = true;
+    void fetch('/api/feedback')
+      .then((res) => res.json().then((data) => ({ ok: res.ok, data })))
+      .then(({ ok, data }) => {
+        if (active && ok && Array.isArray(data.feedbacks)) {
+          setFeedbacks(data.feedbacks);
+        }
+      })
+      .catch(() => {
+        // silencioso
+      })
+      .finally(() => {
+        if (active) setLoadingList(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [open]);
 
   if (!open) return null;
@@ -131,7 +129,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
     setSubmitError('');
     setSubmitSuccess('');
 
-    if (!name.trim()) {
+    if (!effectiveName.trim()) {
       setSubmitError('Digite seu nome antes de enviar.');
       return;
     }
@@ -147,7 +145,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'create',
-          name: name.trim(),
+          name: effectiveName.trim(),
           issues: selectedIssues,
           description: description.trim(),
           rating,
@@ -320,8 +318,11 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
                 <input
                   type="text"
                   maxLength={80}
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  value={effectiveName}
+                  onChange={(e) => {
+                    setNameEdited(true);
+                    setName(e.target.value);
+                  }}
                   placeholder="Digite seu nome"
                   className="w-full bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-rose-400"
                 />

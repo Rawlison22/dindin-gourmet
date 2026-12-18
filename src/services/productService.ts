@@ -17,15 +17,19 @@ import type { Product, ProductComponent } from '../types';
 export type ProductInput = Omit<Product, 'id' | 'badge' | 'stock'> & {
   id?: string;
   badge?: string;
+  costPrice?: number;
   stock: number;
   components?: ProductComponent[];
   previousStock?: number; // estoque que o admin via ao abrir o formulário (para ajustar sem sobrescrever vendas)
 };
 
 function toData(input: Omit<ProductInput, 'id' | 'previousStock'>) {
-  const { badge, ...rest } = input;
+  const { badge, costPrice, ...rest } = input;
   const data: Record<string, unknown> = { ...rest };
   if (badge) data.badge = badge; // o Firestore não aceita "undefined"
+  if (typeof costPrice === 'number' && Number.isFinite(costPrice) && costPrice >= 0) {
+    data.costPrice = costPrice;
+  }
   if (!input.components?.length) delete data.components;
   if (!input.media?.length) delete data.media;
   return data;
@@ -61,11 +65,15 @@ export async function saveProduct(input: ProductInput): Promise<void> {
   }
   // produto existente: o estoque é ajustado pela DIFERENÇA, assim uma venda que aconteceu
   // enquanto o formulário estava aberto não é apagada
-  const { stock, badge, components, media, ...fields } = rest;
+  const { stock, badge, costPrice, components, media, ...fields } = rest;
   const delta = stock - (previousStock ?? stock);
   await updateDoc(doc(db, 'products', id), {
     ...fields,
     badge: badge ? badge : deleteField(),
+    costPrice:
+      typeof costPrice === 'number' && Number.isFinite(costPrice) && costPrice >= 0
+        ? costPrice
+        : deleteField(),
     components: components?.length ? components : deleteField(),
     media: media?.length ? media : deleteField(),
     stock: increment(delta),

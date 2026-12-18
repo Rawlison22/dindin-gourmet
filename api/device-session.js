@@ -108,13 +108,67 @@ function generateGuestId() {
 }
 
 export default async function handler(req, res) {
+  const db = getDb();
+
+  if (req.method === 'GET' && req.query?.orders === '1') {
+    try {
+      const cookies = parseCookies(req.headers.cookie);
+      const cookieGuestId = clean(cookies[COOKIE_NAME], 40);
+      if (!GUEST_ID_RE.test(cookieGuestId)) {
+        return res.status(200).json({ orders: [] });
+      }
+      const snap = await db
+        .collection('orders')
+        .where('customer.guestId', '==', cookieGuestId)
+        .limit(60)
+        .get();
+      const orders = snap.docs
+        .map((d) => ({ ...d.data(), id: d.data()?.id || d.id }))
+        .sort((a, b) => (b.createdAtTimestamp || 0) - (a.createdAtTimestamp || 0));
+      return res.status(200).json({ guestId: cookieGuestId, orders });
+    } catch (err) {
+      console.error('GET /api/device-session?orders=1', err);
+      return res.status(500).json({ error: 'Erro ao carregar pedidos.' });
+    }
+  }
+
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Método não permitido.' });
   }
 
   try {
     const body = readBody(req);
-    const db = getDb();
+
+    // Consulta segura dos pedidos do próprio dispositivo (via cookie HttpOnly ou assinatura do dispositivo)
+    if (body?.action === 'my-orders') {
+      const cookies = parseCookies(req.headers.cookie);
+      const cookieGuestId = clean(cookies[COOKIE_NAME], 40);
+      let verifiedGuestId = GUEST_ID_RE.test(cookieGuestId) ? cookieGuestId : '';
+
+      if (!verifiedGuestId) {
+        const { deviceOnlyKey } = computeDeviceKeys(req, body?.deviceInfo);
+        const deviceSnap = await db.collection(COLLECTION).doc(deviceOnlyKey).get();
+        const serverGuestId = clean(deviceSnap.data()?.guestId, 40);
+        if (GUEST_ID_RE.test(serverGuestId)) {
+          verifiedGuestId = serverGuestId;
+        }
+      }
+
+      if (!verifiedGuestId) {
+        return res.status(200).json({ orders: [] });
+      }
+
+      const snap = await db
+        .collection('orders')
+        .where('customer.guestId', '==', verifiedGuestId)
+        .limit(60)
+        .get();
+      const orders = snap.docs
+        .map((d) => ({ ...d.data(), id: d.data()?.id || d.id }))
+        .sort((a, b) => (b.createdAtTimestamp || 0) - (a.createdAtTimestamp || 0));
+      return res.status(200).json({ guestId: verifiedGuestId, orders });
+    }
+
     const { deviceOnlyKey, deviceIpKey } = computeDeviceKeys(req, body?.deviceInfo);
     const deviceRef = db.collection(COLLECTION).doc(deviceOnlyKey);
     const ipRef = deviceIpKey ? db.collection(COLLECTION).doc(deviceIpKey) : null;

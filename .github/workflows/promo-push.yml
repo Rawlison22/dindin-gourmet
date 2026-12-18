@@ -21,6 +21,12 @@ jobs:
         if: github.event_name == 'schedule'
         run: sleep $((RANDOM % 900))
 
+      - name: Limpa reservas vencidas (Pix/Cartão expirado)
+        env:
+          SITE_URL: ${{ secrets.SITE_URL }}
+        run: |
+          curl -fsS -X POST "${SITE_URL%/}/api/sweep-expired" || true
+
       - name: Dispara a notificação promocional
         env:
           SITE_URL: ${{ secrets.SITE_URL }}

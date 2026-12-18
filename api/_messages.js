@@ -75,6 +75,9 @@ export function buildAlert(order) {
     '',
     `Endereço: ${c.street || ''}, ${c.number || ''}${c.complement ? ` (${c.complement})` : ''} - ${c.neighborhood || ''}, ${c.city || ''}`,
     `Distância: ${c.distanceKm ?? '-'} km | Taxa de entrega: ${money(order.deliveryFee)}`,
+    ...(Number(order.discount) > 0
+      ? [`Desconto (${order.couponCode || 'Cupom'}): -${money(order.discount)}`]
+      : []),
     `Total: ${money(order.total)}`,
     `Pagamento: ${pay}`,
     site ? `\nPainel: ${site}/#admin` : '',

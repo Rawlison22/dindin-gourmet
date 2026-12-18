@@ -1,3 +1,5 @@
+import { FieldValue } from 'firebase-admin/firestore';
+
 export class OrderError extends Error {
   constructor(message, code = 'invalid') {
     super(message);
@@ -7,6 +9,10 @@ export class OrderError extends Error {
 
 const PAYMENTS = ['pix', 'credit_card', 'cash'];
 export const PAYMENT_TTL_MS = 15 * 60 * 1000;
+export const normalizeCouponCode = (v) =>
+  typeof v === 'string'
+    ? v.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 24)
+    : '';
 
 const moneyLabel = (n) => `R$ ${Number(n || 0).toFixed(2).replace('.', ',')}`;
 const paymentName = (m) => (m === 'pix' ? 'Pix' : m === 'credit_card' ? 'Cartão' : m === 'cash' ? 'Dinheiro' : 'Pedido');
@@ -64,6 +70,8 @@ function buildOrderStockLog(order, { direction, reason, pickup = false, now = Da
     paymentMethod: order.paymentMethod || 'pix',
     orderStatus: order.status || '',
     itemsSubtotal: Math.round(itemsSubtotal * 100) / 100,
+    ...(Number(order.discount) > 0 ? { discount: Math.round(Number(order.discount) * 100) / 100 } : {}),
+    ...(order.couponCode ? { couponCode: order.couponCode } : {}),
     hasShipping,
     shippingFee: Math.round(fee * 100) / 100,
     shippingNote,
@@ -139,17 +147,70 @@ function validateInput(raw) {
     paymentMethod,
     deliveryFeeCents: pickup ? 0 : Math.round(num(raw?.deliveryFee, 0, 200) * 100),
     changeFor: paymentMethod === 'cash' ? str(raw?.changeFor, 30) : '',
+    couponCode: normalizeCouponCode(raw?.couponCode),
   };
+}
+
+export function computeCouponDiscountCents(coupon, { subtotalCents, deliveryFeeCents, online = false, now = Date.now() }) {
+  if (!coupon || coupon.active !== true) {
+    throw new OrderError('Cupom inválido ou desativado.', 'invalid_coupon');
+  }
+  if (coupon.expiresAt && Number(coupon.expiresAt) < now) {
+    throw new OrderError('Este cupom já expirou.', 'invalid_coupon');
+  }
+  const maxUses = Number(coupon.maxUses || 0);
+  const usedCount = Number(coupon.usedCount || 0);
+  if (maxUses > 0 && usedCount >= maxUses) {
+    throw new OrderError('Este cupom atingiu o limite de usos.', 'invalid_coupon');
+  }
+  const minSubtotalCents = Math.round(Math.max(0, Number(coupon.minSubtotal || 0)) * 100);
+  if (minSubtotalCents > 0 && subtotalCents < minSubtotalCents) {
+    throw new OrderError(
+      `Este cupom exige pedido mínimo de ${moneyLabel(minSubtotalCents / 100)}.`,
+      'invalid_coupon'
+    );
+  }
+
+  let rawDiscountCents = 0;
+  const val = Number(coupon.value || 0);
+  if (coupon.type === 'percent') {
+    const pct = Math.min(100, Math.max(0, val));
+    rawDiscountCents = Math.round((subtotalCents * pct) / 100);
+  } else if (coupon.type === 'fixed') {
+    rawDiscountCents = Math.round(Math.max(0, val) * 100);
+  } else if (coupon.type === 'free_shipping') {
+    rawDiscountCents = Math.max(0, deliveryFeeCents);
+  } else {
+    throw new OrderError('Tipo de cupom inválido.', 'invalid_coupon');
+  }
+
+  const grossCents = subtotalCents + deliveryFeeCents;
+  const minTotalCents = online ? 100 : 0;
+  const maxDiscountCents = Math.max(0, grossCents - minTotalCents);
+  return Math.min(rawDiscountCents, maxDiscountCents);
 }
 
 export async function placeOrder(db, raw, { now = Date.now() } = {}) {
   const input = validateInput(raw);
   const online = input.paymentMethod !== 'cash';
   const orderRef = db.collection('orders').doc(input.orderId);
+  const storeRef = db.collection('settings').doc('store');
+  const couponRef = input.couponCode ? db.collection('coupons').doc(input.couponCode) : null;
 
   return db.runTransaction(async (tx) => {
+    const storeSnap = await tx.get(storeRef);
+    if (storeSnap.exists && storeSnap.data()?.open === false) {
+      const msg = str(storeSnap.data()?.closedMessage, 240) || 'A loja está fechada no momento para novos pedidos.';
+      throw new OrderError(msg, 'store_closed');
+    }
+
     if ((await tx.get(orderRef)).exists) {
       throw new OrderError('Número de pedido repetido. Tente de novo.', 'id_conflict');
+    }
+
+    const couponSnap = couponRef ? await tx.get(couponRef) : null;
+    if (couponRef && !couponSnap?.exists) {
+      throw new OrderError('Cupom não encontrado.', 'invalid_coupon');
     }
 
     const entries = [...input.qty.entries()];
@@ -158,6 +219,8 @@ export async function placeOrder(db, raw, { now = Date.now() } = {}) {
 
     const items = [];
     let subtotalCents = 0;
+    let costSubtotalCents = 0;
+    let hasCostData = false;
     entries.forEach(([id, quantity], i) => {
       const snap = snaps[i];
       const p = snap?.exists ? snap.data() : null;
@@ -173,6 +236,10 @@ export async function placeOrder(db, raw, { now = Date.now() } = {}) {
       }
       const priceCents = Math.round(p.price * 100);
       subtotalCents += priceCents * quantity;
+      if (Number.isFinite(p.costPrice) && p.costPrice > 0) {
+        hasCostData = true;
+        costSubtotalCents += Math.round(p.costPrice * 100) * quantity;
+      }
       items.push({
         ref: snap.ref ?? db.collection('products').doc(id),
         newStock: stock - quantity,
@@ -185,11 +252,24 @@ export async function placeOrder(db, raw, { now = Date.now() } = {}) {
             image: slimImage(p.image),
             available: true,
             ...(typeof p.category === 'string' ? { category: p.category } : {}),
+            ...(Number.isFinite(p.costPrice) && p.costPrice >= 0 ? { costPrice: p.costPrice } : {}),
           },
           quantity,
         },
       });
     });
+
+    let discountCents = 0;
+    if (couponSnap?.exists) {
+      discountCents = computeCouponDiscountCents(couponSnap.data(), {
+        subtotalCents,
+        deliveryFeeCents: input.deliveryFeeCents,
+        online,
+        now,
+      });
+    }
+
+    const totalCents = Math.max(0, subtotalCents + input.deliveryFeeCents - discountCents);
 
     const order = {
       id: input.orderId,
@@ -197,7 +277,9 @@ export async function placeOrder(db, raw, { now = Date.now() } = {}) {
       items: items.map((i) => i.line),
       subtotal: subtotalCents / 100,
       deliveryFee: input.deliveryFeeCents / 100,
-      total: (subtotalCents + input.deliveryFeeCents) / 100,
+      ...(discountCents > 0 ? { discount: discountCents / 100, couponCode: input.couponCode } : {}),
+      ...(hasCostData ? { costSubtotal: costSubtotalCents / 100 } : {}),
+      total: totalCents / 100,
       paymentMethod: input.paymentMethod,
       status: online ? 'Aguardando Pagamento' : 'Pedido Recebido',
       createdAt: new Date(now).toLocaleTimeString('pt-BR', {
@@ -212,6 +294,9 @@ export async function placeOrder(db, raw, { now = Date.now() } = {}) {
     };
 
     for (const i of items) tx.update(i.ref, { stock: i.newStock });
+    if (couponRef && discountCents > 0) {
+      tx.update(couponRef, { usedCount: FieldValue.increment(1) });
+    }
     tx.create(orderRef, order);
     tx.create(
       db.collection('stock_logs').doc(),

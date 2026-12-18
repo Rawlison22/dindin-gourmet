@@ -6,12 +6,12 @@ import {
   deleteDoc,
   onSnapshot,
   query,
-  where,
   orderBy,
 } from 'firebase/firestore';
 import { auth, db } from '../firebase';
-import type { CustomerProfile, Order, OrderStatus } from '../types';
+import type { CouponType, CustomerProfile, Order, OrderStatus } from '../types';
 import { normalizeOrder } from '../orderStatus';
+import { collectDeviceInfo } from './deviceSessionService';
 
 const ORDERS_COLLECTION = 'orders';
 
@@ -69,29 +69,25 @@ export function subscribeAllOrders(
   );
 }
 
-export function subscribeGuestOrders(
-  guestId: string,
-  onData: (orders: Order[]) => void,
-  onError?: (err: unknown) => void
-) {
-  if (!db) return () => {};
-  const q = query(
-    collection(db, ORDERS_COLLECTION),
-    where('customer.guestId', '==', guestId)
-  );
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const list = snapshot.docs
-        .map((d) => {
-          const data = d.data() as Order;
-          return normalizeOrder({ ...data, id: data.id || d.id });
-        })
-        .sort((a, b) => (b.createdAtTimestamp || 0) - (a.createdAtTimestamp || 0));
-      onData(dedupeOrders(list));
-    },
-    onError
-  );
+export async function fetchMyOrdersFromServer(): Promise<Order[] | null> {
+  try {
+    const res = await fetch('/api/device-session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'my-orders',
+        deviceInfo: collectDeviceInfo(),
+      }),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json().catch(() => null)) as { orders?: Order[] } | null;
+    if (!Array.isArray(data?.orders)) return null;
+    return dedupeOrders(data.orders.map(normalizeOrder)).sort(
+      (a, b) => (b.createdAtTimestamp || 0) - (a.createdAtTimestamp || 0)
+    );
+  } catch {
+    return null;
+  }
 }
 
 // ---------- Servidor (estoque): criar pedido, cancelar/expirar e liberar reservas ----------
@@ -122,6 +118,27 @@ export interface PlaceOrderPayload {
   deliveryFee: number;
   paymentMethod: Order['paymentMethod'];
   changeFor?: string;
+  couponCode?: string;
+}
+
+export interface ValidatedCouponResult {
+  code: string;
+  type: CouponType;
+  value: number;
+  discount: number;
+}
+
+export async function validateCouponOnServer(params: {
+  code: string;
+  subtotal: number;
+  deliveryFee: number;
+  paymentMethod: Order['paymentMethod'];
+}): Promise<ValidatedCouponResult> {
+  const data = await postJson<{ coupon: ValidatedCouponResult }>('/api/place-order', {
+    action: 'validate-coupon',
+    ...params,
+  });
+  return data.coupon;
 }
 
 // Cria o pedido, debita o estoque e (Pix/cartão) devolve o link de pagamento
