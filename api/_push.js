@@ -226,6 +226,44 @@ export async function sendRestockPush(flavors) {
   return { ok: true, sent };
 }
 
+// Avisa imediatamente todos os clientes quando um sabor novo é cadastrado ou reativado para venda
+export async function sendProductHighlightPush({ name, kind, isCombo = false }) {
+  if (!ensureVapid()) return { ok: false, reason: 'vapid_nao_configurado' };
+
+  const cleanName = String(name || '').trim();
+  if (!cleanName) return { ok: false, reason: 'nome_invalido' };
+
+  const shortName = shortFlavorName(cleanName);
+  const clients = await getClientSubscriptionDocs(getDb());
+
+  const isNew = kind === 'new';
+  const title = isNew
+    ? isCombo
+      ? 'Novidade na loja!'
+      : 'Sabor novo na loja!'
+    : 'Disponível para venda!';
+  const body = isNew
+    ? isCombo
+      ? `Novidade na loja: ${cleanName} acabou de entrar no cardápio! Venha conferir.`
+      : `Sabor novo na loja: chegou o dindin de ${shortName}! Venha experimentar.`
+    : isCombo
+      ? `${cleanName} está disponível para venda! Dê uma olhada na loja para não perder a oportunidade!`
+      : `O dindin de ${shortName} está disponível para venda! Dê uma olhada na loja para não perder a oportunidade!`;
+
+  const sent = await deliverPushToDocs(
+    clients,
+    {
+      title,
+      body,
+      url: '/',
+      tag: isNew ? 'new-product' : 'product-available',
+    },
+    { ttl: 12 * 60 * 60 }
+  );
+
+  return { ok: true, sent };
+}
+
 const LOW_STOCK_TITLES = ['Está acabando!', 'Corra, está acabando!', 'Últimas unidades!'];
 const NEAR_END_LIMIT = 10; // até aqui o aviso diz "poucas unidades"
 

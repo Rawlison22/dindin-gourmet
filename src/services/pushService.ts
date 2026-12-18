@@ -228,6 +228,30 @@ export async function sendRestockPush(flavors: string[]): Promise<boolean> {
   }
 }
 
+// Avisa os clientes quando um sabor novo entra na loja ou é marcado como disponível para venda
+export async function sendProductHighlightPush(
+  name: string,
+  kind: 'new' | 'available',
+  isCombo = false
+): Promise<boolean> {
+  try {
+    const token = auth?.currentUser ? await auth.currentUser.getIdToken() : '';
+    const res = await fetch('/api/push', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ action: 'notify-product', name, kind, isCombo }),
+    });
+    const data = await res.json().catch(() => null);
+    return res.ok && data?.ok === true;
+  } catch (err) {
+    console.warn('[push] Erro ao avisar sobre produto disponível:', err);
+    return false;
+  }
+}
+
 // Pede ao servidor para avisar os clientes que restam poucas unidades dos sabores que perderam estoque
 export async function checkLowStockPush(productIds: string[]): Promise<void> {
   if (productIds.length === 0) return;

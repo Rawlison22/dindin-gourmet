@@ -74,6 +74,7 @@ import {
   registerServiceWorker,
   sendPushStatusUpdate,
   sendRestockPush,
+  sendProductHighlightPush,
   checkLowStockPush,
   syncAdminPushSubscription,
   syncExistingPushSubscription,
@@ -136,6 +137,7 @@ interface ProductDraft {
   media: ProductMedia[]; // fotos e vídeos extras da vitrine (além da foto principal)
   badge: string;
   available: boolean;
+  previousAvailable?: boolean;
   stock: string;
   previousStock?: number;
   isCombo: boolean;
@@ -699,6 +701,7 @@ export function App() {
       media: p.media ?? [],
       badge: p.badge || '',
       available: p.available,
+      previousAvailable: p.available,
       stock: String(p.stock ?? 0),
       previousStock: p.stock ?? 0,
       isCombo: isCombo(p),
@@ -891,11 +894,32 @@ export function App() {
         }
       }
 
+      const canSell = productDraft.isCombo || stock > 0;
+      const isNewAvailable = !productDraft.id && productDraft.available && canSell;
+      const becameAvailable =
+        Boolean(productDraft.id) &&
+        productDraft.previousAvailable === false &&
+        productDraft.available &&
+        canSell;
       const entered =
+        !isNewAvailable &&
+        !becameAvailable &&
         !productDraft.isCombo &&
         productDraft.available &&
         stock > (productDraft.id ? (productDraft.previousStock ?? stock) : 0);
+
       if (entered) setPendingRestock((prev) => Array.from(new Set([...prev, trimmedName])));
+
+      let immediateNotified = true;
+      if (isNewAvailable) {
+        immediateNotified = await sendProductHighlightPush(trimmedName, 'new', productDraft.isCombo);
+      } else if (becameAvailable) {
+        immediateNotified = await sendProductHighlightPush(
+          trimmedName,
+          'available',
+          productDraft.isCombo
+        );
+      }
 
       if (!productDraft.isCombo && productDraft.id && stock < (productDraft.previousStock ?? stock)) {
         // edição que reduziu o estoque: avisa os clientes que restam poucas unidades
@@ -905,7 +929,18 @@ export function App() {
       setImageError('');
       setNewMediaUrl('');
       setAdminMessage(
-        entered ? 'Produto salvo! Toque em "Salvar" na lista para avisar os clientes.' : 'Produto salvo!'
+        isNewAvailable || becameAvailable
+          ? immediateNotified
+            ? 'Produto salvo e clientes notificados!'
+            : 'Produto salvo, mas não foi possível enviar a notificação agora.'
+          : entered
+            ? 'Produto salvo! Toque em "Salvar e avisar clientes" na lista para notificar.'
+            : !productDraft.isCombo &&
+                productDraft.available &&
+                stock === 0 &&
+                (!productDraft.id || productDraft.previousAvailable === false)
+              ? 'Produto salvo! Adicione unidades em estoque para avisar os clientes que está disponível.'
+              : 'Produto salvo!'
       );
     } catch {
       setAdminMessage('Não foi possível salvar. Confira o login, o tamanho da foto e as regras do Firestore.');

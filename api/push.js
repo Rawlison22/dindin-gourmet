@@ -1,6 +1,12 @@
 import crypto from 'node:crypto';
 import { getDb, readBody, clean, isOrderId, verifyAdmin } from './_lib.js';
-import { sendOrderStatusPush, sendRestockPush, sendLowStockPush, sendPromoPush } from './_push.js';
+import {
+  sendOrderStatusPush,
+  sendRestockPush,
+  sendProductHighlightPush,
+  sendLowStockPush,
+  sendPromoPush,
+} from './_push.js';
 
 const ALLOWED_STATUSES = new Set([
   'Pedido Recebido',
@@ -143,6 +149,26 @@ export default async function handler(req, res) {
       if (flavors.length === 0) return res.status(400).json({ error: 'Nenhum sabor informado.' });
 
       return res.status(200).json(await sendRestockPush(flavors));
+    }
+
+    // 5b. Admin cadastrou sabor novo ou marcou produto existente como disponível para venda
+    if (action === 'notify-product') {
+      const isAdmin = await verifyAdmin(req.headers.authorization);
+      if (!isAdmin) return res.status(403).json({ error: 'Acesso negado.' });
+
+      const name = clean(body.name, 80);
+      const kind = body.kind === 'new' ? 'new' : body.kind === 'available' ? 'available' : '';
+      if (!name || !kind) {
+        return res.status(400).json({ error: 'Dados do produto inválidos.' });
+      }
+
+      return res.status(200).json(
+        await sendProductHighlightPush({
+          name,
+          kind,
+          isCombo: body.isCombo === true,
+        })
+      );
     }
 
     // 6. Avisa os clientes que restam poucas unidades dos sabores que o admin reduziu do estoque
