@@ -85,6 +85,58 @@ export function addressQuoteKey(input: Omit<QuoteSnapshotInput, 'deliveryMode'>)
   return quoteSnapshotKey({ ...input, deliveryMode: 'flash' }).split('|').filter((_, i) => i !== 2).join('|');
 }
 
+// Autopreenchimento pelo CEP (QA desktop): aplicar o endereço sugerido sem
+// sobrescrever edição manual e LIMPAR os erros de validação dos campos que
+// ficaram preenchidos — antes a rua preenchida continuava marcada inválida
+// ("Informe a rua.") até a pessoa redigitar.
+export interface AddressFields {
+  street: string;
+  neighborhood: string;
+  city: string;
+}
+
+export interface ManualAddressFlags {
+  street: boolean;
+  neighborhood: boolean;
+  city: boolean;
+}
+
+export function mergeLookedUpAddress(
+  prev: AddressFields,
+  addr: AddressFields,
+  manual: ManualAddressFlags
+): { next: AddressFields; differs: boolean } {
+  const differs = Boolean(
+    (manual.street && addr.street && addr.street !== prev.street) ||
+      (manual.neighborhood && addr.neighborhood && addr.neighborhood !== prev.neighborhood) ||
+      (manual.city && addr.city && addr.city !== prev.city)
+  );
+  return {
+    differs,
+    next: {
+      street: manual.street && prev.street ? prev.street : addr.street || prev.street,
+      neighborhood:
+        manual.neighborhood && prev.neighborhood
+          ? prev.neighborhood
+          : addr.neighborhood || prev.neighborhood,
+      city: manual.city && prev.city ? prev.city : addr.city || prev.city,
+    },
+  };
+}
+
+// Remove os erros dos campos de endereço que estão preenchidos; mantém os
+// demais (nome, WhatsApp, número etc.) intactos.
+export function clearedAddressErrors(
+  errors: Record<string, string>,
+  address: AddressFields
+): Record<string, string> {
+  const next = { ...errors };
+  if (address.street.trim()) delete next.street;
+  if (address.neighborhood.trim()) delete next.neighborhood;
+  if (address.city.trim()) delete next.city;
+  return next;
+}
+
 // WhatsApp brasileiro: DDD válido + 9 dígitos começando com 9 (celular).
 const VALID_DDDS = new Set([
   11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 24, 27, 28, 31, 32, 33, 34, 35, 37, 38,
@@ -214,24 +266,39 @@ function isWithinRegion(lat: number, lon: number): boolean {
   );
 }
 
+export type CepLookupResult =
+  | { status: 'ok'; address: AddressFields }
+  | { status: 'not_found' }
+  | { status: 'unavailable' };
+
+// Distingue CEP inexistente de falha de consulta: a tela avisa "CEP não
+// encontrado" e mantém o preenchimento manual como alternativa (QA desktop).
+export async function lookupAddressByCepDetailed(rawCep: string): Promise<CepLookupResult> {
+  const cleanCep = rawCep.replace(/\D/g, '');
+  if (cleanCep.length !== 8) return { status: 'unavailable' };
+  try {
+    const res = await fetchWithTimeout(`https://viacep.com.br/ws/${cleanCep}/json/`, {}, 6000);
+    if (!res.ok) return { status: 'unavailable' };
+    const data = await res.json();
+    if (data?.erro) return { status: 'not_found' };
+    return {
+      status: 'ok',
+      address: {
+        street: String(data.logradouro || '').trim(),
+        neighborhood: String(data.bairro || '').trim(),
+        city: `${data.localidade || 'João Pessoa'} - ${data.uf || 'PB'}`,
+      },
+    };
+  } catch {
+    return { status: 'unavailable' };
+  }
+}
+
 export async function lookupAddressByCep(
   rawCep: string
 ): Promise<{ street: string; neighborhood: string; city: string } | null> {
-  const cleanCep = rawCep.replace(/\D/g, '');
-  if (cleanCep.length !== 8) return null;
-  try {
-    const res = await fetchWithTimeout(`https://viacep.com.br/ws/${cleanCep}/json/`, {}, 6000);
-    if (!res.ok) return null;
-    const data = await res.json();
-    if (data?.erro) return null;
-    return {
-      street: String(data.logradouro || '').trim(),
-      neighborhood: String(data.bairro || '').trim(),
-      city: `${data.localidade || 'João Pessoa'} - ${data.uf || 'PB'}`,
-    };
-  } catch {
-    return null;
-  }
+  const result = await lookupAddressByCepDetailed(rawCep);
+  return result.status === 'ok' ? result.address : null;
 }
 
 export function getFortalezaTodayInfo(): { dateStr: string; minutesOfDay: number } {
@@ -335,7 +402,7 @@ export async function calculateShippingByCep(input: string | ShippingInput): Pro
   const viaCepRes = await fetchWithTimeout(`https://viacep.com.br/ws/${cleanCep}/json/`, {}, 8000);
   const viaCepData = await viaCepRes.json();
   if (viaCepData.erro) {
-    throw new Error('CEP não encontrado.');
+    throw new Error('CEP não encontrado. Confira os números ou preencha rua e bairro manualmente.');
   }
 
   const street = String(viaCepData.logradouro || '').trim() || (opts.street ?? '').trim();
@@ -405,7 +472,7 @@ export async function calculateShippingByCep(input: string | ShippingInput): Pro
 
   if (destLat === null || destLon === null) {
     throw new Error(
-      'Não foi possível localizar esse endereço no mapa. Confira o CEP e o número ou selecione retirada.'
+      'Não foi possível localizar esse endereço no mapa. Confira o número e o CEP do seu trecho da rua, fale com a loja no WhatsApp ou selecione retirada no local.'
     );
   }
 

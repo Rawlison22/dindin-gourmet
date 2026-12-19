@@ -190,12 +190,22 @@ function ufMatches(expectedUf, candidateUfOrName) {
   return candidate === uf.toLowerCase() || candidate === UF_NAMES[uf];
 }
 
-function cepMatches(expectedCep, candidateCep) {
+// CEP do resultado do geocodificador: avenidas longas têm CEP por trecho
+// (ex.: Av. Presidente Epitácio Pessoa, 58039-000 = "de 4183 ao fim, lado
+// ímpar"). Exigir CEP idêntico recusava endereço real cujo número cai em
+// outro trecho da MESMA rua/cidade. Aceitamos a mesma área de CEP (3
+// primeiros dígitos, ex.: 580 = João Pessoa) — cidade/UF/rua continuam
+// conferidos à parte e a distância sai das coordenadas reais do número,
+// então não há atalho para frete menor: o endereço gravado segue sendo o
+// resolvido pelo servidor a partir do CEP informado.
+export function cepMatches(expectedCep, candidateCep) {
   const expected = String(expectedCep || '').replace(/\D/g, '');
   const candidate = String(candidateCep || '').replace(/\D/g, '');
   if (!candidate) return true;
-  if (candidate.length >= 8) return candidate.slice(0, 8) === expected;
-  return expected.startsWith(candidate);
+  if (candidate.length >= 8) {
+    return candidate.slice(0, 8) === expected || candidate.slice(0, 3) === expected.slice(0, 3);
+  }
+  return expected.startsWith(candidate) || candidate.startsWith(expected.slice(0, 3));
 }
 
 async function fetchJsonWithBudget(url, options, budget, timeoutMs = 4500) {
@@ -305,6 +315,18 @@ export function validateGoogleGeocodeResult(result, expected) {
   return { lat, lon, precise: isAddress && locType !== 'GEOMETRIC_CENTER' };
 }
 
+// Entre os resultados validados, prefere o preciso (número da casa) ao
+// centroide da rua — numa avenida longa o centroide erra a distância.
+export function pickValidatedGeocode(candidates) {
+  let fallback = null;
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    if (candidate.precise) return candidate;
+    if (!fallback) fallback = candidate;
+  }
+  return fallback;
+}
+
 async function geocodeWithGoogleMaps(queryText, expected, budget) {
   const apiKey = (process.env.GOOGLE_MAPS_API_KEY || '').trim();
   if (!apiKey || !queryText) return null;
@@ -312,7 +334,10 @@ async function geocodeWithGoogleMaps(queryText, expected, budget) {
   const cached = cacheGet(geocodeCache, cacheKey);
   if (cached) return cached;
 
-  const components = `country:BR|postal_code:${formatCep(expected.cep)}`;
+  // Sem restringir por postal_code: número fora do trecho daquele CEP
+  // (avenida longa) retornava ZERO_RESULTS. A validação abaixo confere
+  // cidade/UF/rua e área de CEP no resultado.
+  const components = 'country:BR';
   const url =
     `https://maps.googleapis.com/maps/api/geocode/json` +
     `?address=${encodeURIComponent(queryText)}` +
@@ -324,14 +349,11 @@ async function geocodeWithGoogleMaps(queryText, expected, budget) {
     return null;
   }
   const results = Array.isArray(data.results) ? data.results : [];
-  for (const result of results) {
-    const validated = validateGoogleGeocodeResult(result, expected);
-    if (validated) {
-      cacheSet(geocodeCache, cacheKey, validated, 6 * 60 * 60 * 1000);
-      return validated;
-    }
-  }
-  return null;
+  const validated = pickValidatedGeocode(
+    results.map((result) => validateGoogleGeocodeResult(result, expected))
+  );
+  if (validated) cacheSet(geocodeCache, cacheKey, validated, 6 * 60 * 60 * 1000);
+  return validated;
 }
 
 // Valida uma feature do Photon (OSM): só rua/casa, mesma cidade, mesma rua.
@@ -365,14 +387,11 @@ async function geocodeWithPhoton(queryText, expected, budget) {
   const { ok, data } = await fetchJsonWithBudget(url, {}, budget);
   if (!ok || !data) return null;
   const features = Array.isArray(data.features) ? data.features : [];
-  for (const feature of features) {
-    const validated = validatePhotonFeature(feature, expected);
-    if (validated) {
-      cacheSet(geocodeCache, cacheKey, validated, 6 * 60 * 60 * 1000);
-      return validated;
-    }
-  }
-  return null;
+  const validated = pickValidatedGeocode(
+    features.map((feature) => validatePhotonFeature(feature, expected))
+  );
+  if (validated) cacheSet(geocodeCache, cacheKey, validated, 6 * 60 * 60 * 1000);
+  return validated;
 }
 
 // Valida um item do Nominatim (addressdetails=1): exige rua no endereço,
@@ -408,14 +427,11 @@ async function geocodeWithNominatim(queryText, expected, budget) {
     budget
   );
   if (!ok || !Array.isArray(data)) return null;
-  for (const item of data) {
-    const validated = validateNominatimItem(item, expected);
-    if (validated) {
-      cacheSet(geocodeCache, cacheKey, validated, 6 * 60 * 60 * 1000);
-      return validated;
-    }
-  }
-  return null;
+  const validated = pickValidatedGeocode(
+    data.map((item) => validateNominatimItem(item, expected))
+  );
+  if (validated) cacheSet(geocodeCache, cacheKey, validated, 6 * 60 * 60 * 1000);
+  return validated;
 }
 
 function parseGoogleDurationSeconds(value) {
@@ -725,7 +741,9 @@ export async function calculateShippingOnServer(input) {
       error: 'geocode_failed',
       message:
         `Não foi possível confirmar "${street}, ${houseNumber}" em ${cityLabel} no mapa. ` +
-        'Confira CEP, rua e número ou selecione retirada — preferimos não cotar um endereço incerto.',
+        'Confira o número e o CEP do seu trecho da rua (avenidas longas têm CEP por trecho) ' +
+        'ou fale com a loja no WhatsApp para a gente calcular o frete para você. ' +
+        'Você também pode selecionar retirada no local.',
     };
   }
 
@@ -741,7 +759,8 @@ export async function calculateShippingOnServer(input) {
       unavailable: true,
       error: 'geocode_failed',
       message:
-        'Não foi possível localizar a distância exata para este endereço no mapa. Confira o CEP e o número ou selecione retirada.',
+        'Não foi possível localizar a distância exata para este endereço no mapa. ' +
+        'Confira o CEP e o número, fale com a loja no WhatsApp ou selecione retirada no local.',
     };
   }
 
