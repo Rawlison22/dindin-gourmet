@@ -72,14 +72,14 @@ test('signGuestId recusa id fraco/legado', () => {
   assert.equal(isStrongGuestId(newGuestId()), true);
 });
 
-test('sessionCookieHeader: HttpOnly, SameSite=Lax, Path=/, Max-Age 1 ano', () => {
+test('sessionCookieHeader: HttpOnly, SameSite=Lax, Path=/, Max-Age 180 dias', () => {
   const id = newGuestId();
   const header = sessionCookieHeader({ headers: {} }, id);
   assert.ok(header.startsWith(`${GUEST_COOKIE_NAME}=`));
   assert.match(header, /HttpOnly/);
   assert.match(header, /SameSite=Lax/);
   assert.match(header, /Path=\//);
-  assert.match(header, /Max-Age=31536000/);
+  assert.match(header, /Max-Age=15552000/);
   assert.doesNotMatch(header, /Secure/); // http local
 
   const httpsHeader = sessionCookieHeader(

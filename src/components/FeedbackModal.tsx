@@ -82,7 +82,31 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
       .then((res) => res.json().then((data) => ({ ok: res.ok, data })))
       .then(({ ok, data }) => {
         if (active && ok && Array.isArray(data.feedbacks)) {
-          setFeedbacks(data.feedbacks);
+          setFeedbacks(
+            (data.feedbacks as unknown[])
+              .filter(
+                (f): f is Record<string, unknown> =>
+                  typeof f === 'object' && f !== null && !Array.isArray(f)
+              )
+              .map((f) => ({
+                id: String(f.id || ''),
+                name: String(f.name || 'Cliente'),
+                issues: Array.isArray(f.issues) ? f.issues.map(String) : [],
+                description: String(f.description || ''),
+                rating: Number(f.rating) || 0,
+                attachmentPreview:
+                  typeof f.attachmentPreview === 'string' ? f.attachmentPreview : undefined,
+                attachmentName:
+                  typeof f.attachmentName === 'string' ? f.attachmentName : undefined,
+                attachmentType:
+                  typeof f.attachmentType === 'string' ? f.attachmentType : undefined,
+                stillHappeningCount: Number(f.stillHappeningCount) || 0,
+                resolvedCount: Number(f.resolvedCount) || 0,
+                emailSentOnConfirm: f.emailSentOnConfirm === true,
+                createdAt: String(f.createdAt || ''),
+              }))
+              .filter((f) => f.id)
+          );
         }
       })
       .catch(() => {
@@ -95,6 +119,15 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
       active = false;
     };
   }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -159,7 +192,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
       }
 
       if (data.feedback) {
-        setFeedbacks((prev) => [data.feedback, ...prev]);
+        if (data.feedback?.id) setFeedbacks((prev) => [data.feedback, ...prev]);
       }
       setSelectedIssues([]);
       setDescription('');

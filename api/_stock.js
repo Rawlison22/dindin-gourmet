@@ -14,11 +14,15 @@ export const PAYMENT_TTL_MS = 15 * 60 * 1000;
 // Pedido em dinheiro nasce "Aguardando Pagamento" (aguardando confirmação da
 // loja) com expiração: se o admin não confirmar (mover para "Pedido Recebido")
 // dentro do prazo, o sweep expira e devolve estoque/cupom. Isso impede que um
-// pedido falso em dinheiro trave o estoque para sempre (A2). Para entrega
-// agendada o prazo vai até 1h depois do horário agendado (ver cashExpiresAt).
+// pedido falso em dinheiro trave o estoque para sempre (A2/D2). O prazo é de
+// no máximo CASH_TTL_MS a partir da criação, MESMO para entrega agendada para
+// daqui a dias: confirmar é ato da loja, não depende da data de entrega.
 export const CASH_TTL_MS = 2 * 60 * 60 * 1000;
 export const MAX_ORDER_LINES = 50;
 export const MAX_TOTAL_ITEMS = 100;
+// Dinheiro não tem pagamento conferido: teto menor que o geral para um pedido
+// falso travar menos estoque (D2/N3). Online continua até MAX_TOTAL_ITEMS.
+export const MAX_CASH_ITEMS = 50;
 const MAX_DEMAND_UNITS = 500;
 
 export const normalizeCouponCode = (v) =>
@@ -297,8 +301,16 @@ const slimImage = (img) =>
 function validateInput(raw, now = Date.now()) {
   const c = raw?.customer || {};
   const pickup = Boolean(raw?.pickup || c.pickup);
-  const orderId = str(raw?.orderId, 40);
-  if (!/^PED-[A-Za-z0-9]{3,20}$/.test(orderId)) throw new OrderError('Pedido inválido.');
+  const orderId = str(raw?.orderId, 48);
+  // Aceita o formato novo do front (PED- + 12+ chars cripto, D3/N4) e o
+  // legado curto, para replay de pedido já criado não quebrar.
+  if (!/^PED-[A-Za-z0-9_-]{3,40}$/.test(orderId)) throw new OrderError('Pedido inválido.');
+  // Chave de idempotência opaca opcional (D3/N4): o front persiste a mesma
+  // chave entre retries do mesmo checkout; só o hash é gravado.
+  const idempotencyKey = str(raw?.idempotencyKey, 128);
+  if (idempotencyKey && !/^[A-Za-z0-9_-]{8,128}$/.test(idempotencyKey)) {
+    throw new OrderError('Pedido inválido.');
+  }
 
   const rawItems = Array.isArray(raw?.items) ? raw.items : [];
   if (rawItems.length === 0) throw new OrderError('Carrinho vazio.');
@@ -383,6 +395,11 @@ function validateInput(raw, now = Date.now()) {
 
   const paymentMethod = PAYMENTS.includes(raw?.paymentMethod) ? raw.paymentMethod : null;
   if (!paymentMethod) throw new OrderError('Forma de pagamento inválida.');
+  if (paymentMethod === 'cash' && totalItems > MAX_CASH_ITEMS) {
+    throw new OrderError(
+      `Pedido em dinheiro com itens demais (máximo de ${MAX_CASH_ITEMS} unidades). Divida em dois pedidos, pague online ou fale com a loja.`
+    );
+  }
 
   let changeForCents = null;
   if (paymentMethod === 'cash') {
@@ -393,6 +410,7 @@ function validateInput(raw, now = Date.now()) {
 
   return {
     orderId,
+    idempotencyKey,
     qty,
     totalItems,
     customer,
@@ -420,15 +438,113 @@ function validateInput(raw, now = Date.now()) {
   };
 }
 
-// Prazo para a loja confirmar um pedido em dinheiro. Agendada: até 1h depois
-// do horário escolhido (nunca menos que CASH_TTL_MS a partir de agora).
+// Prazo para a loja confirmar um pedido em dinheiro (D2): no máximo
+// CASH_TTL_MS a partir da criação, independente da data agendada — pedido
+// falso agendado para daqui a 14 dias não trava estoque por 14 dias. Se o
+// horário agendado é próximo e 1h após ele vence antes das 2h, vale esse
+// prazo mais curto (a entrega já passou).
 export function cashExpiresAt({ deliveryMode, scheduledDate, scheduledTime } = {}, now = Date.now()) {
   let expires = now + CASH_TTL_MS;
   if (deliveryMode === 'scheduled' && scheduledDate && scheduledTime) {
     const slotMs = Date.parse(`${scheduledDate}T${scheduledTime}:00-03:00`);
-    if (Number.isFinite(slotMs)) expires = Math.max(expires, slotMs + 60 * 60 * 1000);
+    if (Number.isFinite(slotMs)) expires = Math.min(expires, slotMs + 60 * 60 * 1000);
   }
   return expires;
+}
+
+// Custo interno do pedido (D6). costById: Map/objeto productId -> custo
+// unitário em reais (já resolvido: product_costs privado ou costPrice
+// legado), ou undefined/null quando desconhecido. Combo soma os componentes;
+// se faltar componente mas o combo tiver custo próprio conhecido, usa ele.
+// Soma parcial NUNCA é completa: costComplete só é true se toda linha tem
+// custo conhecido. Função pura (testável).
+export function computeCostSubtotalCents(expandedLines, costById) {
+  const get = (id) => (costById instanceof Map ? costById.get(id) : costById?.[id]);
+  const known = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+  let costSubtotalCents = 0;
+  let hasCostData = false;
+  let costComplete = true;
+  for (const { productId, quantity, components } of expandedLines || []) {
+    if (components && components.length > 0) {
+      let comboCents = 0;
+      let comboKnown = true;
+      let comboPartial = false;
+      for (const comp of components) {
+        const c = get(comp.productId);
+        if (!known(c)) {
+          comboKnown = false;
+          continue;
+        }
+        comboPartial = true;
+        comboCents += Math.round(c * 100) * comp.quantity;
+      }
+      if (comboKnown) {
+        hasCostData = true;
+        costSubtotalCents += comboCents * quantity;
+      } else if (known(get(productId))) {
+        hasCostData = true;
+        costSubtotalCents += Math.round(get(productId) * 100) * quantity;
+      } else {
+        costComplete = false;
+        if (comboPartial) {
+          hasCostData = true;
+          costSubtotalCents += comboCents * quantity;
+        }
+      }
+    } else if (known(get(productId))) {
+      hasCostData = true;
+      costSubtotalCents += Math.round(get(productId) * 100) * quantity;
+    } else {
+      costComplete = false;
+    }
+  }
+  return { costSubtotalCents, hasCostData, costComplete };
+}
+
+// Conferência de valor do payment_check (D1/N5): `amount` é o valor do
+// pedido e precisa bater com o total; `paid_amount` pode ser MAIOR (juros do
+// parcelado repassados ao cliente) e confirma; pago MENOR que o total é
+// divergência. Sem nenhum valor na resposta, não bloqueia (compatibilidade),
+// mas quem chama registra que o valor não foi conferido.
+export function evaluatePaymentAmount({ totalCents, amountCents = null, paidAmountCents = null } = {}) {
+  const amount = amountCents == null ? null : Number(amountCents);
+  const paid = paidAmountCents == null ? null : Number(paidAmountCents);
+  if (amount !== null && (!Number.isFinite(amount) || amount !== totalCents)) {
+    return { ok: false, reason: 'amount_mismatch', amountVerified: true };
+  }
+  if (paid !== null && (!Number.isFinite(paid) || paid < totalCents)) {
+    return { ok: false, reason: 'amount_mismatch', amountVerified: true };
+  }
+  return { ok: true, amountVerified: amount !== null || paid !== null };
+}
+
+// Normaliza o método efetivo pago (capture_method da InfinitePay) para o
+// vocabulário da loja, sem apagar o método escolhido na tela (N5).
+export function normalizeCaptureMethod(value) {
+  const v = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  if (!v) return null;
+  if (v.includes('pix')) return 'pix';
+  if (v.includes('credit') || v.includes('card') || v.includes('cart')) return 'credit_card';
+  if (v.includes('debit') || v.includes('debito') || v.includes('débito')) return 'credit_card';
+  return null;
+}
+
+function paymentDetailPatch(o, { paidAmountCents, amountCents, installments, captureMethod } = {}) {
+  const patch = {};
+  if (paidAmountCents != null && Number.isFinite(Number(paidAmountCents))) {
+    patch.paidAmountCents = Number(paidAmountCents);
+  }
+  if (amountCents != null && Number.isFinite(Number(amountCents))) {
+    patch.paymentAmountCents = Number(amountCents);
+  }
+  const inst = Number(installments);
+  if (Number.isInteger(inst) && inst >= 1 && inst <= 24) patch.installments = inst;
+  if (typeof captureMethod === 'string' && captureMethod.trim()) {
+    patch.captureMethod = captureMethod.trim().slice(0, 40);
+    const effective = normalizeCaptureMethod(captureMethod);
+    if (effective) patch.effectivePaymentMethod = effective;
+  }
+  return patch;
 }
 
 // Impressão digital do conteúdo do pedido para idempotência: mesmo orderId +
@@ -523,18 +639,62 @@ export async function placeOrder(db, raw, { now = Date.now() } = {}) {
   const orderRef = db.collection('orders').doc(input.orderId);
   const storeRef = db.collection('settings').doc('store');
   const couponRef = input.couponCode ? db.collection('coupons').doc(input.couponCode) : null;
+  // Chave de idempotência opaca (D3): documento próprio ligando o hash da
+  // chave ao pedido criado, na mesma transação. Retry com a mesma chave e o
+  // mesmo conteúdo devolve o pedido existente mesmo se o orderId mudar;
+  // mesma chave com conteúdo diferente é conflito claro, sem vazar o pedido.
+  const idempotencyKeyHash = input.idempotencyKey
+    ? crypto.createHash('sha256').update(input.idempotencyKey).digest('hex')
+    : '';
+  const idempotencyRef = idempotencyKeyHash
+    ? db.collection('idempotency_keys').doc(idempotencyKeyHash)
+    : null;
 
   return db.runTransaction(async (tx) => {
+    if (idempotencyRef) {
+      const keySnap = await tx.get(idempotencyRef);
+      if (keySnap.exists) {
+        const keyData = keySnap.data() || {};
+        if (keyData.payloadHash !== hash || !keyData.orderId) {
+          throw new OrderError(
+            'Este checkout já foi enviado com dados diferentes. Confira em Meus Pedidos antes de tentar de novo.',
+            'id_conflict'
+          );
+        }
+        const priorSnap = await tx.get(db.collection('orders').doc(String(keyData.orderId)));
+        if (!priorSnap.exists) {
+          throw new OrderError(
+            'Este checkout já foi enviado. Confira em Meus Pedidos antes de tentar de novo.',
+            'id_conflict'
+          );
+        }
+        const prior = priorSnap.data() || {};
+        if (['Cancelado', 'Expirado'].includes(prior.status)) {
+          throw new OrderError(
+            'Este pedido já foi encerrado. Gere um novo pedido para tentar de novo.',
+            'id_conflict'
+          );
+        }
+        return { ...prior, id: String(keyData.orderId), idempotentReplay: true };
+      }
+    }
     // Idempotência: mesmo orderId + mesmo conteúdo devolve o pedido já criado
     // (sem debitar estoque/cupom de novo). Conteúdo diferente = conflito.
     const existingSnap = await tx.get(orderRef);
     if (existingSnap.exists) {
       const existing = existingSnap.data() || {};
       const same = existing.idempotencyHash === hash || legacySameOrder(existing, input);
-      if (same && !['Cancelado', 'Expirado'].includes(existing.status)) {
+      const sameKey =
+        !idempotencyKeyHash ||
+        !existing.idempotencyKeyHash ||
+        existing.idempotencyKeyHash === idempotencyKeyHash;
+      if (same && sameKey && !['Cancelado', 'Expirado'].includes(existing.status)) {
         return { ...existing, id: input.orderId, idempotentReplay: true };
       }
-      throw new OrderError('Número de pedido repetido. Tente de novo.', 'id_conflict');
+      throw new OrderError(
+        'Número de pedido repetido ou já encerrado. Gere um novo pedido para tentar de novo.',
+        'id_conflict'
+      );
     }
 
     const storeSnap = await tx.get(storeRef);
@@ -610,9 +770,27 @@ export async function placeOrder(db, raw, { now = Date.now() } = {}) {
       }
     }
 
+    // Custo interno (D6): lê a coleção privada product_costs na MESMA
+    // transação (admin usa service account, independe das regras públicas),
+    // com fallback para o costPrice legado do documento público enquanto a
+    // migração não termina. Combo soma componentes; soma parcial grava
+    // costComplete:false. Nunca vai no snapshot nem na resposta (A7).
+    const costById = new Map();
+    for (const [productId, p] of productsById) {
+      const costSnap = await tx.get(db.collection('product_costs').doc(productId));
+      const privateCost = costSnap.exists ? costSnap.data()?.costPrice : undefined;
+      if (typeof privateCost === 'number' && Number.isFinite(privateCost) && privateCost >= 0) {
+        costById.set(productId, privateCost);
+      } else if (typeof p?.costPrice === 'number' && Number.isFinite(p.costPrice) && p.costPrice >= 0) {
+        costById.set(productId, p.costPrice);
+      }
+    }
+    const { costSubtotalCents, hasCostData, costComplete } = computeCostSubtotalCents(
+      expandedLines,
+      costById
+    );
+
     let subtotalCents = 0;
-    let costSubtotalCents = 0;
-    let hasCostData = false;
     const items = expandedLines.map(({ productId, quantity, product: p, components }) => {
       const price = Number(p.price);
       if (!Number.isFinite(price) || price < 0) {
@@ -620,27 +798,6 @@ export async function placeOrder(db, raw, { now = Date.now() } = {}) {
       }
       const priceCents = Math.round(price * 100);
       subtotalCents += priceCents * quantity;
-      // Custo interno (contabilidade): combo soma o custo dos componentes.
-      // Nunca vai no snapshot do item nem na resposta ao cliente (A7).
-      if (components) {
-        let comboCostCents = 0;
-        let complete = true;
-        for (const comp of components) {
-          const cp = productsById.get(comp.productId);
-          if (!Number.isFinite(cp?.costPrice) || cp.costPrice < 0) {
-            complete = false;
-            break;
-          }
-          comboCostCents += Math.round(cp.costPrice * 100) * comp.quantity;
-        }
-        if (complete) {
-          hasCostData = true;
-          costSubtotalCents += comboCostCents * quantity;
-        }
-      } else if (Number.isFinite(p.costPrice) && p.costPrice > 0) {
-        hasCostData = true;
-        costSubtotalCents += Math.round(p.costPrice * 100) * quantity;
-      }
       return {
         product: {
           id: productId,
@@ -696,6 +853,7 @@ export async function placeOrder(db, raw, { now = Date.now() } = {}) {
           }
         : {}),
       ...(hasCostData ? { costSubtotal: costSubtotalCents / 100 } : {}),
+      costComplete,
       total: totalCents / 100,
       paymentMethod: input.paymentMethod,
       // Dinheiro também nasce aguardando: é a confirmação da loja (admin move
@@ -709,8 +867,11 @@ export async function placeOrder(db, raw, { now = Date.now() } = {}) {
       createdAtTimestamp: now,
       stockDebited: true,
       idempotencyHash: hash,
+      ...(idempotencyKeyHash ? { idempotencyKeyHash } : {}),
       expiresAt: online ? now + PAYMENT_TTL_MS : cashExpiresAt(input, now),
-      ...(online ? {} : { cashConfirmationPending: true }),
+      ...(online
+        ? { checkoutLinkState: 'pending' }
+        : { cashConfirmationPending: true, cashConfirmBy: cashExpiresAt(input, now) }),
       ...(input.changeForCents !== null
         ? { changeFor: moneyLabel(input.changeForCents / 100) }
         : {}),
@@ -725,6 +886,19 @@ export async function placeOrder(db, raw, { now = Date.now() } = {}) {
       for (const uRef of usageRefs) {
         tx.set(uRef, { orderId: input.orderId, createdAtTimestamp: now });
       }
+      // Marcador de uso por pedido (D7): mesmo sem onePerCustomer, fica o
+      // vínculo cupom<->pedido para rename/delete não orfanarem o uso.
+      tx.set(couponRef.collection('usages').doc(`o_${input.orderId}`), {
+        orderId: input.orderId,
+        createdAtTimestamp: now,
+      });
+    }
+    if (idempotencyRef) {
+      tx.create(idempotencyRef, {
+        orderId: input.orderId,
+        payloadHash: hash,
+        createdAtTimestamp: now,
+      });
     }
     tx.create(orderRef, order);
     tx.create(
@@ -755,9 +929,11 @@ async function readDemandAndCoupon(db, tx, order) {
       : null;
   const couponSnap = couponRef ? await tx.get(couponRef) : null;
   const usageKeys = Array.isArray(order.couponCustomerKeys) ? order.couponCustomerKeys : [];
+  // Inclui o marcador por pedido (o_<orderId>, D7) além das chaves 1/cliente.
+  const allUsageKeys = order.id ? [...usageKeys, `o_${order.id}`] : usageKeys;
   const usageSnaps = [];
   if (couponRef) {
-    for (const key of usageKeys) {
+    for (const key of allUsageKeys) {
       if (typeof key === 'string' && key) {
         const ref = couponRef.collection('usages').doc(key);
         usageSnaps.push({ key, ref, snap: await tx.get(ref) });
@@ -774,7 +950,53 @@ export async function releaseOrder(db, orderId, mode, { now = Date.now() } = {})
     if (!snap.exists) return { ok: false, reason: 'not_found' };
     const o = snap.data() || {};
     if (o.stockReturned && ['Cancelado', 'Expirado'].includes(o.status)) {
-      return { ok: true, status: o.status, already: true };
+      return {
+        ok: true,
+        status: o.status,
+        already: true,
+        needsAdminAttention: Boolean(o.needsAdminAttention),
+        attentionReason: o.attentionReason || null,
+        order: { ...o, id: orderId },
+      };
+    }
+
+    // Cliente tentando cancelar pedido já pago (D4): não cancela sozinho,
+    // mas gera atenção de reembolso para a loja resolver — antes era um
+    // "não pode cancelar" sem ninguém ficar sabendo.
+    if (mode === 'cancel' && o.paidVerified && o.status !== 'Entregue') {
+      const refundAmountCents =
+        Number(o.paidAmountCents) > 0
+          ? Number(o.paidAmountCents)
+          : Math.round(Number(o.total || 0) * 100);
+      const alreadyFlagged =
+        o.needsAdminAttention && o.attentionReason === 'refund_pending';
+      if (!alreadyFlagged) {
+        tx.update(ref, {
+          needsAdminAttention: true,
+          attentionReason: 'refund_pending',
+          attentionAmountCents: refundAmountCents,
+          attentionAt: now,
+          refundPendingAmountCents: refundAmountCents,
+          refundPendingAt: now,
+          refundRequestedBy: 'customer',
+        });
+      }
+      return {
+        ok: false,
+        reason: 'paid_refund_pending',
+        needsAdminAttention: true,
+        attentionReason: 'refund_pending',
+        refundAmountCents,
+        attentionAlreadyFlagged: alreadyFlagged,
+        order: {
+          ...o,
+          id: orderId,
+          needsAdminAttention: true,
+          attentionReason: 'refund_pending',
+          attentionAmountCents: refundAmountCents,
+          refundPendingAmountCents: refundAmountCents,
+        },
+      };
     }
 
     let newStatus;
@@ -797,7 +1019,14 @@ export async function releaseOrder(db, orderId, mode, { now = Date.now() } = {})
       if (o.status === 'Entregue') return { ok: false, reason: 'delivered' };
       newStatus = 'Cancelado';
     } else if (mode === 'link_failed') {
-      if (o.status !== 'Aguardando Pagamento' || o.paidVerified) {
+      // D8: se um link já foi criado (ou pode ter sido), ele continua
+      // pagável — falha posterior NUNCA cancela nem devolve o estoque.
+      if (
+        o.status !== 'Aguardando Pagamento' ||
+        o.paidVerified ||
+        o.checkoutUrl ||
+        o.checkoutLinkState === 'created'
+      ) {
         return { ok: false, reason: 'not_cancellable' };
       }
       newStatus = 'Cancelado';
@@ -833,6 +1062,35 @@ export async function releaseOrder(db, orderId, mode, { now = Date.now() } = {})
         }
       }
     }
+    // Cancelar pedido pago (D4): gera atenção de reembolso com valor, em vez
+    // de sumir da contabilidade. Cupom renomeado/excluído no meio (D7): o
+    // uso não some em silêncio, vira atenção para a loja corrigir o contador.
+    const refundAmountCents =
+      newStatus === 'Cancelado' && o.paidVerified
+        ? Number(o.paidAmountCents) > 0
+          ? Number(o.paidAmountCents)
+          : Math.round(Number(o.total || 0) * 100)
+        : null;
+    const couponOrphaned = Boolean(shouldReleaseCoupon && couponRef && !couponSnap?.exists);
+    const attentionPatch =
+      refundAmountCents !== null
+        ? {
+            needsAdminAttention: true,
+            attentionReason: 'refund_pending',
+            attentionAmountCents: refundAmountCents,
+            attentionAt: now,
+            refundPendingAmountCents: refundAmountCents,
+            refundPendingAt: now,
+            refundRequestedBy: mode === 'admin' ? 'admin' : mode,
+          }
+        : couponOrphaned
+          ? {
+              needsAdminAttention: true,
+              attentionReason: 'coupon_missing_on_release',
+              attentionAt: now,
+              couponReleaseOrphaned: true,
+            }
+          : {};
     tx.update(ref, {
       status: newStatus,
       ...(restock ? { stockReturned: true } : {}),
@@ -840,6 +1098,7 @@ export async function releaseOrder(db, orderId, mode, { now = Date.now() } = {})
       ...(newStatus === 'Cancelado'
         ? { cancelledBy: mode === 'admin' ? 'admin' : mode === 'link_failed' ? 'system' : 'customer', cancelledAt: now }
         : {}),
+      ...attentionPatch,
       releasedAt: now,
     });
     if (restock && demand.size > 0) {
@@ -853,7 +1112,14 @@ export async function releaseOrder(db, orderId, mode, { now = Date.now() } = {})
         })
       );
     }
-    return { ok: true, status: newStatus };
+    return {
+      ok: true,
+      status: newStatus,
+      needsAdminAttention: Boolean(attentionPatch.needsAdminAttention || o.needsAdminAttention),
+      attentionReason: attentionPatch.attentionReason || o.attentionReason || null,
+      ...(refundAmountCents !== null ? { refundAmountCents } : {}),
+      order: { ...o, id: orderId, status: newStatus, ...attentionPatch },
+    };
   });
 }
 
@@ -864,9 +1130,16 @@ export async function releaseOrder(db, orderId, mode, { now = Date.now() } = {})
 //   needsAdminAttention/attentionReason para o admin resolver (reembolso ou
 //   produção manual), e quem chama ainda alerta a loja;
 // - Cancelado -> nunca ressuscita sozinho: marca needsAdminAttention;
-// - valor pago divergente do total -> não confirma, marca atenção.
+// - valor divergente -> não confirma, marca atenção. `amount` precisa bater
+//   com o total; `paid_amount` maior (juros do parcelado) confirma, menor
+//   diverge (D1). installments/capture_method são gravados quando presentes,
+//   sem apagar o método escolhido na tela (N5).
 // Retorna { outcome, order, shortage? }.
-export async function confirmPaidOrder(db, orderId, { paidAmountCents = null, now = Date.now() } = {}) {
+export async function confirmPaidOrder(
+  db,
+  orderId,
+  { paidAmountCents = null, amountCents = null, installments = null, captureMethod = null, now = Date.now() } = {}
+) {
   const ref = db.collection('orders').doc(orderId);
   return db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
@@ -874,17 +1147,27 @@ export async function confirmPaidOrder(db, orderId, { paidAmountCents = null, no
     const o = snap.data() || {};
     const order = { ...o, id: orderId };
     if (o.paymentMethod === 'cash') return { outcome: 'not_online', order };
+    const details = paymentDetailPatch(o, { paidAmountCents, amountCents, installments, captureMethod });
     if (o.paidVerified && !['Cancelado', 'Expirado'].includes(o.status)) {
-      return { outcome: 'already_paid', order };
+      // Replay: só completa detalhes que faltavam (método efetivo/parcelas).
+      const missing = Object.fromEntries(
+        Object.entries(details).filter(([k]) => o[k] === undefined)
+      );
+      if (Object.keys(missing).length > 0) tx.update(ref, missing);
+      return { outcome: 'already_paid', order: { ...order, ...missing } };
     }
 
     const totalCents = Math.round(Number(o.total || 0) * 100);
     const paidAt = new Date(now).toISOString();
-    if (paidAmountCents !== null && paidAmountCents !== undefined && Number(paidAmountCents) !== totalCents) {
+    const evaluation = evaluatePaymentAmount({ totalCents, amountCents, paidAmountCents });
+    if (!evaluation.ok) {
       const patch = {
         needsAdminAttention: true,
         attentionReason: 'amount_mismatch',
-        paidAmountCents: Number(paidAmountCents),
+        attentionAmountCents:
+          paidAmountCents != null ? Number(paidAmountCents) : Number(amountCents),
+        attentionAt: now,
+        ...details,
         ...(o.status === 'Expirado' || o.status === 'Cancelado' ? { paidAfterExpiry: true } : {}),
       };
       tx.update(ref, patch);
@@ -898,7 +1181,11 @@ export async function confirmPaidOrder(db, orderId, { paidAmountCents = null, no
         paidAfterExpiry: true,
         needsAdminAttention: true,
         attentionReason: 'paid_after_cancellation',
-        ...(paidAmountCents != null ? { paidAmountCents: Number(paidAmountCents) } : {}),
+        attentionAmountCents:
+          paidAmountCents != null ? Number(paidAmountCents) : totalCents,
+        attentionAt: now,
+        paymentAmountVerified: evaluation.amountVerified,
+        ...details,
       };
       tx.update(ref, patch);
       return { outcome: 'needs_attention', order: { ...order, ...patch } };
@@ -926,7 +1213,11 @@ export async function confirmPaidOrder(db, orderId, { paidAmountCents = null, no
           stockShortage: true,
           needsAdminAttention: true,
           attentionReason: 'paid_after_expiry_stock_shortage',
-          ...(paidAmountCents != null ? { paidAmountCents: Number(paidAmountCents) } : {}),
+          attentionAmountCents:
+            paidAmountCents != null ? Number(paidAmountCents) : totalCents,
+          attentionAt: now,
+          paymentAmountVerified: evaluation.amountVerified,
+          ...details,
         };
         tx.update(ref, patch);
         return { outcome: 'needs_attention', shortage: true, order: { ...order, ...patch } };
@@ -954,9 +1245,15 @@ export async function confirmPaidOrder(db, orderId, { paidAmountCents = null, no
       }
     }
 
+    // Atenção anterior só é limpa se era a divergência que este pagamento
+    // resolveu; refund_pending/cupom órfão continuam visíveis (D5).
+    const clearAttention =
+      !couponConflict &&
+      (!o.needsAdminAttention || o.attentionReason === 'amount_mismatch');
     const patch = {
       paidVerified: true,
       paidAt,
+      paymentAmountVerified: evaluation.amountVerified,
       ...(o.status === 'Aguardando Pagamento' || o.status === 'Expirado'
         ? { status: 'Pedido Recebido' }
         : {}),
@@ -964,9 +1261,16 @@ export async function confirmPaidOrder(db, orderId, { paidAmountCents = null, no
       ...(needsDebit ? { stockReturned: false, stockShortage: false } : {}),
       ...(needsCoupon ? { couponReleased: false } : {}),
       ...(couponConflict
-        ? { needsAdminAttention: true, attentionReason: 'coupon_reconsume_conflict' }
-        : { needsAdminAttention: false }),
-      ...(paidAmountCents != null ? { paidAmountCents: Number(paidAmountCents) } : {}),
+        ? {
+            needsAdminAttention: true,
+            attentionReason: 'coupon_reconsume_conflict',
+            attentionAmountCents: totalCents,
+            attentionAt: now,
+          }
+        : clearAttention
+          ? { needsAdminAttention: false, attentionReason: FieldValue.delete() }
+          : {}),
+      ...details,
       expiresAt: FieldValue.delete(),
     };
     tx.update(ref, patch);
@@ -980,8 +1284,12 @@ export async function confirmPaidOrder(db, orderId, { paidAmountCents = null, no
         })
       );
     }
-    const { expiresAt: _removed, ...patchView } = patch;
-    return { outcome: 'confirmed', order: { ...order, ...patchView } };
+    const { expiresAt: _removed, attentionReason: _reason, ...patchView } = patch;
+    const orderView = { ...order, ...patchView };
+    if (clearAttention) delete orderView.attentionReason;
+    else if (patch.attentionReason) orderView.attentionReason = patch.attentionReason;
+    delete orderView.expiresAt;
+    return { outcome: 'confirmed', order: orderView };
   });
 }
 
@@ -1023,12 +1331,13 @@ export async function reclaimStock(db, orderId, { now = Date.now() } = {}) {
 export async function sweepExpired(db, { now = Date.now(), limit = 50 } = {}) {
   let docs;
   try {
-    // Query ideal: só vencidos. Exige índice composto (status + expiresAt);
-    // se ele ainda não existir no Firestore, cai para a varredura abaixo.
+    // Query ideal: só vencidos, mais antigos primeiro (D9). Exige índice
+    // composto (status + expiresAt); sem ele, cai para a varredura abaixo.
     const snap = await db
       .collection('orders')
       .where('status', '==', 'Aguardando Pagamento')
       .where('expiresAt', '<=', now)
+      .orderBy('expiresAt', 'asc')
       .limit(limit)
       .get();
     docs = snap.docs;
@@ -1039,15 +1348,116 @@ export async function sweepExpired(db, { now = Date.now(), limit = 50 } = {}) {
       .where('status', '==', 'Aguardando Pagamento')
       .limit(200)
       .get();
-    docs = snap.docs.filter((doc) => {
-      const d = doc.data() || {};
-      return d.expiresAt && d.expiresAt <= now;
-    });
+    docs = snap.docs
+      .filter((doc) => {
+        const d = doc.data() || {};
+        return d.expiresAt && d.expiresAt <= now;
+      })
+      .sort((a, b) => Number(a.data()?.expiresAt || 0) - Number(b.data()?.expiresAt || 0))
+      .slice(0, limit);
   }
   let released = 0;
+  let errors = 0;
   for (const doc of docs) {
-    const r = await releaseOrder(db, doc.id, 'expire', { now });
-    if (r.ok && !r.already) released += 1;
+    // Pedido "veneno" não aborta os demais (D9).
+    try {
+      const r = await releaseOrder(db, doc.id, 'expire', { now });
+      if (r.ok && !r.already) released += 1;
+    } catch (err) {
+      errors += 1;
+      console.error('sweepExpired: pedido falhou, seguindo os demais', doc.id, err?.message || err);
+    }
   }
-  return { released, scanned: docs.length };
+  return { released, scanned: docs.length, errors };
+}
+
+// ---- Cupom: renomear/excluir sem orfanar uso pendente (D7) ----
+// Pedido pendente = aguardando pagamento/confirmação ou precisando de
+// atenção: release/reconsume ainda vão procurar o código gravado nele.
+function couponPendingOrders(snap) {
+  return (snap?.docs || []).filter((doc) => {
+    const o = doc.data() || {};
+    return o.status === 'Aguardando Pagamento' || o.needsAdminAttention === true;
+  });
+}
+
+async function assertCouponHasNoPendingOrders(db, code) {
+  const snap = await db.collection('orders').where('couponCode', '==', code).limit(500).get();
+  const pending = couponPendingOrders(snap);
+  if (pending.length > 0) {
+    throw new OrderError(
+      `Cupom ${code} tem ${pending.length} pedido(s) pendente(s) (${pending
+        .slice(0, 3)
+        .map((d) => d.id)
+        .join(', ')}). Aguarde concluir/expirar ou resolva a atenção antes de renomear/excluir.`,
+      'coupon_in_use'
+    );
+  }
+}
+
+export async function renameCouponGuarded(db, fromRaw, toRaw, { now = Date.now() } = {}) {
+  const from = normalizeCouponCode(fromRaw);
+  const to = normalizeCouponCode(toRaw);
+  if (!from || !to || from === to) throw new OrderError('Informe códigos de cupom válidos e diferentes.');
+  await assertCouponHasNoPendingOrders(db, from);
+  const sourceRef = db.collection('coupons').doc(from);
+  const targetRef = db.collection('coupons').doc(to);
+  // Usages pré-lidos (query não roda dentro da transação no padrão atual) e
+  // reconferidos um a um; usedCount mudando no meio aborta.
+  const [sourcePre, usagesSnap] = await Promise.all([
+    sourceRef.get(),
+    sourceRef.collection('usages').limit(200).get(),
+  ]);
+  if (!sourcePre.exists) throw new OrderError(`Cupom ${from} não encontrado.`, 'invalid_coupon');
+  if (usagesSnap.size >= 200) {
+    throw new OrderError('Cupom com usos demais para renomear com segurança. Crie um cupom novo.');
+  }
+  const preUsedCount = Math.max(0, Number(sourcePre.data()?.usedCount || 0));
+  return db.runTransaction(async (tx) => {
+    const [sourceSnap, targetSnap, ...usageSnaps] = await Promise.all([
+      tx.get(sourceRef),
+      tx.get(targetRef),
+      ...usagesSnap.docs.map((d) => tx.get(d.ref)),
+    ]);
+    if (!sourceSnap.exists) throw new OrderError(`Cupom ${from} não encontrado.`, 'invalid_coupon');
+    if (targetSnap.exists) throw new OrderError(`Já existe um cupom com o código ${to}.`);
+    const source = sourceSnap.data() || {};
+    if (Math.max(0, Number(source.usedCount || 0)) !== preUsedCount) {
+      throw new OrderError('O cupom foi usado durante a renomeação. Tente novamente.');
+    }
+    tx.set(targetRef, { ...source, renamedFrom: from, renamedAt: now });
+    for (const usage of usageSnaps) {
+      if (!usage.exists) continue;
+      tx.set(targetRef.collection('usages').doc(usage.id), usage.data());
+      tx.delete(usage.ref);
+    }
+    tx.delete(sourceRef);
+    return { ok: true, from, to };
+  });
+}
+
+export async function deleteCouponGuarded(db, codeRaw) {
+  const code = normalizeCouponCode(codeRaw);
+  if (!code) throw new OrderError('Informe um código de cupom válido.');
+  await assertCouponHasNoPendingOrders(db, code);
+  const ref = db.collection('coupons').doc(code);
+  const [preSnap, usagesSnap] = await Promise.all([
+    ref.get(),
+    ref.collection('usages').limit(200).get(),
+  ]);
+  if (!preSnap.exists) throw new OrderError(`Cupom ${code} não encontrado.`, 'invalid_coupon');
+  if (usagesSnap.size >= 200) {
+    throw new OrderError('Cupom com usos demais para excluir com segurança. Desative o cupom em vez de excluir.');
+  }
+  const preUsedCount = Math.max(0, Number(preSnap.data()?.usedCount || 0));
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new OrderError(`Cupom ${code} não encontrado.`, 'invalid_coupon');
+    if (Math.max(0, Number(snap.data()?.usedCount || 0)) !== preUsedCount) {
+      throw new OrderError('O cupom foi usado durante a exclusão. Tente novamente.');
+    }
+    for (const usage of usagesSnap.docs) tx.delete(usage.ref);
+    tx.delete(ref);
+    return { ok: true, code };
+  });
 }

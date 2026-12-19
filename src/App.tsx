@@ -59,13 +59,13 @@ import {
   getAvailableNightSlots,
   getFortalezaTodayInfo,
   isValidWhatsappBR,
+  addressQuoteKey,
   lookupAddressByCep,
   maskCep,
   maskWhatsappBR,
   matchesSearch,
   NIGHT_DELIVERY_SLOTS,
   parseMoneyBR,
-  quoteSnapshotKey,
   whatsappDigits,
   type ShippingResult,
 } from './services/shippingService';
@@ -91,10 +91,26 @@ import {
   syncExistingPushSubscription,
   unregisterAdminPushSubscription,
 } from './services/pushService';
-import { isFinalStatus, normalizeOrder } from './orderStatus';
+import {
+  isFinalStatus,
+  isPaidOrder,
+  isValidTransition,
+} from './orderStatus';
+import {
+  hashPayload,
+  newOrderId,
+  normalizeCart,
+  normalizeOrders,
+  normalizePendingAttempt,
+  normalizeProfile,
+  resolveAttemptOrderId,
+  validateChangeFor,
+  type PendingOrderAttempt,
+} from './normalize';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { ProductMediaCarousel } from './components/ProductMediaCarousel';
 import {
-  getLocalGuestIdSync,
+  clearLegacyGuestIdArtifacts,
   persistProfileLocally,
   resolveDeviceSession,
   syncDeviceSessionProfile,
@@ -124,7 +140,27 @@ type Theme = 'light' | 'dark';
 const ADMIN_UID = import.meta.env.VITE_ADMIN_UID as string | undefined;
 const expireRequested = new Set<string>(); // evita pedir a mesma expiração várias vezes
 
-const newOrderId = () => 'PED-' + Math.random().toString(36).slice(2, 8).toUpperCase().padEnd(6, '0');
+const PENDING_ORDER_KEY = 'dindin_pending_order';
+const CART_SNAPSHOT_KEY = 'dindin_cart_before_payment';
+
+// Tentativa de checkout pendente (D3): só orderId + hash do payload, sem
+// perfil/guestId — é o essencial para não duplicar pedido/pagamento.
+function readPendingAttempt(): PendingOrderAttempt | null {
+  try {
+    const raw = localStorage.getItem(PENDING_ORDER_KEY);
+    return raw ? normalizePendingAttempt(JSON.parse(raw)) : null;
+  } catch {
+    return null;
+  }
+}
+function writePendingAttempt(attempt: PendingOrderAttempt | null): void {
+  try {
+    if (attempt) localStorage.setItem(PENDING_ORDER_KEY, JSON.stringify(attempt));
+    else localStorage.removeItem(PENDING_ORDER_KEY);
+  } catch {
+    // ignore quota
+  }
+}
 
 // Nome da forma de pagamento em português (nunca mostrar "CASH" / "CREDIT_CARD")
 const PAYMENT_LABELS: Record<Order['paymentMethod'], string> = {
@@ -135,13 +171,13 @@ const PAYMENT_LABELS: Record<Order['paymentMethod'], string> = {
 const paymentLabel = (method: string): string =>
   PAYMENT_LABELS[method as Order['paymentMethod']] ?? method;
 
-function readSaved<T>(key: string, allowed: boolean, fallback: T): T {
-  if (!allowed) return fallback;
+function readSavedRaw(key: string, allowed: boolean): unknown {
+  if (!allowed) return null;
   try {
     const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
+    return raw ? JSON.parse(raw) : null;
   } catch {
-    return fallback;
+    return null;
   }
 }
 
@@ -174,8 +210,11 @@ function formatOrderWhen(order: Order): string {
 function formatRemaining(ms: number): string {
   if (ms <= 0) return '00:00';
   const totalSec = Math.floor(ms / 1000);
-  const min = Math.floor(totalSec / 60);
+  const hours = Math.floor(totalSec / 3600);
+  const min = Math.floor((totalSec % 3600) / 60);
   const sec = totalSec % 60;
+  // Prazo longo (dinheiro) não vira "120:00" (N14).
+  if (hours > 0) return `${hours}h${String(min).padStart(2, '0')}min`;
   return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
 }
 
@@ -227,17 +266,16 @@ export function App() {
   });
   const saveAllowed = consent === 'accepted';
 
-  // Identificador do dispositivo: só é lido/guardado neste aparelho com aceite.
-  // Sem aceite, a identidade essencial do pedido vive só no cookie assinado.
-  const [guestId, setGuestId] = useState<string>(() =>
-    consent === 'accepted' ? getLocalGuestIdSync() : ''
-  );
+  // S1: sem guestId no front — identidade só no cookie HttpOnly assinado.
+  const [pushBannerDismissed, setPushBannerDismissed] = useState<boolean>(false);
+  const [settingsError, setSettingsError] = useState<boolean>(false);
+  const [updateDismissed, setUpdateDismissed] = useState<boolean>(false);
   // Houve pedido nesta sessão (ou retorno do pagamento): buscar os pedidos
   // pelo cookie é essencial para concluir/acompanhar, mesmo sem aceite.
   const [hasOrderSession, setHasOrderSession] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const params = new URLSearchParams(window.location.search.replace(/\?/g, '&'));
-    return Boolean(params.get('order_id'));
+    return Boolean(params.get('order_id')) || Boolean(readPendingAttempt()?.placedOrder);
   });
 
   // Aba ativa (inicializada a partir da URL caso venha de notificação push ou #admin)
@@ -269,7 +307,8 @@ export function App() {
 
   useEffect(() => {
     void registerServiceWorker();
-    if (guestId) void syncExistingPushSubscription(guestId);
+    void clearLegacyGuestIdArtifacts();
+    void syncExistingPushSubscription();
 
     const params = new URLSearchParams(window.location.search);
     const tabParam = params.get('tab');
@@ -331,7 +370,7 @@ export function App() {
         document.removeEventListener('dragstart', blockDrag);
       }
     };
-  }, [guestId]);
+  }, []);
 
   // Força tela cheia no Android quando aberto como aplicativo instalado (oculta botões do sistema)
   useEffect(() => {
@@ -426,12 +465,9 @@ export function App() {
     if (enablingPush) return;
     setEnablingPush(true);
     try {
-      const activeGuestId = guestId || (await resolveDeviceSession()).guestId;
-      if (!guestId) setGuestId(activeGuestId);
+      await resolveDeviceSession(saveAllowed);
       const res =
-        mode === 'admin'
-          ? await enablePushForAdmin(activeGuestId)
-          : await enablePushForGuest(activeGuestId);
+        mode === 'admin' ? await enablePushForAdmin() : await enablePushForGuest();
       if (res === 'granted') {
         setPushPermission('granted');
         showStockNotice(
@@ -484,7 +520,7 @@ export function App() {
   const [productsError, setProductsError] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [shopFilter, setShopFilter] = useState<'all' | 'available' | 'Gourmet' | 'Combos'>('all');
-  const [cart, setCart] = useState<CartItem[]>(() => readSaved<CartItem[]>(CART_KEY, saveAllowed, []));
+  const [cart, setCart] = useState<CartItem[]>(() => normalizeCart(readSavedRaw(CART_KEY, saveAllowed)));
   const [selectedProductId, setSelectedProductId] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
     return new URLSearchParams(window.location.search).get('produto');
@@ -538,18 +574,7 @@ export function App() {
 
   // Perfil salvo do cliente
   const [profile, setProfile] = useState<CustomerProfile>(() =>
-    readSaved<CustomerProfile>('dindin_customer_profile', saveAllowed, {
-      guestId,
-      name: '',
-      whatsapp: '',
-      cep: '',
-      street: '',
-      neighborhood: '',
-      city: 'João Pessoa - PB',
-      number: '',
-      complement: '',
-      distanceKm: 0,
-    })
+    normalizeProfile(readSavedRaw('dindin_customer_profile', saveAllowed))
   );
 
   useEffect(() => {
@@ -557,15 +582,11 @@ export function App() {
     // a sessão só é resolvida ao concluir um pedido ou ativar notificações.
     if (!saveAllowed) return;
     let active = true;
-    void resolveDeviceSession(getLocalGuestIdSync()).then((session) => {
-      if (!active) return;
-      setGuestId(session.guestId);
+    void resolveDeviceSession(true).then((session) => {
+      if (!active || !session.profile) return;
       setProfile((prev) => {
         const hasLocal = Boolean(prev.name.trim() || prev.whatsapp.trim());
-        if (session.profile && !hasLocal) {
-          return { ...prev, ...session.profile, guestId: session.guestId };
-        }
-        return prev.guestId === session.guestId ? prev : { ...prev, guestId: session.guestId };
+        return hasLocal ? prev : normalizeProfile(session.profile);
       });
     });
     return () => {
@@ -604,14 +625,34 @@ export function App() {
   // Erros junto ao campo (A18) e confirmação quando o total do servidor
   // diverge do exibido (A15).
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  // F4: recarregar no modal de divergência restaura a decisão pendente
+  // (pedido já criado) em vez de permitir finalizar de novo e duplicar.
   const [totalDivergence, setTotalDivergence] = useState<{
     order: Order;
     displayedTotal: number;
-  } | null>(null);
+  } | null>(() => {
+    const pending = readPendingAttempt();
+    return pending?.placedOrder && typeof pending.displayedTotal === 'number'
+      ? { order: pending.placedOrder, displayedTotal: pending.displayedTotal }
+      : null;
+  });
   const [divergenceError, setDivergenceError] = useState<string>('');
+  const [pendingConflict, setPendingConflict] = useState<string>('');
   const [cancellingOrderId, setCancellingOrderId] = useState<string>('');
   // Token anti-corrida da cotação (A14) + contexto do cupom p/ revalidar.
   const quoteRequestRef = useRef<number>(0);
+  const quoteAddressKeyRef = useRef<string>('');
+  // Campos de endereço editados à mão: lookup de CEP não sobrescreve (F3).
+  const manualAddressRef = useRef<{ street: boolean; neighborhood: boolean; city: boolean }>({
+    street: false,
+    neighborhood: false,
+    city: false,
+  });
+  const [cepSuggestion, setCepSuggestion] = useState<{
+    street: string;
+    neighborhood: string;
+    city: string;
+  } | null>(null);
   const profileRef = useRef(profile);
   const deliveryModeRef = useRef(deliveryMode);
   useEffect(() => {
@@ -623,7 +664,7 @@ export function App() {
 
   // Pedidos do cliente e pedidos globais do admin
   const [guestOrders, setGuestOrders] = useState<Order[]>(() =>
-    readSaved<Order[]>('dindin_orders', saveAllowed, []).map(normalizeOrder)
+    normalizeOrders(readSavedRaw('dindin_orders', saveAllowed))
   );
   const [allOrders, setAllOrders] = useState<Order[]>([]);
   const [showGuestFinished, setShowGuestFinished] = useState<boolean>(false);
@@ -673,14 +714,13 @@ export function App() {
   }, [guestOrders, saveAllowed]);
 
   useEffect(() => {
+    // S1: perfil só persiste/sincroniza com consentimento.
     if (!saveAllowed) return;
-    localStorage.setItem('dindin_customer_profile', JSON.stringify(profile));
-    if (!guestId) return;
     const timer = window.setTimeout(() => {
-      void syncDeviceSessionProfile(guestId, { ...profile, guestId });
+      void syncDeviceSessionProfile(profile, true);
     }, 600);
     return () => window.clearTimeout(timer);
-  }, [profile, saveAllowed, guestId]);
+  }, [profile, saveAllowed]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -706,21 +746,49 @@ export function App() {
     return () => window.removeEventListener('hashchange', sync);
   }, []);
 
-  // Retorno da InfinitePay após pagamento
+  // Retorno da InfinitePay após pagamento (N14): voltar sem pagar preserva
+  // o carrinho (snapshot de sessão feito antes de redirecionar).
   useEffect(() => {
+    const restoreCartSnapshot = () => {
+      try {
+        const raw = sessionStorage.getItem(CART_SNAPSHOT_KEY);
+        if (!raw) return;
+        const snapshot = normalizeCart(JSON.parse(raw));
+        if (snapshot.length > 0) {
+          setCart((prev) => (prev.length > 0 ? prev : snapshot));
+        }
+      } catch {
+        // ignore
+      }
+    };
     const params = new URLSearchParams(window.location.search.replace(/\?/g, '&'));
     const returnedOrderId = params.get('order_id');
     const isPaid = params.get('paid') === '1';
-
     if (returnedOrderId) {
-      if (isPaid && firebaseReady) {
-        void notifyOrder(returnedOrderId, {
-          transactionNsu: params.get('transaction_nsu') || '',
-          slug: params.get('slug') || params.get('invoice_slug') || '',
-        });
+      if (isPaid) {
+        try {
+          sessionStorage.removeItem(CART_SNAPSHOT_KEY);
+        } catch {
+          // ignore
+        }
+        if (firebaseReady) {
+          void notifyOrder(returnedOrderId, {
+            transactionNsu: params.get('transaction_nsu') || '',
+            slug: params.get('slug') || params.get('invoice_slug') || '',
+          });
+        }
+      } else {
+        restoreCartSnapshot();
       }
       window.history.replaceState({}, document.title, window.location.pathname);
     }
+    // Botão voltar (bfcache): carrinho limpo antes do redirect é restaurado.
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) restoreCartSnapshot();
+    };
+    window.addEventListener('pageshow', onPageShow);
+    return () => window.removeEventListener('pageshow', onPageShow);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleConsent = (choice: 'accepted' | 'declined') => {
@@ -730,30 +798,27 @@ export function App() {
       // e identificador). O tema escolhido continua valendo. Carrinho e
       // pedidos da sessão atual seguem na tela, só não ficam salvos.
       SAVED_KEYS.forEach((k) => localStorage.removeItem(k));
-      void persistProfileLocally(null);
-      if (guestId) void syncDeviceSessionProfile(guestId, null);
+      void persistProfileLocally(null, false);
+      void clearLegacyGuestIdArtifacts();
+      void syncDeviceSessionProfile(null, false);
     } else {
       // Recupera o que já estava salvo neste aparelho (ex.: de antes desta
       // versão) para o aceite não apagar carrinho/pedidos/perfil existentes.
-      const savedCart = readSaved<CartItem[]>(CART_KEY, true, []);
+      const savedCart = normalizeCart(readSavedRaw(CART_KEY, true));
       if (cart.length === 0 && savedCart.length > 0) setCart(savedCart);
-      const savedOrders = readSaved<Order[]>('dindin_orders', true, []).map(normalizeOrder);
+      const savedOrders = normalizeOrders(readSavedRaw('dindin_orders', true));
       if (savedOrders.length > 0) {
         setGuestOrders((prev) => mergeOrders(prev, savedOrders));
       }
-      const savedProfile = readSaved<CustomerProfile | null>(
-        'dindin_customer_profile',
-        true,
-        null
-      );
+      const savedProfileRaw = readSavedRaw('dindin_customer_profile', true);
+      const savedProfile = savedProfileRaw ? normalizeProfile(savedProfileRaw) : null;
       if (savedProfile && !profile.name.trim() && !profile.whatsapp.trim()) {
-        setProfile((prev) => ({ ...prev, ...savedProfile }));
+        setProfile(savedProfile);
       }
       // Ao aceitar, resolve a sessão e sincroniza o perfil; os efeitos de
       // persistência passam a guardar carrinho/pedidos/perfil.
-      void resolveDeviceSession(guestId || getLocalGuestIdSync()).then((session) => {
-        setGuestId(session.guestId);
-        void syncDeviceSessionProfile(session.guestId, { ...profile, guestId: session.guestId });
+      void resolveDeviceSession(true).then(() => {
+        void syncDeviceSessionProfile(profile, true);
       });
     }
     setConsent(choice);
@@ -775,7 +840,13 @@ export function App() {
   // Status da loja (Aberta / Fechada) em tempo real
   useEffect(() => {
     if (!firebaseReady) return;
-    return subscribeStoreSettings(setStoreSettings);
+    return subscribeStoreSettings(
+      (settings) => {
+        setStoreSettings(settings);
+        setSettingsError(false);
+      },
+      () => setSettingsError(true)
+    );
   }, []);
 
   // Cardápio em tempo real (também sincroniza preços atualizados no carrinho salvo)
@@ -875,13 +946,9 @@ export function App() {
   useEffect(() => {
     if (!firebaseReady || !adminUnlocked) return;
     let active = true;
-    if (guestId) {
-      void syncAdminPushSubscription(guestId);
-    } else {
-      void resolveDeviceSession().then((session) => {
-        if (active) setGuestId(session.guestId);
-      });
-    }
+    void resolveDeviceSession(saveAllowed).then(() => {
+      if (active) void syncAdminPushSubscription();
+    });
     void fetchStockLogs().then((list) => {
       if (active) setStockLogs(list);
     });
@@ -896,7 +963,7 @@ export function App() {
       unsubOrders();
       unsubCoupons();
     };
-  }, [adminUnlocked, guestId]);
+  }, [adminUnlocked, saveAllowed]);
 
   const handleAdminLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1031,6 +1098,7 @@ export function App() {
               text: `${shareText}\n${shareUrl}`,
               files: [imageFile],
             });
+            showStockNotice(product ? 'Sabor compartilhado!' : 'Loja compartilhada!');
             return;
           }
         } catch (err) {
@@ -1040,22 +1108,40 @@ export function App() {
 
       try {
         await navigator.share({ title: shareTitle, text: shareText, url: shareUrl });
+        showStockNotice(product ? 'Sabor compartilhado!' : 'Loja compartilhada!');
         return;
       } catch (err) {
         if (err instanceof Error && err.name === 'AbortError') return;
       }
     }
 
+    // Sem compartilhamento nativo: copia com fallback e sempre dá feedback.
+    const textToCopy = `${shareText}\n${shareUrl}`;
+    let copied = false;
     try {
-      await navigator.clipboard.writeText(`${shareText}\n${shareUrl}`);
-      showStockNotice(
-        product
+      await navigator.clipboard.writeText(textToCopy);
+      copied = true;
+    } catch {
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = textToCopy;
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        copied = document.execCommand('copy');
+        textarea.remove();
+      } catch {
+        copied = false;
+      }
+    }
+    showStockNotice(
+      copied
+        ? product
           ? 'Detalhes e link do sabor copiados! Agora é só colar e compartilhar.'
           : 'Link da loja copiado! Agora é só colar e compartilhar.'
-      );
-    } catch {
-      showStockNotice(`Compartilhe este link: ${shareUrl}`);
-    }
+        : `Não foi possível copiar automaticamente. Compartilhe este link: ${shareUrl}`
+    );
   };
 
   // Funções do Carrinho
@@ -1097,6 +1183,10 @@ export function App() {
     return cart.find((item) => item.product.id === productId)?.quantity || 0;
   };
 
+  // "+" no limite de estoque fica desabilitado visualmente (QA ao vivo).
+  const canAddOne = (productId: string): boolean =>
+    !productsLoading && checkCart(cartLinesWith(productId, 1), products).ok;
+
   const cartProblem = submittingOrder || productsLoading
     ? ({ ok: true } as const)
     : checkCart(
@@ -1106,7 +1196,8 @@ export function App() {
   const subtotal = cart.reduce((acc, item) => acc + item.product.price * item.quantity, 0);
   const totalItems = cart.reduce((acc, item) => acc + item.quantity, 0);
   const effectiveShippingFee = pickupMode ? 0 : deliveryFee;
-  const shippingPending = !pickupMode && !cepCalculated;
+  // F2: durante o recálculo a cotação antiga não é finalizável.
+  const shippingPending = !pickupMode && (!cepCalculated || loadingCep);
   const computedCouponDiscount = useMemo(() => {
     if (!appliedCoupon) return 0;
     let raw = 0;
@@ -1127,7 +1218,13 @@ export function App() {
   }, [appliedCoupon, subtotal, effectiveShippingFee, paymentMethod]);
   const total = Math.max(0, subtotal + effectiveShippingFee - computedCouponDiscount);
 
-  const availableNightSlots = useMemo(() => getAvailableNightSlots(scheduledDate), [scheduledDate]);
+  const nowMinute = Math.floor(now / 60_000);
+  const availableNightSlots = useMemo(
+    () => getAvailableNightSlots(scheduledDate),
+    // Revalida conforme o relógio anda: slot que passou some da lista (N14).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [scheduledDate, nowMinute]
+  );
   const fortalezaToday = getFortalezaTodayInfo().dateStr;
   const maxScheduleDate = addDaysToDateStr(fortalezaToday, 14);
 
@@ -1143,6 +1240,7 @@ export function App() {
   // anterior e descarta resposta em andamento (A11/A14).
   const invalidateQuote = () => {
     quoteRequestRef.current += 1;
+    quoteAddressKeyRef.current = '';
     setCepCalculated(false);
     setShippingQuote(null);
     setDeliveryFee(0);
@@ -1150,12 +1248,60 @@ export function App() {
     setLoadingCep(false);
   };
 
+  const currentAddressKey = (prof: CustomerProfile = profile) =>
+    addressQuoteKey({
+      cep: prof.cep,
+      number: prof.number,
+      street: prof.street,
+      neighborhood: prof.neighborhood,
+      city: prof.city,
+    });
+
+  // Aplica endereço vindo do CEP/servidor sem sobrescrever edição manual:
+  // divergência vira sugestão com aviso e botão para aceitar (F3).
+  const applyLookedUpAddress = (addr: { street: string; neighborhood: string; city: string }) => {
+    const manual = manualAddressRef.current;
+    setProfile((prev) => {
+      const differs =
+        (manual.street && addr.street && addr.street !== prev.street) ||
+        (manual.neighborhood && addr.neighborhood && addr.neighborhood !== prev.neighborhood) ||
+        (manual.city && addr.city && addr.city !== prev.city);
+      if (differs) setCepSuggestion(addr);
+      return {
+        ...prev,
+        street: manual.street && prev.street ? prev.street : addr.street || prev.street,
+        neighborhood:
+          manual.neighborhood && prev.neighborhood
+            ? prev.neighborhood
+            : addr.neighborhood || prev.neighborhood,
+        city: manual.city && prev.city ? prev.city : addr.city || prev.city,
+      };
+    });
+  };
+
   const handleSelectDeliveryMode = (mode: DeliveryMode) => {
     if (mode === deliveryMode) return;
     setDeliveryMode(mode);
     setCepError('');
     setCheckoutError('');
-    invalidateQuote();
+    // F5: cotação válida do mesmo endereço é reusada (traz os dois preços);
+    // só invalida se não há cotação ou o endereço mudou desde a cotação.
+    const reusable =
+      shippingQuote && quoteAddressKeyRef.current === currentAddressKey() ? shippingQuote : null;
+    if (reusable) {
+      quoteRequestRef.current += 1;
+      setLoadingCep(false);
+      setDeliveryFee(feeForMode(reusable, mode));
+      setCepCalculated(mode !== 'pickup');
+    } else if (mode === 'pickup' && shippingQuote) {
+      // Mantém a cotação guardada para voltar à entrega sem recotar à toa,
+      // mas ela só volta a valer se o endereço continuar o mesmo.
+      quoteRequestRef.current += 1;
+      setLoadingCep(false);
+      setCepCalculated(false);
+    } else {
+      invalidateQuote();
+    }
     if (mode === 'scheduled') {
       const slots = getAvailableNightSlots(scheduledDate);
       if (slots.length === 0) {
@@ -1191,20 +1337,17 @@ export function App() {
     if (!profile.neighborhood.trim()) errors.neighborhood = 'Informe o bairro.';
     if (Object.keys(errors).length > 0) {
       setFieldErrors((prev) => ({ ...prev, ...errors }));
-      setCepError('Confira os campos do endereço destacados abaixo.');
+      setCepError('Confira os campos do endereço destacados.');
       invalidateQuote();
       return;
     }
     const mode = deliveryMode === 'scheduled' ? 'scheduled' : 'flash';
-    const snapshot = quoteSnapshotKey({
-      cep: profile.cep,
-      number: profile.number,
-      deliveryMode: mode,
-      street: profile.street,
-      neighborhood: profile.neighborhood,
-      city: profile.city,
-    });
+    const snapshot = currentAddressKey();
+    const previousQuote = shippingQuote;
+    const previousKey = quoteAddressKeyRef.current;
     const token = ++quoteRequestRef.current;
+    // F2: enquanto recalcula, a cotação antiga não finaliza o pedido.
+    setCepCalculated(false);
     setLoadingCep(true);
     try {
       const result = await calculateShippingByCep({
@@ -1215,36 +1358,49 @@ export function App() {
         neighborhood: profile.neighborhood,
         city: profile.city,
       });
-      // Resposta velha (endereço/modalidade mudaram no meio): descarta (A14).
+      // Resposta velha (endereço mudou no meio): descarta (A14). Trocar de
+      // modalidade no meio não invalida: a cotação traz os dois preços.
+      if (token !== quoteRequestRef.current || currentAddressKey(profileRef.current) !== snapshot) {
+        return;
+      }
+      const manual = manualAddressRef.current;
       const current = profileRef.current;
-      const currentSnapshot = quoteSnapshotKey({
+      const merged = {
+        street: manual.street && current.street ? current.street : result.street || current.street,
+        neighborhood:
+          manual.neighborhood && current.neighborhood
+            ? current.neighborhood
+            : result.neighborhood || current.neighborhood,
+        city: manual.city && current.city ? current.city : result.city || current.city,
+      };
+      applyLookedUpAddress(result);
+      setProfile((prev) => ({ ...prev, distanceKm: result.distanceKm }));
+      setShippingQuote(result);
+      quoteAddressKeyRef.current = addressQuoteKey({
         cep: current.cep,
         number: current.number,
-        deliveryMode: deliveryModeRef.current,
-        street: current.street,
-        neighborhood: current.neighborhood,
-        city: current.city,
+        ...merged,
       });
-      if (token !== quoteRequestRef.current || currentSnapshot !== snapshot) return;
-      setProfile((prev) => ({
-        ...prev,
-        // Endereço resolvido pelo servidor; campo vazio não apaga o digitado.
-        street: result.street || prev.street,
-        neighborhood: result.neighborhood || prev.neighborhood,
-        city: result.city || prev.city,
-        distanceKm: result.distanceKm,
-      }));
-      setShippingQuote(result);
-      setDeliveryFee(feeForMode(result, mode));
+      setDeliveryFee(feeForMode(result, deliveryModeRef.current));
       setMapsRouteUrl(result.mapsUrl || '');
-      setCepCalculated(true);
+      setCepCalculated(deliveryModeRef.current !== 'pickup');
     } catch (err: any) {
       if (token !== quoteRequestRef.current) return;
-      setCepError(err.message || 'Erro ao calcular frete.');
-      setCepCalculated(false);
-      setShippingQuote(null);
-      setDeliveryFee(0);
-      setMapsRouteUrl('');
+      if (previousQuote && previousKey === snapshot) {
+        // Recálculo do mesmo endereço falhou: cotação anterior continua válida.
+        setShippingQuote(previousQuote);
+        quoteAddressKeyRef.current = previousKey;
+        setDeliveryFee(feeForMode(previousQuote, deliveryModeRef.current));
+        setCepCalculated(deliveryModeRef.current !== 'pickup');
+        setCepError('Não foi possível recalcular agora; mantivemos a cotação anterior deste endereço.');
+      } else {
+        setCepError(err.message || 'Erro ao calcular frete.');
+        setCepCalculated(false);
+        setShippingQuote(null);
+        quoteAddressKeyRef.current = '';
+        setDeliveryFee(0);
+        setMapsRouteUrl('');
+      }
     } finally {
       if (token === quoteRequestRef.current) setLoadingCep(false);
     }
@@ -1382,9 +1538,20 @@ export function App() {
     }
   };
 
-  // Fecha um pedido já criado no servidor: limpa carrinho/cupom/troco e
+  // Fecha um pedido já criado no servidor: limpa pendência/carrinho/cupom e
   // segue para o pagamento ou para a aba de pedidos.
   const finishPlacedOrder = (order: Order) => {
+    writePendingAttempt(null);
+    setPendingConflict('');
+    if (order.checkoutUrl) {
+      // Snapshot de sessão: voltar da InfinitePay sem pagar preserva o
+      // carrinho (N14); pagando, o retorno limpa o snapshot.
+      try {
+        sessionStorage.setItem(CART_SNAPSHOT_KEY, JSON.stringify(cart));
+      } catch {
+        // ignore
+      }
+    }
     setCart([]);
     setAppliedCoupon(null);
     setCouponInput('');
@@ -1398,11 +1565,35 @@ export function App() {
     setActiveTab('orders');
   };
 
-  // Finalizar Pedido (Dinheiro direto | Pix/Cartão via InfinitePay)
+  // F1: Enter em campo de texto nunca finaliza — só o botão Finalizar.
+  // Enter no cupom aplica o cupom; Enter no CEP busca o endereço.
+  const handleCheckoutKeyDown = (e: React.KeyboardEvent<HTMLFormElement>) => {
+    if (e.key !== 'Enter') return;
+    const target = e.target as HTMLElement;
+    if (target.tagName === 'TEXTAREA' || target.tagName === 'SELECT') return;
+    if (target.tagName !== 'INPUT') return;
+    e.preventDefault();
+    if (target.id === 'checkout-coupon') {
+      void handleApplyCoupon();
+    } else if (target.id === 'checkout-cep') {
+      const digits = profile.cep.replace(/\D/g, '');
+      if (digits.length === 8) {
+        void lookupAddressByCep(digits).then((addr) => {
+          if (addr) applyLookedUpAddress(addr);
+          else setCepError('CEP não encontrado. Confira os números ou digite o endereço.');
+        });
+      } else {
+        setFieldErrors((prev) => ({ ...prev, cep: 'CEP inválido. Digite os 8 números.' }));
+      }
+    }
+  };
+
+  // Finalizar Pedido (Dinheiro direto | Pix/Cartão via InfinitePay — 3 botões separados)
   const handleCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submittingRef.current) return;
     setCheckoutError('');
+    setPendingConflict('');
 
     if (!storeSettings.open) {
       setCheckoutError(storeSettings.closedMessage || 'A loja está fechada no momento.');
@@ -1410,6 +1601,10 @@ export function App() {
     }
     if (productsLoading) {
       setCheckoutError('Aguarde o cardápio carregar para finalizar.');
+      return;
+    }
+    if (loadingCep) {
+      setCheckoutError('Aguarde o cálculo do frete terminar para finalizar.');
       return;
     }
 
@@ -1430,15 +1625,21 @@ export function App() {
       changeForValue = parseMoneyBR(changeFor);
       if (changeForValue === null) {
         errors.changeFor = 'Valor de troco inválido. Use só números (ex.: 50,00).';
-      } else if (!shippingPending && changeForValue < total) {
-        errors.changeFor = `Troco para ${formatBRL(changeForValue)} é menor que o total (${formatBRL(total)}). Informe um valor maior ou deixe vazio.`;
+      } else {
+        // Troco valida contra o TOTAL com frete, não o subtotal.
+        const changeError = validateChangeFor(changeForValue, total, shippingPending, formatBRL);
+        if (changeError) errors.changeFor = changeError;
       }
     }
     setFieldErrors(errors);
     const firstErrorField = Object.keys(errors)[0];
     if (firstErrorField) {
-      setCheckoutError('Confira os campos destacados abaixo.');
-      document.getElementById(`checkout-${firstErrorField}`)?.focus();
+      setCheckoutError('Confira os campos destacados acima.');
+      window.setTimeout(() => {
+        const el = document.getElementById(`checkout-${firstErrorField}`);
+        el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el?.focus({ preventScroll: true });
+      }, 50);
       return;
     }
 
@@ -1450,8 +1651,12 @@ export function App() {
     }
 
     if (deliveryMode === 'scheduled') {
-      if (!scheduledDate || !availableNightSlots.includes(scheduledTime)) {
-        setCheckoutError('Escolha uma data e um horário noturno disponível (a partir das 19:00) para a entrega agendada.');
+      // Revalida com o relógio atual: slot que passou é recusado (N14).
+      const freshSlots = getAvailableNightSlots(scheduledDate);
+      if (!scheduledDate || !freshSlots.includes(scheduledTime)) {
+        setCheckoutError(
+          'Esse horário de entrega já passou ou não está mais disponível. Escolha outro dia/horário noturno (a partir das 19:00) acima.'
+        );
         return;
       }
     }
@@ -1466,19 +1671,12 @@ export function App() {
     }
 
     const displayedTotal = total;
-    submittingRef.current = true;
-    setSubmittingOrder(true);
-    try {
-      // Sessão essencial para concluir o pedido (cookie assinado no servidor).
-      const activeGuestId = guestId || (await resolveDeviceSession()).guestId;
-      if (!guestId) setGuestId(activeGuestId);
-
-      const customerData: CustomerProfile = pickupMode
-        ? {
+    const customerData: CustomerProfile = pickupMode
+      ? {
           ...profile,
+          guestId: '',
           name: profile.name.trim(),
           whatsapp: maskWhatsappBR(profile.whatsapp),
-          guestId: activeGuestId,
           pickup: true,
           deliveryMode: 'pickup',
           street: 'Retirada no local — Cond. Bosque Tropical',
@@ -1487,8 +1685,9 @@ export function App() {
           number: 'Retirada',
           distanceKm: 0,
         }
-        : {
+      : {
           ...profile,
+          guestId: '',
           name: profile.name.trim(),
           whatsapp: maskWhatsappBR(profile.whatsapp),
           cep: maskCep(profile.cep),
@@ -1496,34 +1695,71 @@ export function App() {
           neighborhood: profile.neighborhood.trim(),
           city: profile.city.trim(),
           number: profile.number.trim(),
-          guestId: activeGuestId,
           pickup: false,
           deliveryMode,
           distanceKm: shippingQuote?.distanceKm ?? profile.distanceKm,
           ...(deliveryMode === 'scheduled' ? { scheduledDate, scheduledTime } : {}),
         };
 
-      // O SERVIDOR confere o estoque, frete (moto/agendada), cupom e cria o pedido numa única operação segura
+    const payloadWithoutId = {
+      pickup: pickupMode,
+      deliveryMode,
+      ...(deliveryMode === 'scheduled' ? { scheduledDate, scheduledTime } : {}),
+      customer: customerData,
+      items: cart.map((i) => ({ productId: i.product.id, quantity: i.quantity })),
+      deliveryFee: pickupMode ? 0 : deliveryFee,
+      paymentMethod,
+      changeFor:
+        paymentMethod === 'cash' && changeForValue !== null
+          ? formatBRL(changeForValue)
+          : undefined,
+      couponCode: appliedCoupon?.code,
+    };
+
+    // D3: orderId pendente + hash do payload persistidos até concluir.
+    // Retry com mesmo payload reusa o ID (replay idempotente no servidor);
+    // payload diferente com tentativa sem confirmação não duplica em silêncio.
+    const hash = hashPayload(payloadWithoutId);
+    const pending = readPendingAttempt();
+    if (pending?.placedOrder) {
+      setTotalDivergence({
+        order: pending.placedOrder,
+        displayedTotal: pending.displayedTotal ?? displayedTotal,
+      });
+      return;
+    }
+    const resolved = resolveAttemptOrderId(pending, hash, newOrderId);
+    if (resolved.conflict) {
+      setPendingConflict(
+        `Há uma tentativa anterior (${resolved.orderId}) sem confirmação e o pedido mudou desde então. Confira em Pedidos antes de tentar de novo: se o pedido já estiver lá, não finalize outra vez.`
+      );
+      setCheckoutError('Confira a tentativa anterior em Pedidos antes de finalizar.');
+      return;
+    }
+    const orderId = resolved.orderId;
+    writePendingAttempt({ orderId, hash, createdAt: pending?.createdAt ?? Date.now() });
+
+    submittingRef.current = true;
+    setSubmittingOrder(true);
+    try {
+      // Sessão essencial para concluir o pedido (cookie assinado no servidor).
+      await resolveDeviceSession(saveAllowed);
+
       let placed: Order | null = null;
-      for (let attempt = 0; attempt < 3 && !placed; attempt++) {
+      let attemptOrderId = orderId;
+      for (let attempt = 0; attempt < 2 && !placed; attempt++) {
         try {
           placed = await placeOrderOnServer({
-            orderId: newOrderId(),
-            pickup: pickupMode,
-            deliveryMode,
-            ...(deliveryMode === 'scheduled' ? { scheduledDate, scheduledTime } : {}),
-            customer: customerData,
-            items: cart.map((i) => ({ productId: i.product.id, quantity: i.quantity })),
-            deliveryFee: pickupMode ? 0 : deliveryFee,
-            paymentMethod,
-            changeFor:
-              paymentMethod === 'cash' && changeForValue !== null
-                ? formatBRL(changeForValue)
-                : undefined,
-            couponCode: appliedCoupon?.code,
+            orderId: attemptOrderId,
+            idempotencyKey: `${attemptOrderId}:${hash}`,
+            ...payloadWithoutId,
           });
         } catch (err) {
-          if (err instanceof OrderError && err.code === 'id_conflict' && attempt < 2) continue;
+          if (err instanceof OrderError && err.code === 'id_conflict' && attempt === 0) {
+            attemptOrderId = newOrderId();
+            writePendingAttempt({ orderId: attemptOrderId, hash, createdAt: Date.now() });
+            continue;
+          }
           throw err;
         }
       }
@@ -1531,27 +1767,38 @@ export function App() {
       const newOrder: Order = placed;
       setHasOrderSession(true);
 
-      // Perfil só sincroniza para "lembrar de mim" com aceite (A16).
       if (consent === 'accepted') {
-        void syncDeviceSessionProfile(activeGuestId, customerData);
+        void syncDeviceSessionProfile(customerData, true);
       }
 
-      // Fallback no cliente para dinheiro (o servidor também já dispara em /api/place-order)
       if (newOrder.status === 'Pedido Recebido') void notifyOrder(newOrder.id);
       setGuestOrders((prev) => mergeOrders([newOrder], prev));
 
-      // A15: o servidor recalcula frete/preço/cupom. Se o total real divergir
-      // do exibido além de centavos, o pedido já existe — mostramos o valor
-      // real e pedimos confirmação antes de pagar, sem criar outro pedido.
       if (Number.isFinite(newOrder.total) && Math.abs(newOrder.total - displayedTotal) > 0.01) {
+        writePendingAttempt({
+          orderId: newOrder.id,
+          hash,
+          createdAt: Date.now(),
+          // Snapshot sem dados pessoais: pendência não guarda perfil (S1).
+          placedOrder: { ...newOrder, customer: normalizeProfile(null) },
+          displayedTotal,
+        });
         setDivergenceError('');
         setTotalDivergence({ order: newOrder, displayedTotal });
         return;
       }
 
       finishPlacedOrder(newOrder);
-    } catch (err: any) {
-      setCheckoutError(err.message || 'Não foi possível finalizar o pedido. Tente novamente.');
+    } catch (err) {
+      const orderErr = err instanceof OrderError ? err : null;
+      if (orderErr && !orderErr.uncertain && orderErr.code !== 'id_conflict') {
+        writePendingAttempt(null);
+      }
+      setCheckoutError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível finalizar o pedido. Tente novamente.'
+      );
     } finally {
       submittingRef.current = false;
       setSubmittingOrder(false);
@@ -1580,37 +1827,65 @@ export function App() {
 
   const updateOrderStatus = async (orderId: string, newStatus: OrderStatus) => {
     const current = [...allOrders, ...guestOrders].find((o) => o.id === orderId);
-    if (
-      current &&
-      (current.status === 'Cancelado' || current.status === 'Expirado') &&
-      newStatus !== current.status
-    ) {
-      setAdminMessage('Pedido cancelado ou expirado não pode ser reaberto. Peça ao cliente para fazer um novo.');
+    if (!current) {
+      setAdminMessage('Pedido não encontrado na lista. Atualize o painel e tente de novo.');
       return;
     }
+    if (current.status === newStatus) return;
+    // N7: só transições válidas (nada de Entregue -> Saiu ou não pago -> Entregue).
+    if (!isValidTransition(current, newStatus)) {
+      setAdminMessage(
+        `Transição inválida: pedido em "${current.status}" não pode ir para "${newStatus}".`
+      );
+      return;
+    }
+    if (newStatus === 'Cancelado') {
+      // D4: cancelar pedido pago exige confirmação explícita de reembolso.
+      const paid = isPaidOrder(current);
+      const confirmed = window.confirm(
+        paid
+          ? `Cancelar o pedido PAGO ${orderId} (${formatBRL(current.total)})?\n\nO estoque/cupom voltam, mas o valor já pago precisa ser REEMBOLSADO ao cliente (Pix/cartão não estorna sozinho). O pedido ficará marcado para atenção/reembolso.`
+          : `Cancelar o pedido ${orderId}? Os itens voltam ao estoque.`
+      );
+      if (!confirmed) return;
+    }
 
-    // Cancelar passa pelo servidor: devolve os itens ao estoque
-    if (newStatus === 'Cancelado' && firebaseReady) {
-      try {
+    const prevAll = allOrders;
+    const prevGuest = guestOrders;
+    const applyStatus = (status: OrderStatus) => {
+      setAllOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, status } : o)));
+      setGuestOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, status } : o)));
+    };
+
+    try {
+      if (newStatus === 'Cancelado' && firebaseReady) {
+        // Cancelar passa pelo servidor: devolve itens/cupom e marca reembolso.
         await cancelOrderOnServer(orderId, 'admin');
-        setAdminMessage('Pedido cancelado e itens devolvidos ao estoque.');
-      } catch (err) {
-        setAdminMessage(err instanceof Error ? err.message : 'Não foi possível cancelar o pedido.');
-        return;
+        applyStatus('Cancelado');
+        setAdminMessage(
+          isPaidOrder(current)
+            ? 'Pedido pago cancelado. Confira o reembolso pendente no filtro "Precisa de atenção".'
+            : 'Pedido cancelado e itens devolvidos ao estoque.'
+        );
+      } else {
+        applyStatus(newStatus);
+        if (firebaseReady) {
+          await updateOrderStatusInFirestore(orderId, newStatus);
+        }
+        setAdminMessage(`Pedido ${orderId}: status atualizado para "${newStatus}".`);
       }
+    } catch (err) {
+      // Rollback visual + erro mostrado (nada de catch vazio); push não sai.
+      setAllOrders(prevAll);
+      setGuestOrders(prevGuest);
+      setAdminMessage(
+        err instanceof Error
+          ? `Não foi possível atualizar o pedido: ${err.message}`
+          : 'Não foi possível atualizar o pedido. Tente novamente.'
+      );
+      return;
     }
-
-    setAllOrders((prev) =>
-      prev.map((order) => (order.id === orderId ? { ...order, status: newStatus } : order))
-    );
-    setGuestOrders((prev) =>
-      prev.map((order) => (order.id === orderId ? { ...order, status: newStatus } : order))
-    );
-    if (firebaseReady && newStatus !== 'Cancelado') {
-      await updateOrderStatusInFirestore(orderId, newStatus).catch(() => {});
-    }
-
-    // Dispara notificação push em tempo real para o dispositivo do cliente
+    // Push ao cliente só depois da escrita confirmada (N7).
     void sendPushStatusUpdate(orderId, newStatus);
   };
 
@@ -1622,6 +1897,18 @@ export function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [selectedProductId]);
+
+  // Escape fecha modais simples (N14); divergência exige decisão explícita.
+  useEffect(() => {
+    if (!showIosInstallHelp && !updateAvailable) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setShowIosInstallHelp(false);
+      setUpdateDismissed(true);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showIosInstallHelp, updateAvailable]);
 
   const filteredProducts = useMemo(() => {
     return products
@@ -1755,7 +2042,8 @@ export function App() {
     [stockLogs, ordersToShowInAdmin]
   );
 
-  const showPushPromptBanner = pushPermission === 'default' || (isIos && !isStandalone);
+  const showPushPromptBanner =
+    !pushBannerDismissed && (pushPermission === 'default' || (isIos && !isStandalone));
 
   const renderPushBanner = () => {
     if (!showPushPromptBanner) return null;
@@ -1778,6 +2066,14 @@ export function App() {
         >
           <Bell className="w-3.5 h-3.5" />
           <span>{needsIosInstall ? 'Como ativar' : enablingPush ? 'Ativando...' : 'Ativar'}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setPushBannerDismissed(true)}
+          aria-label="Fechar aviso de notificações"
+          className="p-2 -m-1 rounded-full text-rose-400 hover:bg-rose-100 shrink-0 self-start"
+        >
+          <X className="w-4 h-4" />
         </button>
       </div>
     );
@@ -1926,6 +2222,16 @@ export function App() {
                 {storeSettings.closedMessage || 'Voltamos em breve! Você já pode conferir os sabores.'}
               </p>
             </div>
+          </div>
+        )}
+
+        {settingsError && storeSettings.open && (
+          <div className="bg-amber-50 border border-amber-200 rounded-3xl p-3.5 flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <p className="text-xs text-amber-800 leading-relaxed">
+              Não conseguimos confirmar agora se a loja está aberta. Você pode montar o carrinho;
+              se a loja estiver fechada, avisamos ao finalizar.
+            </p>
           </div>
         )}
 
@@ -2183,7 +2489,9 @@ export function App() {
 
                   {soldOut ? (
                     <button
-                      onClick={() => addToCart(product)}
+                      type="button"
+                      disabled
+                      title="Esgotado"
                       className="bg-slate-200 text-slate-500 text-[11px] sm:text-xs font-bold px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-full transition-colors"
                       aria-label="Esgotado"
                     >
@@ -2209,8 +2517,12 @@ export function App() {
                         {qty}
                       </span>
                       <button
+                        type="button"
+                        disabled={!canAddOne(product.id)}
+                        title={canAddOne(product.id) ? 'Adicionar uma unidade' : 'Limite de estoque atingido'}
+                        aria-label={canAddOne(product.id) ? 'Adicionar uma unidade' : 'Limite de estoque atingido'}
                         onClick={() => updateQuantity(product.id, 1)}
-                        className="text-rose-600 hover:bg-rose-200 active:scale-90 rounded-full p-0.5 transition-all duration-150"
+                        className="text-rose-600 hover:bg-rose-200 active:scale-90 rounded-full p-1.5 -m-1 transition-all duration-150 disabled:opacity-30 disabled:grayscale disabled:cursor-not-allowed disabled:hover:bg-transparent"
                       >
                         <Plus className="w-3.5 h-3.5" />
                       </button>
@@ -2244,7 +2556,7 @@ export function App() {
             </button>
           </div>
         ) : (
-          <form onSubmit={handleCheckout} className="space-y-4">
+          <form onSubmit={handleCheckout} onKeyDown={handleCheckoutKeyDown} noValidate className="space-y-4">
             {/* Lista de Itens */}
             <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-3">
               {cart.map((item) => (
@@ -2295,9 +2607,11 @@ export function App() {
                     <span className="text-xs font-bold">{item.quantity}</span>
                     <button
                       type="button"
-                      disabled={submittingOrder}
+                      disabled={submittingOrder || !canAddOne(item.product.id)}
+                      title={canAddOne(item.product.id) ? 'Adicionar uma unidade' : 'Limite de estoque atingido'}
+                      aria-label={canAddOne(item.product.id) ? 'Adicionar uma unidade' : 'Limite de estoque atingido'}
                       onClick={() => updateQuantity(item.product.id, 1)}
-                      className="text-slate-600 disabled:opacity-40"
+                      className="text-slate-600 p-1.5 -m-1 disabled:opacity-30 disabled:grayscale disabled:cursor-not-allowed"
                     >
                       <Plus className="w-3.5 h-3.5" />
                     </button>
@@ -2321,7 +2635,7 @@ export function App() {
                   <input
                     id="checkout-name"
                     type="text"
-                    required
+                    aria-required="true"
                     autoComplete="name"
                     placeholder="Seu Nome Completo"
                     value={profile.name}
@@ -2347,7 +2661,7 @@ export function App() {
                   <input
                     id="checkout-whatsapp"
                     type="tel"
-                    required
+                    aria-required="true"
                     inputMode="tel"
                     autoComplete="tel"
                     placeholder="WhatsApp (83) 99999-9999"
@@ -2456,9 +2770,10 @@ export function App() {
                         </span>
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        <div>
-                          <label className="block text-[11px] font-bold text-rose-700 mb-1">Dia da entrega</label>
+                        <div className="min-w-0">
+                          <label htmlFor="checkout-scheduled-date" className="block text-[11px] font-bold text-rose-700 mb-1">Dia da entrega</label>
                           <input
+                            id="checkout-scheduled-date"
                             type="date"
                             min={fortalezaToday}
                             max={maxScheduleDate}
@@ -2471,10 +2786,10 @@ export function App() {
                                 setScheduledTime(nextSlots[0]);
                               }
                             }}
-                            className="w-full bg-white border border-rose-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-rose-400"
+                            className="checkout-date-input w-full min-w-0 max-w-full bg-white border border-rose-200 rounded-xl pl-3 pr-1 py-2 text-sm text-slate-800 focus:outline-none focus:border-rose-400"
                           />
                         </div>
-                        <div>
+                        <div className="min-w-0">
                           <label className="block text-[11px] font-bold text-rose-700 mb-1">Horário (a partir das 19h)</label>
                           {availableNightSlots.length > 0 ? (
                             <select
@@ -2508,7 +2823,7 @@ export function App() {
                         <input
                           id="checkout-cep"
                           type="text"
-                          required={!pickupMode}
+                          aria-required={!pickupMode}
                           inputMode="numeric"
                           autoComplete="postal-code"
                           disabled={loadingCep}
@@ -2523,21 +2838,12 @@ export function App() {
                             setProfile((prev) => ({ ...prev, cep: nextCep }));
                             invalidateQuote();
                             setCepError('');
+                            setCepSuggestion(null);
                             if (digits.length === 8) {
                               void lookupAddressByCep(digits).then((addr) => {
                                 if (!addr) return;
-                                setProfile((prev) =>
-                                  prev.cep.replace(/\D/g, '') === digits
-                                    ? {
-                                        ...prev,
-                                        // Pré-preenche sem apagar o que a pessoa digitou
-                                        // quando o CEP é genérico (rua/bairro vazios).
-                                        street: addr.street || prev.street,
-                                        neighborhood: addr.neighborhood || prev.neighborhood,
-                                        city: addr.city || prev.city,
-                                      }
-                                    : prev
-                                );
+                                if (profileRef.current.cep.replace(/\D/g, '') !== digits) return;
+                                applyLookedUpAddress(addr);
                               });
                             }
                           }}
@@ -2558,7 +2864,7 @@ export function App() {
                         <input
                           id="checkout-number"
                           type="text"
-                          required={!pickupMode}
+                          aria-required={!pickupMode}
                           autoComplete="off"
                           disabled={loadingCep}
                           placeholder="Número Casa/Apto *"
@@ -2589,7 +2895,7 @@ export function App() {
                       <input
                         id="checkout-street"
                         type="text"
-                        required={!pickupMode}
+                        aria-required={!pickupMode}
                         autoComplete="street-address"
                         disabled={loadingCep}
                         placeholder="Rua *"
@@ -2597,6 +2903,8 @@ export function App() {
                         aria-invalid={Boolean(fieldErrors.street)}
                         onChange={(e) => {
                           clearFieldError('street');
+                          manualAddressRef.current.street = true;
+                          setCepSuggestion(null);
                           setProfile((prev) => ({ ...prev, street: e.target.value }));
                           invalidateQuote();
                         }}
@@ -2619,7 +2927,7 @@ export function App() {
                         <input
                           id="checkout-neighborhood"
                           type="text"
-                          required={!pickupMode}
+                          aria-required={!pickupMode}
                           autoComplete="address-level3"
                           disabled={loadingCep}
                           placeholder="Bairro *"
@@ -2627,6 +2935,8 @@ export function App() {
                           aria-invalid={Boolean(fieldErrors.neighborhood)}
                           onChange={(e) => {
                             clearFieldError('neighborhood');
+                            manualAddressRef.current.neighborhood = true;
+                            setCepSuggestion(null);
                             setProfile((prev) => ({ ...prev, neighborhood: e.target.value }));
                             invalidateQuote();
                           }}
@@ -2647,7 +2957,7 @@ export function App() {
                         <input
                           id="checkout-city"
                           type="text"
-                          required={!pickupMode}
+                          aria-required={!pickupMode}
                           autoComplete="address-level2"
                           disabled={loadingCep}
                           placeholder="Cidade - UF *"
@@ -2655,6 +2965,8 @@ export function App() {
                           aria-invalid={Boolean(fieldErrors.city)}
                           onChange={(e) => {
                             clearFieldError('city');
+                            manualAddressRef.current.city = true;
+                            setCepSuggestion(null);
                             setProfile((prev) => ({ ...prev, city: e.target.value }));
                             invalidateQuote();
                           }}
@@ -2704,6 +3016,41 @@ export function App() {
                     <p role="alert" className="text-xs text-rose-500 font-medium">
                       {cepError}
                     </p>
+                  )}
+                  {cepSuggestion && (
+                    <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3 text-xs text-amber-900 space-y-2">
+                      <p>
+                        O CEP sugere <strong>{cepSuggestion.street || 'rua não informada'}</strong>
+                        {cepSuggestion.neighborhood ? `, ${cepSuggestion.neighborhood}` : ''} — mas
+                        mantivemos o endereço que você digitou. Confira antes de calcular o frete.
+                      </p>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            manualAddressRef.current = { street: false, neighborhood: false, city: false };
+                            setProfile((prev) => ({
+                              ...prev,
+                              street: cepSuggestion.street || prev.street,
+                              neighborhood: cepSuggestion.neighborhood || prev.neighborhood,
+                              city: cepSuggestion.city || prev.city,
+                            }));
+                            setCepSuggestion(null);
+                            invalidateQuote();
+                          }}
+                          className="bg-amber-500 text-white font-bold px-3 py-1.5 rounded-full"
+                        >
+                          Usar endereço do CEP
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCepSuggestion(null)}
+                          className="bg-white border border-amber-200 font-semibold px-3 py-1.5 rounded-full"
+                        >
+                          Manter o meu
+                        </button>
+                      </div>
+                    </div>
                   )}
 
                   {cepCalculated && (
@@ -2851,6 +3198,17 @@ export function App() {
                       {fieldErrors.changeFor}
                     </p>
                   )}
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    {shippingPending
+                      ? 'O troco é conferido contra o total final, já com o frete — calcule o frete para ver o valor.'
+                      : `Total com frete: ${formatBRL(total)}. Informe um valor igual ou maior, ou deixe vazio se não precisar de troco.`}
+                  </p>
+                  <div className="bg-amber-50 border border-amber-200 text-amber-900 text-xs p-3 rounded-2xl mt-2 leading-relaxed">
+                    Pagamento em dinheiro na {pickupMode ? 'retirada' : 'entrega'}. Ao finalizar, o
+                    pedido fica <strong>aguardando confirmação da loja</strong> por um prazo curto
+                    (anti-abuso, mostrado em Pedidos): se a loja não confirmar nesse prazo, o pedido
+                    expira e os itens voltam ao estoque, sem cobrança.
+                  </div>
                 </div>
               )}
 
@@ -2913,7 +3271,7 @@ export function App() {
                     type="text"
                     autoComplete="off"
                     autoCapitalize="characters"
-                    placeholder="Digite o código (ex: DINDIN10)"
+                    placeholder="Digite o código do seu cupom"
                     value={couponInput}
                     onChange={(e) => {
                       setCouponError('');
@@ -2954,6 +3312,32 @@ export function App() {
               <p role="alert" className="text-xs text-rose-600 font-semibold text-center">
                 {cartProblem.message}
               </p>
+            )}
+            {pendingConflict && (
+              <div role="alert" className="bg-amber-50 border border-amber-200 rounded-2xl p-3 text-xs text-amber-900 space-y-2">
+                <p>{pendingConflict}</p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('orders')}
+                    className="bg-amber-500 text-white font-bold px-3 py-1.5 rounded-full"
+                  >
+                    Conferir em Pedidos
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      writePendingAttempt(null);
+                      setPendingConflict('');
+                      setCheckoutError('');
+                      showStockNotice('Tentativa anterior descartada. Você já pode finalizar de novo.');
+                    }}
+                    className="bg-white border border-amber-200 font-semibold px-3 py-1.5 rounded-full"
+                  >
+                    Já conferi, não está lá — nova tentativa
+                  </button>
+                </div>
+              </div>
             )}
             {checkoutError && (
               <p role="alert" className="text-xs text-rose-600 font-semibold text-center">
@@ -3017,19 +3401,23 @@ export function App() {
 
               <button
                 type="submit"
-                disabled={submittingOrder || !cartProblem.ok || !storeSettings.open}
+                disabled={submittingOrder || loadingCep || !cartProblem.ok || !storeSettings.open}
                 className="w-full mt-3 bg-gradient-to-r from-rose-500 to-orange-500 hover:opacity-95 disabled:opacity-50 text-white font-bold py-3.5 rounded-full shadow-lg shadow-rose-200 flex items-center justify-center gap-2 text-sm"
               >
                 <span>
                   {!storeSettings.open
                     ? 'Loja fechada no momento'
                     : submittingOrder
-                      ? 'Gerando pagamento...'
-                      : shippingPending
-                        ? 'Calcule o frete para finalizar'
-                        : paymentMethod === 'cash'
-                          ? 'Finalizar Pedido'
-                          : 'Ir para Pagamento InfinitePay'}
+                      ? paymentMethod === 'cash'
+                        ? 'Registrando pedido...'
+                        : 'Gerando pagamento...'
+                      : loadingCep
+                        ? 'Calculando frete...'
+                        : shippingPending
+                          ? 'Calcule o frete para finalizar'
+                          : paymentMethod === 'cash'
+                            ? 'Finalizar pedido em dinheiro'
+                            : 'Ir para Pagamento InfinitePay'}
                 </span>
                 <ChevronRight className="w-4 h-4" />
               </button>
@@ -3097,6 +3485,9 @@ export function App() {
                   ? 1
                   : 0;
             const isWaitingPayment = order.status === 'Aguardando Pagamento';
+            const isCashWaiting =
+              isWaitingPayment && (order.paymentMethod === 'cash' || order.cashConfirmationPending);
+            const statusLabel = isCashWaiting ? 'Aguardando confirmação da loja' : order.status;
             const isExpired = order.status === 'Expirado';
             const remainingMs = order.expiresAt ? Math.max(0, order.expiresAt - now) : 0;
 
@@ -3127,7 +3518,7 @@ export function App() {
                         : 'bg-rose-100 text-rose-700'
                       }`}
                   >
-                    {order.status}
+                    {statusLabel}
                   </span>
                 </div>
 
@@ -3137,15 +3528,25 @@ export function App() {
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-bold text-amber-900 flex items-center gap-1.5">
                         <AlertTriangle className="w-4 h-4 text-amber-600" />
-                        Aguardando confirmação do pagamento
+                        {isCashWaiting
+                          ? 'Aguardando confirmação da loja (dinheiro)'
+                          : 'Aguardando confirmação do pagamento'}
                       </span>
                       <span className="font-mono font-extrabold text-amber-900 bg-amber-200/70 px-2.5 py-0.5 rounded-full">
                         Expira em {formatRemaining(remainingMs)}
                       </span>
                     </div>
 
+                    {isCashWaiting && (
+                      <p className="text-xs text-amber-800 leading-relaxed">
+                        Você paga em dinheiro na {isPickupOrder ? 'retirada' : 'entrega'}
+                        {order.changeFor ? ` (troco para ${order.changeFor})` : ''}. A loja precisa
+                        confirmar o pedido dentro do prazo ao lado (anti-abuso); se não confirmar, o
+                        pedido expira e os itens voltam ao estoque, sem cobrança.
+                      </p>
+                    )}
                     <div className="flex flex-wrap gap-2">
-                      {order.checkoutUrl && (
+                      {!isCashWaiting && order.checkoutUrl && (
                         <a
                           href={order.checkoutUrl}
                           className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 px-4 rounded-full text-xs flex items-center justify-center gap-1.5"
@@ -3382,10 +3783,12 @@ export function App() {
 
   {
     activeTab === 'admin' && adminUnlocked && (
+      <ErrorBoundary compact>
       <Suspense fallback={<p className="text-center text-xs text-slate-400 py-6">Carregando painel...</p>}>
         <AdminPanel
           firebaseReady={firebaseReady}
           productsLoading={productsLoading}
+          productsError={productsError}
           products={products}
           ordersToShowInAdmin={ordersToShowInAdmin}
           storeSettings={storeSettings}
@@ -3407,6 +3810,7 @@ export function App() {
           setAdminMessage={setAdminMessage}
         />
       </Suspense>
+      </ErrorBoundary>
     )
   }
 
@@ -3521,8 +3925,8 @@ export function App() {
                 {modalSoldOut ? (
                   <button
                     type="button"
-                    onClick={() => addToCart(selectedProduct)}
-                    className="w-full bg-slate-200 text-slate-500 font-bold py-3.5 rounded-full text-sm"
+                    disabled
+                    className="w-full bg-slate-200 text-slate-500 font-bold py-3.5 rounded-full text-sm disabled:cursor-not-allowed"
                   >
                     Produto esgotado
                   </button>
@@ -3551,9 +3955,11 @@ export function App() {
                       </span>
                       <button
                         type="button"
+                        disabled={!canAddOne(selectedProduct.id)}
                         onClick={() => updateQuantity(selectedProduct.id, 1)}
-                        aria-label="Adicionar uma unidade"
-                        className="text-rose-600 hover:bg-rose-200 rounded-full p-1 transition-colors"
+                        aria-label={canAddOne(selectedProduct.id) ? 'Adicionar uma unidade' : 'Limite de estoque atingido'}
+                        title={canAddOne(selectedProduct.id) ? 'Adicionar uma unidade' : 'Limite de estoque atingido'}
+                        className="text-rose-600 hover:bg-rose-200 rounded-full p-2 -m-1 transition-colors disabled:opacity-30 disabled:grayscale disabled:cursor-not-allowed disabled:hover:bg-transparent"
                       >
                         <Plus className="w-4 h-4" />
                       </button>
@@ -3770,6 +4176,7 @@ export function App() {
                     setGuestOrders((prev) =>
                       prev.map((o) => (o.id === order.id ? { ...o, status: 'Cancelado' } : o))
                     );
+                    writePendingAttempt(null);
                     setTotalDivergence(null);
                     showStockNotice(
                       'Pedido cancelado. Seu carrinho continua como estava para você revisar.'
@@ -3842,7 +4249,7 @@ export function App() {
       </nav>
 
       {/* Popup de nova versão disponível */}
-      {updateAvailable && (
+      {updateAvailable && !updateDismissed && (
         <div
           role="alertdialog"
           aria-modal="true"
@@ -3869,6 +4276,13 @@ export function App() {
               <RefreshCw className="w-4 h-4" />
               <span>Atualizar agora</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setUpdateDismissed(true)}
+              className="w-full bg-white border border-slate-200 text-slate-600 font-semibold py-2.5 rounded-full text-xs"
+            >
+              Depois (continuar nesta versão)
+            </button>
           </div>
         </div>
       )}
@@ -3883,7 +4297,6 @@ export function App() {
         <ReviewsModal
           open={isReviewsOpen}
           onClose={() => setIsReviewsOpen(false)}
-          guestId={guestId}
           defaultName={profile.name}
           pendingOrders={pendingReviewOrders}
           products={products}

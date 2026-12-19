@@ -15,8 +15,6 @@ function ensureVapid() {
   return true;
 }
 
-const PUSH_BATCH_SIZE = 20;
-
 // Hosts de serviços de push conhecidos (Web Push). Qualquer outro destino é
 // recusado: o servidor nunca faz requisição para URL arbitrária escolhida
 // pelo cliente (correção A9 — SSRF / assinatura falsa).
@@ -38,46 +36,116 @@ export function isAllowedPushEndpoint(endpoint) {
   }
   if (url.protocol !== 'https:') return false;
   if (url.username || url.password) return false;
+  if (url.port && url.port !== '443') return false; // só a porta padrão do push
   const host = url.hostname.toLowerCase();
   if (ALLOWED_PUSH_HOSTS.has(host)) return true;
   // Edge/Windows: subdomínios de notify.windows.com (ex.: wns2-*.notify.windows.com)
   return host.endsWith('.notify.windows.com');
 }
 
-// Envia em lotes paralelos (importante para avisos enviados a todos os clientes).
-// ttl (segundos): quanto tempo o aviso ainda vale se o aparelho estiver desligado/sem internet.
+// ---------- Cota global de alertas (S2) ----------
+// Toda saída de e-mail/push-admin passa por aqui (ou por deps.consumeAlertQuota
+// em _notify, que usa o mesmo documento via _lib para e-mail/Telegram de
+// pedido). Canais separados: spam de feedback/pedido criado NÃO consome a
+// cota da confirmação de pagamento, que tem canal próprio e generoso —
+// confirmação legítima nunca fica bloqueada atrás de flood.
+// Limites por hora (janela deslizante):
+export const ALERT_QUOTA_LIMITS = {
+  payment: 180, // confirmação de pagamento / atenção pós-pagamento
+  order: 60, // pedido criado (dinheiro aguardando, aguardando pagamento)
+  feedback: 40, // feedback, avaliação e voto (e-mail + push somados)
+  admin: 60, // demais push-admin
+};
+const ALERT_QUOTA_WINDOW_MS = 60 * 60 * 1000;
+
+// Pura/testável: dado o histórico de hits, decide e devolve o novo histórico.
+export function evaluateAlertQuota(hits, channel, now = Date.now()) {
+  const limit = ALERT_QUOTA_LIMITS[channel] ?? ALERT_QUOTA_LIMITS.admin;
+  const recent = (Array.isArray(hits) ? hits : []).filter(
+    (t) => Number.isFinite(t) && now - t < ALERT_QUOTA_WINDOW_MS && t <= now
+  );
+  if (recent.length >= limit) return { ok: false, hits: recent, limit };
+  return { ok: true, hits: [...recent, now], limit };
+}
+
+// Consome 1 slot do canal. Falha fechado para canais de spam; o canal
+// 'payment' falha aberto (erro de infraestrutura não pode segurar a
+// confirmação de um pagamento já conferido).
+export async function consumeAlertQuota(channel = 'admin', db = null) {
+  const safeChannel = ALERT_QUOTA_LIMITS[channel] ? channel : 'admin';
+  try {
+    const firestore = db || getDb();
+    const ref = firestore.collection('alert_limits').doc('global_v2');
+    return await firestore.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      const data = snap.exists ? snap.data() || {} : {};
+      const result = evaluateAlertQuota(data[safeChannel], safeChannel);
+      if (!result.ok) return false;
+      tx.set(ref, { [safeChannel]: result.hits, updatedAt: Date.now() }, { merge: true });
+      return true;
+    });
+  } catch (err) {
+    console.error('[alert-quota] erro:', err instanceof Error ? err.message : err);
+    return safeChannel === 'payment';
+  }
+}
+
+const PUSH_CONCURRENCY = 40; // paralelismo limitado do broadcast (N10)
+
+// Erro permanente da assinatura (chave/endpoint inválidos): apagar o
+// documento para não envenenar os próximos envios (S7). 413 (payload) e
+// erros transitórios (429/5xx/rede) NÃO apagam.
+export function isPermanentPushError(err) {
+  const status = Number(err?.statusCode || err?.status || 0);
+  if (status === 404 || status === 410) return true;
+  if (status === 400 || status === 401 || status === 403) {
+    const detail = `${err?.body || ''} ${err?.message || ''}`.toLowerCase();
+    return /invalid|vapid|key|subscription|sender|mismatch|unauthorized|forbidden/.test(detail);
+  }
+  return false;
+}
+
+function isUsableStoredSubscription(sub) {
+  return Boolean(
+    sub?.endpoint &&
+      isAllowedPushEndpoint(sub.endpoint) &&
+      /^[A-Za-z0-9_-]{40,200}$/.test(String(sub.keys?.p256dh || '')) &&
+      /^[A-Za-z0-9_-]{10,100}$/.test(String(sub.keys?.auth || ''))
+  );
+}
+
+// Envia com paralelismo limitado (pool de workers) e limpa assinaturas
+// mortas/inválidas. ttl: quanto tempo o aviso vale com o aparelho offline.
 async function deliverPushToDocs(docs, payloadObj, { ttl } = {}) {
   const payload = JSON.stringify(payloadObj);
   const options = { timeout: 8000, ...(ttl ? { TTL: ttl } : {}) };
   let sent = 0;
+  let cursor = 0;
 
-  for (let i = 0; i < docs.length; i += PUSH_BATCH_SIZE) {
-    const batch = docs.slice(i, i + PUSH_BATCH_SIZE);
-    const results = await Promise.all(
-      batch.map(async (docSnap) => {
-        const sub = docSnap.data()?.subscription;
-        if (!sub?.endpoint) return false;
-        // Assinatura legada/forjada com destino fora dos serviços de push
-        // conhecidos: nunca requisitar; remove o documento.
-        if (!isAllowedPushEndpoint(sub.endpoint)) {
+  async function worker() {
+    while (cursor < docs.length) {
+      const docSnap = docs[cursor];
+      cursor += 1;
+      const sub = docSnap.data()?.subscription;
+      // Assinatura legada/forjada/inválida: nunca requisitar; remove.
+      if (!isUsableStoredSubscription(sub)) {
+        await docSnap.ref.delete().catch(() => {});
+        continue;
+      }
+      try {
+        await sendNotification(sub, payload, options);
+        sent += 1;
+      } catch (err) {
+        if (isPermanentPushError(err)) {
           await docSnap.ref.delete().catch(() => {});
-          return false;
         }
-        try {
-          await sendNotification(sub, payload, options);
-          return true;
-        } catch (err) {
-          // Remove assinatura expirada ou revogada pelo usuário
-          if (err?.statusCode === 404 || err?.statusCode === 410) {
-            await docSnap.ref.delete().catch(() => {});
-          }
-          return false;
-        }
-      })
-    );
-    sent += results.filter(Boolean).length;
+      }
+    }
   }
 
+  await Promise.all(
+    Array.from({ length: Math.min(PUSH_CONCURRENCY, docs.length) }, () => worker())
+  );
   return sent;
 }
 
@@ -99,12 +167,14 @@ async function getClientSubscriptionDocs(db, { excludeGuestId = '' } = {}) {
   // Teto de leitura do broadcast: protege custo/tempo mesmo se houver
   // assinaturas falsas acumuladas de antes da correção A9.
   const snap = await db.collection('push_subscriptions').limit(2000).get();
-  return snap.docs.filter((d) => {
-    const data = d.data() || {};
-    if (data.isAdmin === true) return false;
-    if (excludeGuestId && data.guestId === excludeGuestId) return false;
-    return true;
-  });
+  return snap.docs
+    .sort((a, b) => Number(b.data()?.updatedAt || 0) - Number(a.data()?.updatedAt || 0))
+    .filter((d) => {
+      const data = d.data() || {};
+      if (data.isAdmin === true) return false;
+      if (excludeGuestId && data.guestId === excludeGuestId) return false;
+      return true;
+    });
 }
 const STATUS_COPY = {
   'Pedido Recebido': {
@@ -150,6 +220,7 @@ export async function sendOrderStatusPush(orderId, status) {
   const subsSnap = await db
     .collection('push_subscriptions')
     .where('guestId', '==', guestId)
+    .limit(10)
     .get();
 
   if (subsSnap.empty) return { ok: true, sent: 0 };
@@ -180,13 +251,25 @@ export async function sendOrderStatusPush(orderId, status) {
   return { ok: true, sent };
 }
 
-export async function sendAdminPush({ title, body, url = '/?tab=admin', tag = 'admin-alert' }) {
+export async function sendAdminPush({
+  title,
+  body,
+  url = '/?tab=admin',
+  tag = 'admin-alert',
+  quotaChannel = 'admin',
+}) {
   if (!ensureVapid()) return { ok: false, reason: 'vapid_nao_configurado' };
+
+  // Cota global antes de sair (S2): flood não vira flood de push no admin.
+  if (!(await consumeAlertQuota(quotaChannel))) {
+    return { ok: false, reason: 'cota_global', skipped: true };
+  }
 
   const db = getDb();
   const subsSnap = await db
     .collection('push_subscriptions')
     .where('isAdmin', '==', true)
+    .limit(20)
     .get();
 
   if (subsSnap.empty) return { ok: true, sent: 0 };
@@ -237,6 +320,9 @@ export async function sendAdminNewOrderPush(order, { event = 'created' } = {}) {
     body,
     url: '/?tab=admin',
     tag: `admin-order-${order.id}-${event}`,
+    // Pagamento confirmado tem canal próprio (não bloqueia atrás de spam);
+    // pedido criado usa o canal de pedidos.
+    quotaChannel: event === 'paid' || order.needsAdminAttention ? 'payment' : 'order',
   });
 }
 
@@ -263,6 +349,7 @@ export async function sendAdminFeedbackPush({
     body,
     url: '/?tab=admin',
     tag: `admin-feedback-${id || 'novo'}${vote ? '-vote' : ''}`,
+    quotaChannel: 'feedback',
   });
 }
 
@@ -276,6 +363,7 @@ export async function sendAdminReviewPush({ orderId, name, rating, comment, item
     body: `${orderId}${firstItem}: ${snippet}`,
     url: '/?reviews=1',
     tag: `admin-review-${orderId || 'nova'}`,
+    quotaChannel: 'feedback',
   });
 }
 
@@ -709,7 +797,7 @@ export async function sendReviewReminderPushes({ force = false } = {}) {
 
   const db = getDb();
   const now = Date.now();
-  const snap = await db.collection('orders').where('status', '==', 'Entregue').get();
+  const snap = await db.collection('orders').where('status', '==', 'Entregue').limit(500).get();
 
   const dueByGuest = new Map();
   for (const docSnap of snap.docs) {
@@ -739,6 +827,7 @@ export async function sendReviewReminderPushes({ force = false } = {}) {
     const subsSnap = await db
       .collection('push_subscriptions')
       .where('guestId', '==', guestId)
+      .limit(10)
       .get();
     if (subsSnap.empty) continue;
 

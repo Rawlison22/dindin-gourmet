@@ -41,7 +41,7 @@ export type CartCheck = { ok: true } | { ok: false; message: string };
 // Confere o carrinho inteiro: combos viram os dindins que os compõem e tudo é somado
 export function checkCart(lines: CartLine[], all: Product[]): CartCheck {
   const demand = new Map<string, number>();
-  const firstUser = new Map<string, { name: string; combo: boolean }>();
+  const firstUser = new Map<string, { name: string; combo: boolean; lines: number }>();
 
   for (const line of lines) {
     const product = all.find((p) => p.id === line.productId);
@@ -52,7 +52,7 @@ export function checkCart(lines: CartLine[], all: Product[]): CartCheck {
     for (const part of parts) {
       demand.set(part.productId, (demand.get(part.productId) ?? 0) + part.quantity * line.quantity);
       if (!firstUser.has(part.productId)) {
-        firstUser.set(part.productId, { name: product.name, combo: isCombo(product) });
+        firstUser.set(part.productId, { name: product.name, combo: isCombo(product), lines: line.quantity });
       }
     }
   }
@@ -64,12 +64,19 @@ export function checkCart(lines: CartLine[], all: Product[]): CartCheck {
     if (!comp || !comp.available || !who) {
       return { ok: false, message: 'Um dos dindins deste item não está mais disponível.' };
     }
-    if (stock <= 0) return { ok: false, message: `${who.name}: ${OUT_OF_STOCK_MSG}` };
+    if (stock <= 0) {
+      return {
+        ok: false,
+        message: who.combo
+          ? `${who.name}: o item ${comp.name} do combo está esgotado. ${OUT_OF_STOCK_MSG}`
+          : `${who.name}: ${OUT_OF_STOCK_MSG}`,
+      };
+    }
     if (stock < need) {
       return {
         ok: false,
         message: who.combo
-          ? `${who.name}: sem estoque suficiente de ${comp.name} (restam ${stock}).`
+          ? `${who.name}: precisa de ${need} un. de ${comp.name}, mas restam só ${stock}. Reduza a quantidade do combo ou desse sabor.`
           : `${who.name}: restam apenas ${stock} unidade(s) em estoque.`,
       };
     }

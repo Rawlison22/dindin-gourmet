@@ -7,17 +7,34 @@ service firebase.storage {
         && request.auth.uid == 'XhbQOTSNscaDSYZFGeWPs9t8gMv2';
     }
 
-    match /products/{allPaths=**} {
+    // Só mídia raster/vídeo conhecido (N13): SVG e HTML disfarçado de imagem
+    // são recusados pelo contentType declarado E pela extensão do nome.
+    // Foto do painel é comprimida no navegador (<< 1 MB): teto de 10 MB.
+    // Vídeo mantém 40 MB, que é o limite atual do painel
+    // (mediaService.MAX_VIDEO_BYTES) — baixar quebraria upload existente.
+    function validUpload(fileName) {
+      return (request.resource.contentType in [
+                'image/jpeg', 'image/png', 'image/webp', 'image/gif'
+              ]
+              && request.resource.size <= 10 * 1024 * 1024
+              && fileName.matches('.*\\.(jpg|jpeg|png|webp|gif)'))
+          || (request.resource.contentType in [
+                'video/mp4', 'video/webm', 'video/quicktime'
+              ]
+              && request.resource.size <= 40 * 1024 * 1024
+              && fileName.matches('.*\\.(mp4|webm|mov)'));
+    }
+
+    match /products/{fileName} {
       // Leitura pública só do arquivo (vitrine); listagem do bucket é do admin
       allow get: if true;
       allow list: if isAdmin();
-      // Upload só do admin, apenas imagem/vídeo. Teto de 40 MB mantido porque
-      // é o limite atual de vídeo do painel (mediaService.MAX_VIDEO_BYTES);
-      // baixar o teto quebraria upload de vídeo existente.
-      allow write: if isAdmin()
-                   && request.resource.size <= 40 * 1024 * 1024
-                   && (request.resource.contentType.matches('image/.*')
-                       || request.resource.contentType.matches('video/.*'));
+      allow create, update: if isAdmin()
+                            && fileName.matches('[A-Za-z0-9._-]+')
+                            && validUpload(fileName);
+      // Delete separado: request.resource não existe em delete (a regra
+      // antiga com allow write provavelmente negava até o admin).
+      allow delete: if isAdmin();
     }
 
     match /{allPaths=**} {

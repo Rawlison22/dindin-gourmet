@@ -10,19 +10,12 @@ import {
 } from 'firebase/firestore';
 import { auth, db } from '../firebase';
 import type { CouponType, CustomerProfile, DeliveryMode, Order, OrderStatus } from '../types';
-import { normalizeOrder } from '../orderStatus';
+import { normalizeOrder, normalizeOrders } from '../normalize';
 
 const ORDERS_COLLECTION = 'orders';
 
 function dedupeOrders(orders: Order[]): Order[] {
-  const seen = new Set<string>();
-  const unique: Order[] = [];
-  for (const order of orders) {
-    if (!order?.id || seen.has(order.id)) continue;
-    seen.add(order.id);
-    unique.push(order);
-  }
-  return unique;
+  return normalizeOrders(orders);
 }
 
 export async function createOrderInFirestore(order: Order): Promise<void> {
@@ -59,10 +52,10 @@ export function subscribeAllOrders(
     q,
     (snapshot) => {
       const list = snapshot.docs.map((d) => {
-        const data = d.data() as Order;
-        return normalizeOrder({ ...data, id: data.id || d.id });
+        const data = (d.data() || {}) as Record<string, unknown>;
+        return { ...data, id: typeof data.id === 'string' && data.id ? data.id : d.id };
       });
-      onData(dedupeOrders(list));
+      onData(dedupeOrders(list as unknown as Order[]));
     },
     onError
   );
@@ -79,11 +72,9 @@ export async function fetchMyOrdersFromServer(): Promise<Order[] | null> {
       body: JSON.stringify({ action: 'my-orders' }),
     });
     if (!res.ok) return null;
-    const data = (await res.json().catch(() => null)) as { orders?: Order[] } | null;
+    const data = (await res.json().catch(() => null)) as { orders?: unknown } | null;
     if (!Array.isArray(data?.orders)) return null;
-    return dedupeOrders(data.orders.map(normalizeOrder)).sort(
-      (a, b) => (b.createdAtTimestamp || 0) - (a.createdAtTimestamp || 0)
-    );
+    return normalizeOrders(data.orders);
   } catch {
     return null;
   }
@@ -92,23 +83,53 @@ export async function fetchMyOrdersFromServer(): Promise<Order[] | null> {
 // ---------- Servidor (estoque): criar pedido, cancelar/expirar e liberar reservas ----------
 export class OrderError extends Error {
   code?: string;
+  status?: number;
+  // true quando não sabemos se o servidor criou o pedido (timeout/rede/5xx):
+  // o orderId pendente deve ser mantido para o retry idempotente (D3).
+  uncertain?: boolean;
 }
 
-async function postJson<T>(path: string, body: unknown, withAdminToken = false): Promise<T> {
+export const CHECKOUT_TIMEOUT_MS = 25_000;
+export const UNCERTAIN_ORDER_MESSAGE =
+  'A resposta demorou demais e não sabemos se o pedido foi registrado. Confira em Pedidos antes de tentar de novo — se ele estiver lá, não finalize outra vez.';
+
+async function postJson<T>(
+  path: string,
+  body: unknown,
+  withAdminToken = false,
+  timeoutMs = CHECKOUT_TIMEOUT_MS
+): Promise<T> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (withAdminToken && auth?.currentUser) {
     headers.Authorization = `Bearer ${await auth.currentUser.getIdToken()}`;
   }
-  const res = await fetch(path, {
-    method: 'POST',
-    credentials: 'same-origin', // cookie de posse p/ cancelar e cupom 1/cliente
-    headers,
-    body: JSON.stringify(body),
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method: 'POST',
+      credentials: 'same-origin', // cookie de posse p/ cancelar e cupom 1/cliente
+      headers,
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    const isTimeout = err instanceof Error && err.name === 'AbortError';
+    const wrapped = new OrderError(isTimeout ? UNCERTAIN_ORDER_MESSAGE : UNCERTAIN_ORDER_MESSAGE);
+    wrapped.code = isTimeout ? 'timeout' : 'network';
+    wrapped.uncertain = true;
+    throw wrapped;
+  } finally {
+    clearTimeout(timer);
+  }
   const data = (await res.json().catch(() => ({}))) as T & { error?: string; code?: string };
   if (!res.ok) {
     const err = new OrderError(data.error || 'Não foi possível concluir. Tente novamente.');
     err.code = data.code;
+    err.status = res.status;
+    // 5xx: o pedido pode ter sido criado antes da falha — incerto (D3).
+    err.uncertain = res.status >= 500;
     throw err;
   }
   return data;
@@ -116,6 +137,7 @@ async function postJson<T>(path: string, body: unknown, withAdminToken = false):
 
 export interface PlaceOrderPayload {
   orderId: string;
+  idempotencyKey?: string;
   pickup?: boolean;
   deliveryMode?: DeliveryMode;
   scheduledDate?: string;
@@ -152,11 +174,15 @@ export async function validateCouponOnServer(params: {
 
 // Cria o pedido, debita o estoque e (Pix/cartão) devolve o link de pagamento
 export async function placeOrderOnServer(payload: PlaceOrderPayload): Promise<Order> {
-  const data = await postJson<{ order: Order }>('/api/place-order', payload);
-  const order = data.order;
-  // Total recalculado pelo servidor é a fonte da verdade (A15); normaliza
-  // para número para a comparação com o total exibido nunca falhar por tipo.
-  return { ...order, total: Number(order.total) };
+  const data = await postJson<{ order: unknown }>('/api/place-order', payload);
+  const order = normalizeOrder(data.order);
+  if (!order) {
+    const err = new OrderError(UNCERTAIN_ORDER_MESSAGE);
+    err.code = 'bad_response';
+    err.uncertain = true;
+    throw err;
+  }
+  return order;
 }
 
 export async function cancelOrderOnServer(

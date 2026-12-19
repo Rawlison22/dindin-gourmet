@@ -1,5 +1,6 @@
 import { auth } from '../firebase';
 import type { Order, StockLogEntry, StockLogItem, StockLogReason } from '../types';
+import { normalizeStockLogs } from '../normalize';
 
 function formatPtBrDate(ms: number, fallback = ''): string {
   if (!ms) return fallback;
@@ -23,8 +24,8 @@ export async function fetchStockLogs(): Promise<StockLogEntry[]> {
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok) return [];
-  const data = (await res.json().catch(() => null)) as { logs?: StockLogEntry[] } | null;
-  return Array.isArray(data?.logs) ? data.logs : [];
+  const data = (await res.json().catch(() => null)) as { logs?: unknown } | null;
+  return normalizeStockLogs(data?.logs);
 }
 
 export interface RecordManualStockLogInput {
@@ -74,8 +75,8 @@ export async function recordManualStockLog(
       body: JSON.stringify(input),
     });
     if (!res.ok) return localFallback;
-    const data = (await res.json().catch(() => null)) as { log?: StockLogEntry } | null;
-    return data?.log || localFallback;
+    const data = (await res.json().catch(() => null)) as { log?: unknown } | null;
+    return normalizeStockLogs([data?.log])[0] || localFallback;
   } catch {
     return localFallback;
   }
@@ -137,17 +138,32 @@ export function mergeStockLogsWithOrders(
   for (const order of orders) {
     if (!order?.id || !Array.isArray(order.items) || order.items.length === 0) continue;
 
-    const items: StockLogItem[] = order.items.map((line) => {
-      const unitPrice = Number(line.product?.price || 0);
-      const quantity = Number(line.quantity || 0);
-      return {
-        productId: line.product?.id || '',
-        productName: line.product?.name || 'Dindin',
-        quantity,
-        unitPrice,
-        lineTotal: Math.round(unitPrice * quantity * 100) / 100,
-      };
-    });
+    // Combo conta os componentes no log (N8), usando o snapshot do pedido.
+    const items: StockLogItem[] = [];
+    for (const line of order.items) {
+      const components = line.product?.components;
+      if (components?.length) {
+        for (const c of components) {
+          items.push({
+            productId: c.productId,
+            productName: `${line.product.name} → componente`,
+            quantity: c.quantity * Number(line.quantity || 0),
+            unitPrice: 0,
+            lineTotal: 0,
+          });
+        }
+      } else {
+        const unitPrice = Number(line.product?.price || 0);
+        const quantity = Number(line.quantity || 0);
+        items.push({
+          productId: line.product?.id || '',
+          productName: line.product?.name || 'Dindin',
+          quantity,
+          unitPrice,
+          lineTotal: Math.round(unitPrice * quantity * 100) / 100,
+        });
+      }
+    }
     const totalUnits = items.reduce((acc, item) => acc + item.quantity, 0);
     const shipping = buildShippingDetails(order);
     const itemsSubtotal = Number(order.subtotal ?? items.reduce((a, b) => a + b.lineTotal, 0));
@@ -204,7 +220,7 @@ export function mergeStockLogsWithOrders(
     }
   }
 
-  return [...logs, ...synthesized].sort(
+  return [...normalizeStockLogs(logs), ...synthesized].sort(
     (a, b) => (b.createdAtTimestamp || 0) - (a.createdAtTimestamp || 0)
   );
 }

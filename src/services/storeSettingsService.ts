@@ -8,7 +8,10 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   closedMessage: 'Estamos fechados no momento! Voltamos em breve com dindins fresquinhos.',
 };
 
-export function subscribeStoreSettings(onData: (settings: StoreSettings) => void): Unsubscribe {
+export function subscribeStoreSettings(
+  onData: (settings: StoreSettings) => void,
+  onError?: () => void
+): Unsubscribe {
   if (!db) {
     onData(DEFAULT_STORE_SETTINGS);
     return () => {};
@@ -21,6 +24,10 @@ export function subscribeStoreSettings(onData: (settings: StoreSettings) => void
         return;
       }
       const d = snap.data() || {};
+      if (typeof d.open !== 'boolean') {
+        // Documento malformado: avisa em vez de assumir "aberta" (N14).
+        onError?.();
+      }
       onData({
         open: d.open !== false,
         closedMessage:
@@ -31,7 +38,9 @@ export function subscribeStoreSettings(onData: (settings: StoreSettings) => void
       });
     },
     () => {
-      onData(DEFAULT_STORE_SETTINGS);
+      // Erro de leitura não assume loja aberta silenciosamente (N14):
+      // mantém o último estado conhecido e avisa a tela.
+      onError?.();
     }
   );
 }

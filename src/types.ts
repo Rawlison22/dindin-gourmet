@@ -74,6 +74,7 @@ export interface Order {
   discount?: number;
   couponCode?: string;
   costSubtotal?: number;
+  costComplete?: boolean;
   total: number;
   paymentMethod: 'pix' | 'credit_card' | 'cash';
   changeFor?: string;
@@ -89,6 +90,11 @@ export interface Order {
   needsAdminAttention?: boolean;
   attentionReason?: string;
   paidVerified?: boolean;
+  refundPending?: boolean;
+  refundPendingAmountCents?: number;
+  attentionAmountCents?: number;
+  refundedAt?: number;
+  attentionResolvedAt?: number;
 }
 
 export interface StoreSettings {

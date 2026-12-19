@@ -17,18 +17,34 @@
 //
 // O documento da sessão é device_sessions/<sha256(guestId)> e não guarda o
 // guestId em texto puro.
+//
+// Contrato (S1): o guestId NUNCA volta em JSON. Resolver/sincronizar sessão
+// responde só { ok: true, expiresAt }; "meus pedidos" responde { ok, orders }.
+// O front não precisa (nem deve) persistir o guestId localmente: o cookie
+// HttpOnly é a única cópia, e nada aqui força persistência local sem
+// consentimento. Cookie com expiração de 180 dias (api/_session.js),
+// renovado transparentemente ao resolver a sessão.
 
 import crypto from 'node:crypto';
 import { FieldValue } from 'firebase-admin/firestore';
 import { clean, getDb, readBody } from './_lib.js';
 import {
-  getVerifiedGuestId,
+  SESSION_TTL_SEC,
+  getVerifiedSession,
   hasSessionSecret,
+  isSameSiteRequest,
   newGuestId,
   sessionCookieHeader,
 } from './_session.js';
 
 const COLLECTION = 'device_sessions';
+
+// Payload público da resolução de sessão: sem guestId, sem perfil.
+export function sessionResponsePayload(expiresAt, profile) {
+  // Nunca devolve guestId; o perfil salvo volta só p/ o dono da sessão
+  // verificada (o front só persiste com consentimento de cookies).
+  return { ok: true, expiresAt, ...(profile ? { profile } : {}) };
+}
 const ORDERS_LIMIT = 30;
 
 function getClientIp(req) {
@@ -204,18 +220,19 @@ function sessionDocRef(db, guestId) {
 }
 
 export default async function handler(req, res) {
+  res.setHeader('Cache-Control', 'no-store');
   const db = getDb();
 
-  // Pedidos do próprio cliente: só com cookie assinado válido.
+  // Pedidos do próprio cliente: só com cookie assinado válido e não vencido.
   if (req.method === 'GET' && req.query?.orders === '1') {
     try {
-      const guestId = getVerifiedGuestId(req);
-      if (!guestId) return res.status(200).json({ orders: [] });
+      const session = getVerifiedSession(req);
+      if (!session) return res.status(200).json({ ok: true, orders: [] });
       if (!(await checkRateLimit(db, req, 'my-orders', 180))) {
         return res.status(429).json({ error: 'Muitas consultas. Tente novamente em instantes.' });
       }
-      const orders = await listOwnOrders(db, guestId);
-      return res.status(200).json({ guestId, orders });
+      const orders = await listOwnOrders(db, session.guestId);
+      return res.status(200).json({ ok: true, orders });
     } catch (err) {
       console.error('GET /api/device-session?orders=1', err);
       return res.status(500).json({ error: 'Erro ao carregar pedidos.' });
@@ -225,21 +242,26 @@ export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Método não permitido.' });
   }
+  // CSRF (N11): POST cross-site de navegador é recusado.
+  if (!isSameSiteRequest(req)) {
+    return res.status(403).json({ error: 'Origem não permitida.' });
+  }
 
   try {
     const body = readBody(req);
 
     if (body?.action === 'my-orders') {
-      const guestId = getVerifiedGuestId(req);
-      if (!guestId) return res.status(200).json({ orders: [] });
+      const session = getVerifiedSession(req);
+      if (!session) return res.status(200).json({ ok: true, orders: [] });
       if (!(await checkRateLimit(db, req, 'my-orders', 180))) {
         return res.status(429).json({ error: 'Muitas consultas. Tente novamente em instantes.' });
       }
-      const orders = await listOwnOrders(db, guestId);
-      return res.status(200).json({ guestId, orders });
+      const orders = await listOwnOrders(db, session.guestId);
+      return res.status(200).json({ ok: true, orders });
     }
 
-    // Resolver/criar sessão + sincronizar perfil.
+    // Resolver/criar sessão + sincronizar perfil (só o que o cliente enviar;
+    // o servidor não devolve guestId nem perfil — ver contrato no topo).
     if (!(await checkRateLimit(db, req, 'device-session', 300))) {
       return res.status(429).json({ error: 'Muitas requisições. Tente novamente em instantes.' });
     }
@@ -251,8 +273,10 @@ export default async function handler(req, res) {
     }
 
     // Cookie verificado mantém a identidade; qualquer outra coisa (corpo,
-    // cookie legado, fingerprint) é ignorada e uma sessão nova é emitida.
-    const guestId = getVerifiedGuestId(req) || newGuestId();
+    // cookie legado/vencido/duplicado, fingerprint) é ignorada e uma sessão
+    // nova é emitida.
+    const session = getVerifiedSession(req);
+    const guestId = session?.guestId || newGuestId();
     const ref = sessionDocRef(db, guestId);
     const snap = await ref.get();
     const existing = snap.exists ? snap.data() || {} : null;
@@ -263,7 +287,7 @@ export default async function handler(req, res) {
     const signalHash = coarseSignalHash(body?.deviceInfo);
 
     const patch = {
-      v: 2,
+      v: 3,
       updatedAt: now,
       ...(existing ? {} : { createdAt: now }),
       ...(signalHash ? { signalHash, signalSeenAt: now } : {}),
@@ -275,16 +299,22 @@ export default async function handler(req, res) {
     }
     await ref.set(patch, { merge: true });
 
-    const cookie = sessionCookieHeader(req, guestId);
-    if (cookie) res.setHeader('Set-Cookie', cookie);
+    // Renovação transparente: sessão nova, legado sem exp ou perto de vencer
+    // ganha cookie novo (mesmo id, expiração cheia). Sessão válida com folga
+    // não precisa de Set-Cookie.
+    let expiresAt = session?.expiresAt || null;
+    if (!session || session.needsRenewal) {
+      const cookie = sessionCookieHeader(req, guestId, { now });
+      if (cookie) {
+        res.setHeader('Set-Cookie', cookie);
+        expiresAt = now + SESSION_TTL_SEC * 1000;
+      }
+    }
 
-    const storedProfile = existing?.profile ? sanitizeProfile(existing.profile) : null;
-    const resolvedProfile = clearProfile ? null : incomingProfile || storedProfile;
-
-    return res.status(200).json({
-      guestId,
-      profile: resolvedProfile ? { ...resolvedProfile, guestId } : null,
-    });
+    const savedProfile = clearProfile
+      ? null
+      : incomingProfile || sanitizeProfile(existing?.profile);
+    return res.status(200).json(sessionResponsePayload(expiresAt, savedProfile));
   } catch (err) {
     console.error('api/device-session', err);
     return res.status(500).json({ error: 'Erro ao identificar dispositivo.' });

@@ -13,8 +13,8 @@ export default async function handler(req, res) {
       windowMs: 60 * 60 * 1000,
     });
     if (!rl.ok) return res.status(200).json({ released: 0, skipped: true });
-    const { released } = await sweepExpired(db);
-    return res.status(200).json({ released });
+    const { released, errors } = await sweepExpired(db);
+    return res.status(200).json({ released, errors });
   } catch (err) {
     console.error('sweep-expired', err);
     return res.status(500).json({ error: 'Erro.' });

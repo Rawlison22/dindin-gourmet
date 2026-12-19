@@ -18,13 +18,37 @@ function formatListPt(parts) {
   return `${parts.slice(0, -1).join(', ')} e ${parts[parts.length - 1]}`;
 }
 
+const shareHits = new Map();
+function shareRateLimited(req) {
+  const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || 'sem-ip';
+  const now = Date.now();
+  const hits = (shareHits.get(ip) || []).filter((t) => now - t < 60000);
+  if (hits.length >= 300) return true;
+  hits.push(now);
+  if (shareHits.size > 5000) shareHits.clear();
+  shareHits.set(ip, hits);
+  return false;
+}
+
 export default async function handler(req, res) {
+  if (shareRateLimited(req)) {
+    return res.status(429).send('Muitas requisições. Tente novamente em instantes.');
+  }
   const id = clean(req.query?.produto || req.query?.id, 100);
-  const proto = String(req.headers['x-forwarded-proto'] || 'https').split(',')[0].trim() || 'https';
-  const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'dindin-gourmets.vercel.app')
-    .split(',')[0]
-    .trim();
-  const origin = `${proto}://${host}`;
+  // Origem canônica: SITE_URL quando definida; senão o Host da requisição
+  // validado (nunca x-forwarded-host cru — evita cache poisoning do OG).
+  let origin = (process.env.SITE_URL || '').trim().replace(/\/$/, '');
+  if (!origin) {
+    const host = String(req.headers.host || 'dindin-gourmets.vercel.app')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const safeHost = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?$/.test(host)
+      ? host
+      : 'dindin-gourmets.vercel.app';
+    const isLocal = safeHost.startsWith('localhost') || safeHost.startsWith('127.0.0.1');
+    origin = `${isLocal ? 'http' : 'https'}://${safeHost}`;
+  }
   const targetUrl = ID_RE.test(id) ? `${origin}/?produto=${encodeURIComponent(id)}` : origin;
 
   let title = 'Dindins Gourmet | Sonho Realizado';
@@ -125,6 +149,7 @@ export default async function handler(req, res) {
 </html>`;
 
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.setHeader('Cache-Control', 'public, max-age=120, s-maxage=120');
+  res.setHeader('Cache-Control', 'public, max-age=120, s-maxage=120, stale-while-revalidate=300');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
   return res.status(200).send(html);
 }
