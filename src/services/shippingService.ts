@@ -137,6 +137,41 @@ export function clearedAddressErrors(
   return next;
 }
 
+export interface AddressProfileFields extends AddressFields {
+  cep: string;
+  number: string;
+}
+
+// Invariante da tela (regressão QA ao vivo pós-PR #4): erro de campo de
+// endereço só pode existir enquanto o campo estiver vazio/inválido. O helper
+// pontual do autopreenchimento não bastou em produção — os erros gerados ao
+// clicar "Calcular Frete" com campos vazios continuaram exibidos mesmo depois
+// de o CEP preencher rua/bairro e de o frete calcular. Reconciliar os erros
+// contra o perfil ATUAL a cada render/efeito cobre qualquer caminho de
+// preenchimento (digitação do CEP, blur/Enter, sugestão aceita, retorno do
+// cálculo de frete, perfil restaurado) sem apagar erro de campo ainda vazio.
+// Devolve a mesma referência quando nada muda (não dispara render à toa).
+export function reconcileAddressFieldErrors(
+  errors: Record<string, string>,
+  profile: AddressProfileFields
+): Record<string, string> {
+  const filled: Record<string, boolean> = {
+    cep: profile.cep.replace(/\D/g, '').length === 8,
+    number: Boolean(profile.number.trim()),
+    street: Boolean(profile.street.trim()),
+    neighborhood: Boolean(profile.neighborhood.trim()),
+    city: Boolean(profile.city.trim()),
+  };
+  let next: Record<string, string> | null = null;
+  for (const field of Object.keys(filled)) {
+    if (filled[field] && errors[field]) {
+      if (!next) next = { ...errors };
+      delete next[field];
+    }
+  }
+  return next ?? errors;
+}
+
 // WhatsApp brasileiro: DDD válido + 9 dígitos começando com 9 (celular).
 const VALID_DDDS = new Set([
   11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 24, 27, 28, 31, 32, 33, 34, 35, 37, 38,

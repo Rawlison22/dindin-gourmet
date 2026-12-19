@@ -63,6 +63,7 @@ import {
   clearedAddressErrors,
   lookupAddressByCepDetailed,
   mergeLookedUpAddress,
+  reconcileAddressFieldErrors,
   maskCep,
   maskWhatsappBR,
   matchesSearch,
@@ -627,6 +628,12 @@ export function App() {
   // Erros junto ao campo (A18) e confirmação quando o total do servidor
   // diverge do exibido (A15).
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  // Erro de endereço nunca sobrevive ao campo preenchido: a exibição é
+  // reconciliada contra o perfil atual (autopreenchimento pelo CEP, sugestão
+  // aceita, retorno do frete). Sem isso,
+  // os erros do "Calcular Frete" com campos vazios continuavam na tela mesmo
+  // depois de rua/bairro preenchidos (QA ao vivo pós-PR #4).
+  const visibleFieldErrors = reconcileAddressFieldErrors(fieldErrors, profile);
   // F4: recarregar no modal de divergência restaura a decisão pendente
   // (pedido já criado) em vez de permitir finalizar de novo e duplicar.
   const [totalDivergence, setTotalDivergence] = useState<{
@@ -1267,7 +1274,9 @@ export function App() {
     if (differs) setCepSuggestion(addr);
     setProfile((prev) => ({ ...prev, ...mergeLookedUpAddress(prev, addr, manual).next }));
     // Campo preenchido pelo CEP não continua marcado inválido (QA desktop).
-    setFieldErrors((prev) => clearedAddressErrors(prev, next));
+    // Limpa pelo resultado do merge E pelo endereço retornado; a reconciliação
+    // contra o perfil (visibleFieldErrors) é a garantia final.
+    setFieldErrors((prev) => clearedAddressErrors(clearedAddressErrors(prev, next), addr));
   };
 
   // Consulta de CEP com aviso claro: inexistente orienta conferir/preencher
@@ -2645,18 +2654,18 @@ export function App() {
                     autoComplete="name"
                     placeholder="Seu Nome Completo"
                     value={profile.name}
-                    aria-invalid={Boolean(fieldErrors.name)}
+                    aria-invalid={Boolean(visibleFieldErrors.name)}
                     onChange={(e) => {
                       clearFieldError('name');
                       setProfile({ ...profile, name: e.target.value });
                     }}
                     className={`w-full bg-slate-50 border rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-rose-400 ${
-                      fieldErrors.name ? 'border-rose-400' : 'border-slate-200'
+                      visibleFieldErrors.name ? 'border-rose-400' : 'border-slate-200'
                     }`}
                   />
-                  {fieldErrors.name && (
+                  {visibleFieldErrors.name && (
                     <p role="alert" className="text-[11px] text-rose-600 font-semibold mt-1">
-                      {fieldErrors.name}
+                      {visibleFieldErrors.name}
                     </p>
                   )}
                 </div>
@@ -2672,18 +2681,18 @@ export function App() {
                     autoComplete="tel"
                     placeholder="WhatsApp (83) 99999-9999"
                     value={maskWhatsappBR(profile.whatsapp)}
-                    aria-invalid={Boolean(fieldErrors.whatsapp)}
+                    aria-invalid={Boolean(visibleFieldErrors.whatsapp)}
                     onChange={(e) => {
                       clearFieldError('whatsapp');
                       setProfile({ ...profile, whatsapp: maskWhatsappBR(e.target.value) });
                     }}
                     className={`w-full bg-slate-50 border rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-rose-400 ${
-                      fieldErrors.whatsapp ? 'border-rose-400' : 'border-slate-200'
+                      visibleFieldErrors.whatsapp ? 'border-rose-400' : 'border-slate-200'
                     }`}
                   />
-                  {fieldErrors.whatsapp && (
+                  {visibleFieldErrors.whatsapp && (
                     <p role="alert" className="text-[11px] text-rose-600 font-semibold mt-1">
-                      {fieldErrors.whatsapp}
+                      {visibleFieldErrors.whatsapp}
                     </p>
                   )}
                 </div>
@@ -2836,11 +2845,16 @@ export function App() {
                           maxLength={9}
                           placeholder="CEP (ex: 58064-000)"
                           value={maskCep(profile.cep)}
-                          aria-invalid={Boolean(fieldErrors.cep)}
+                          aria-invalid={Boolean(visibleFieldErrors.cep)}
                           onChange={(e) => {
                             const nextCep = maskCep(e.target.value);
                             const digits = nextCep.replace(/\D/g, '');
                             clearFieldError('cep');
+                            // profileRef síncrono: a consulta do CEP confere
+                            // profileRef.current.cep ao retornar; sem isso,
+                            // resposta rápida podia ser descartada como
+                            // "CEP mudou" antes do efeito sincronizar a ref.
+                            profileRef.current = { ...profileRef.current, cep: nextCep };
                             setProfile((prev) => ({ ...prev, cep: nextCep }));
                             invalidateQuote();
                             setCepError('');
@@ -2850,12 +2864,12 @@ export function App() {
                             }
                           }}
                           className={`w-full bg-slate-50 border rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-rose-400 disabled:opacity-60 ${
-                            fieldErrors.cep ? 'border-rose-400' : 'border-slate-200'
+                            visibleFieldErrors.cep ? 'border-rose-400' : 'border-slate-200'
                           }`}
                         />
-                        {fieldErrors.cep && (
+                        {visibleFieldErrors.cep && (
                           <p role="alert" className="text-[11px] text-rose-600 font-semibold mt-1">
-                            {fieldErrors.cep}
+                            {visibleFieldErrors.cep}
                           </p>
                         )}
                       </div>
@@ -2871,7 +2885,7 @@ export function App() {
                           disabled={loadingCep}
                           placeholder="Número Casa/Apto *"
                           value={profile.number}
-                          aria-invalid={Boolean(fieldErrors.number)}
+                          aria-invalid={Boolean(visibleFieldErrors.number)}
                           onChange={(e) => {
                             clearFieldError('number');
                             setProfile((prev) => ({ ...prev, number: e.target.value }));
@@ -2879,12 +2893,12 @@ export function App() {
                             setCepError('');
                           }}
                           className={`w-full bg-slate-50 border rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-rose-400 disabled:opacity-60 ${
-                            fieldErrors.number ? 'border-rose-400' : 'border-slate-200'
+                            visibleFieldErrors.number ? 'border-rose-400' : 'border-slate-200'
                           }`}
                         />
-                        {fieldErrors.number && (
+                        {visibleFieldErrors.number && (
                           <p role="alert" className="text-[11px] text-rose-600 font-semibold mt-1">
-                            {fieldErrors.number}
+                            {visibleFieldErrors.number}
                           </p>
                         )}
                       </div>
@@ -2902,7 +2916,7 @@ export function App() {
                         disabled={loadingCep}
                         placeholder="Rua *"
                         value={profile.street}
-                        aria-invalid={Boolean(fieldErrors.street)}
+                        aria-invalid={Boolean(visibleFieldErrors.street)}
                         onChange={(e) => {
                           clearFieldError('street');
                           manualAddressRef.current.street = true;
@@ -2911,12 +2925,12 @@ export function App() {
                           invalidateQuote();
                         }}
                         className={`w-full bg-slate-50 border rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-rose-400 disabled:opacity-60 ${
-                          fieldErrors.street ? 'border-rose-400' : 'border-slate-200'
+                          visibleFieldErrors.street ? 'border-rose-400' : 'border-slate-200'
                         }`}
                       />
-                      {fieldErrors.street && (
+                      {visibleFieldErrors.street && (
                         <p role="alert" className="text-[11px] text-rose-600 font-semibold mt-1">
-                          {fieldErrors.street}
+                          {visibleFieldErrors.street}
                         </p>
                       )}
                     </div>
@@ -2934,7 +2948,7 @@ export function App() {
                           disabled={loadingCep}
                           placeholder="Bairro *"
                           value={profile.neighborhood}
-                          aria-invalid={Boolean(fieldErrors.neighborhood)}
+                          aria-invalid={Boolean(visibleFieldErrors.neighborhood)}
                           onChange={(e) => {
                             clearFieldError('neighborhood');
                             manualAddressRef.current.neighborhood = true;
@@ -2943,12 +2957,12 @@ export function App() {
                             invalidateQuote();
                           }}
                           className={`w-full bg-slate-50 border rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-rose-400 disabled:opacity-60 ${
-                            fieldErrors.neighborhood ? 'border-rose-400' : 'border-slate-200'
+                            visibleFieldErrors.neighborhood ? 'border-rose-400' : 'border-slate-200'
                           }`}
                         />
-                        {fieldErrors.neighborhood && (
+                        {visibleFieldErrors.neighborhood && (
                           <p role="alert" className="text-[11px] text-rose-600 font-semibold mt-1">
-                            {fieldErrors.neighborhood}
+                            {visibleFieldErrors.neighborhood}
                           </p>
                         )}
                       </div>
@@ -2964,7 +2978,7 @@ export function App() {
                           disabled={loadingCep}
                           placeholder="Cidade - UF *"
                           value={profile.city}
-                          aria-invalid={Boolean(fieldErrors.city)}
+                          aria-invalid={Boolean(visibleFieldErrors.city)}
                           onChange={(e) => {
                             clearFieldError('city');
                             manualAddressRef.current.city = true;
@@ -2973,12 +2987,12 @@ export function App() {
                             invalidateQuote();
                           }}
                           className={`w-full bg-slate-50 border rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-rose-400 disabled:opacity-60 ${
-                            fieldErrors.city ? 'border-rose-400' : 'border-slate-200'
+                            visibleFieldErrors.city ? 'border-rose-400' : 'border-slate-200'
                           }`}
                         />
-                        {fieldErrors.city && (
+                        {visibleFieldErrors.city && (
                           <p role="alert" className="text-[11px] text-rose-600 font-semibold mt-1">
-                            {fieldErrors.city}
+                            {visibleFieldErrors.city}
                           </p>
                         )}
                       </div>
@@ -3188,18 +3202,18 @@ export function App() {
                     autoComplete="off"
                     placeholder="Precisa de troco para quanto? (Ex: R$ 50,00)"
                     value={changeFor}
-                    aria-invalid={Boolean(fieldErrors.changeFor)}
+                    aria-invalid={Boolean(visibleFieldErrors.changeFor)}
                     onChange={(e) => {
                       clearFieldError('changeFor');
                       setChangeFor(e.target.value);
                     }}
                     className={`w-full bg-slate-50 border rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-rose-400 ${
-                      fieldErrors.changeFor ? 'border-rose-400' : 'border-slate-200'
+                      visibleFieldErrors.changeFor ? 'border-rose-400' : 'border-slate-200'
                     }`}
                   />
-                  {fieldErrors.changeFor && (
+                  {visibleFieldErrors.changeFor && (
                     <p role="alert" className="text-[11px] text-rose-600 font-semibold mt-1">
-                      {fieldErrors.changeFor}
+                      {visibleFieldErrors.changeFor}
                     </p>
                   )}
                   <p className="text-[11px] text-slate-500 mt-1">
