@@ -136,6 +136,8 @@ export async function validateCouponOnServer(params: {
   subtotal: number;
   deliveryFee: number;
   paymentMethod: Order['paymentMethod'];
+  guestId?: string;
+  whatsapp?: string;
 }): Promise<ValidatedCouponResult> {
   const data = await postJson<{ coupon: ValidatedCouponResult }>('/api/place-order', {
     action: 'validate-coupon',

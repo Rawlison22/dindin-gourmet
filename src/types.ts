@@ -105,6 +105,7 @@ export interface Coupon {
   value: number;
   minSubtotal?: number;
   maxUses?: number;
+  onePerCustomer?: boolean;
   usedCount?: number;
   active: boolean;
   expiresAt?: number;

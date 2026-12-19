@@ -237,7 +237,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [couponValue, setCouponValue] = useState('');
   const [couponMinSubtotal, setCouponMinSubtotal] = useState('');
   const [couponMaxUses, setCouponMaxUses] = useState('');
+  const [couponOnePerCustomer, setCouponOnePerCustomer] = useState(false);
+  const [editingCouponCode, setEditingCouponCode] = useState<string | null>(null);
+  const [editingCouponActive, setEditingCouponActive] = useState<boolean>(true);
+  const [editingCouponUsedCount, setEditingCouponUsedCount] = useState<number>(0);
   const [savingCoupon, setSavingCoupon] = useState(false);
+  const couponFormRef = useRef<HTMLFormElement | null>(null);
 
   // Contabilidade
   const [accountingPeriod, setAccountingPeriod] = useState<'today' | '7d' | 'month' | 'all'>('today');
@@ -647,6 +652,36 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  const resetCouponForm = () => {
+    setEditingCouponCode(null);
+    setEditingCouponActive(true);
+    setEditingCouponUsedCount(0);
+    setCouponCode('');
+    setCouponType('percent');
+    setCouponValue('');
+    setCouponMinSubtotal('');
+    setCouponMaxUses('');
+    setCouponOnePerCustomer(false);
+  };
+
+  const startEditCoupon = (c: Coupon) => {
+    setEditingCouponCode(c.code);
+    setEditingCouponActive(c.active);
+    setEditingCouponUsedCount(Number(c.usedCount || 0));
+    setCouponCode(c.code);
+    setCouponType(c.type);
+    setCouponValue(
+      c.type === 'free_shipping' ? '' : String(c.value ?? '').replace('.', ',')
+    );
+    setCouponMinSubtotal(c.minSubtotal ? String(c.minSubtotal).replace('.', ',') : '');
+    setCouponMaxUses(c.maxUses ? String(c.maxUses) : '');
+    setCouponOnePerCustomer(Boolean(c.onePerCustomer));
+    setAdminMessage('');
+    window.setTimeout(() => {
+      couponFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 30);
+  };
+
   const handleSaveCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
     const code = normalizeCouponCode(couponCode);
@@ -668,21 +703,29 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       : undefined;
     const maxUses = couponMaxUses.trim() ? Math.floor(Number(couponMaxUses)) : undefined;
 
+    const isEdit = Boolean(editingCouponCode);
     setSavingCoupon(true);
     try {
-      await saveCoupon({
-        code,
-        type: couponType,
-        value: couponType === 'free_shipping' ? 0 : Math.round(val * 100) / 100,
-        minSubtotal: minSub && Number.isFinite(minSub) && minSub > 0 ? minSub : undefined,
-        maxUses: maxUses && Number.isFinite(maxUses) && maxUses > 0 ? maxUses : undefined,
-        active: true,
-      });
-      setCouponCode('');
-      setCouponValue('');
-      setCouponMinSubtotal('');
-      setCouponMaxUses('');
-      setAdminMessage(`Cupom ${code} salvo!`);
+      await saveCoupon(
+        {
+          code,
+          type: couponType,
+          value: couponType === 'free_shipping' ? 0 : Math.round(val * 100) / 100,
+          minSubtotal: minSub && Number.isFinite(minSub) && minSub > 0 ? minSub : undefined,
+          maxUses: maxUses && Number.isFinite(maxUses) && maxUses > 0 ? maxUses : undefined,
+          onePerCustomer: couponOnePerCustomer,
+          active: isEdit ? editingCouponActive : true,
+        },
+        isEdit
+          ? {
+              isEdit: true,
+              previousCode: editingCouponCode || undefined,
+              usedCount: editingCouponUsedCount,
+            }
+          : undefined
+      );
+      resetCouponForm();
+      setAdminMessage(isEdit ? `Cupom ${code} atualizado!` : `Cupom ${code} salvo!`);
     } catch {
       setAdminMessage('Não foi possível salvar o cupom. Confira as regras do Firestore.');
     } finally {
@@ -1258,12 +1301,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       {adminSection === 'coupons' && (
         <div className="space-y-4">
           <form
+            ref={couponFormRef}
             onSubmit={handleSaveCoupon}
             className="bg-white rounded-3xl p-4 shadow-sm border border-slate-200 space-y-3"
           >
-            <h3 className="font-extrabold text-sm text-slate-800 flex items-center gap-1.5">
-              <Tag className="w-4 h-4 text-rose-500" /> Criar / Atualizar Cupom
-            </h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-extrabold text-sm text-slate-800 flex items-center gap-1.5">
+                <Tag className="w-4 h-4 text-rose-500" />
+                <span>
+                  {editingCouponCode
+                    ? `Editando Cupom: ${editingCouponCode}`
+                    : 'Criar / Atualizar Cupom'}
+                </span>
+              </h3>
+              {editingCouponCode && (
+                <button
+                  type="button"
+                  onClick={resetCouponForm}
+                  className="text-xs font-bold text-slate-500 hover:text-slate-800 flex items-center gap-1"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>Cancelar</span>
+                </button>
+              )}
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <input
                 type="text"
@@ -1313,16 +1374,34 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 inputMode="numeric"
                 value={couponMaxUses}
                 onChange={(e) => setCouponMaxUses(e.target.value.replace(/\D/g, ''))}
-                placeholder="Máximo de usos (opcional)"
+                placeholder="Qtd. cupons disponíveis (total na loja, opcional)"
                 className="bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-sm"
               />
             </div>
+            <label className="flex items-start gap-2.5 bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-xs text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={couponOnePerCustomer}
+                onChange={(e) => setCouponOnePerCustomer(e.target.checked)}
+                className="mt-0.5 accent-rose-500"
+              />
+              <span>
+                <strong>1 uso por cliente</strong>{' '}
+                <span className="text-slate-500">
+                  (cada cliente/aparelho só pode usar 1 vez; desmarcado permite repetir até acabar a quantidade disponível)
+                </span>
+              </span>
+            </label>
             <button
               type="submit"
               disabled={savingCoupon}
               className="w-full bg-rose-500 hover:bg-rose-600 text-white font-bold py-2.5 rounded-full text-xs disabled:opacity-50"
             >
-              {savingCoupon ? 'Salvando...' : 'Salvar cupom'}
+              {savingCoupon
+                ? 'Salvando...'
+                : editingCouponCode
+                  ? 'Atualizar cupom'
+                  : 'Salvar cupom'}
             </button>
           </form>
 
@@ -1335,7 +1414,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 className="bg-white rounded-3xl p-4 shadow-sm border border-slate-200 flex items-center justify-between gap-3"
               >
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <span className="font-extrabold text-sm text-slate-800">{c.code}</span>
                     <span
                       className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
@@ -1344,6 +1423,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     >
                       {c.active ? 'Ativo' : 'Pausado'}
                     </span>
+                    {c.onePerCustomer && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700">
+                        1x por cliente
+                      </span>
+                    )}
                   </div>
                   <p className="text-xs text-slate-500 mt-0.5">
                     {c.type === 'percent'
@@ -1356,10 +1440,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             ? `R$ ${c.value.toFixed(2).replace('.', ',')} de desconto apenas no frete`
                             : 'Frete grátis'}
                     {c.minSubtotal ? ` · Mín. R$ ${c.minSubtotal.toFixed(2).replace('.', ',')}` : ''}
-                    {` · Usos: ${c.usedCount || 0}${c.maxUses ? `/${c.maxUses}` : ''}`}
+                    {c.maxUses
+                      ? ` · Restam ${Math.max(0, c.maxUses - (c.usedCount || 0))} de ${c.maxUses} cupons`
+                      : ` · Usos: ${c.usedCount || 0}`}
                   </p>
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => startEditCoupon(c)}
+                    aria-label={`Editar cupom ${c.code}`}
+                    title="Editar cupom"
+                    className="p-2 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors"
+                  >
+                    <Pencil className="w-4 h-4" />
+                  </button>
                   <button
                     type="button"
                     onClick={() => void toggleCouponActive(c.code, !c.active)}
@@ -1369,7 +1464,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => void deleteCoupon(c.code)}
+                    onClick={() => {
+                      if (editingCouponCode === c.code) resetCouponForm();
+                      void deleteCoupon(c.code);
+                    }}
                     aria-label="Excluir cupom"
                     className="p-2 rounded-full bg-rose-50 text-rose-600"
                   >

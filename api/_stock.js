@@ -14,6 +14,17 @@ export const normalizeCouponCode = (v) =>
     ? v.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 24)
     : '';
 
+export function couponCustomerUsageKeys({ guestId, whatsapp } = {}) {
+  const keys = [];
+  const g = typeof guestId === 'string' ? guestId.trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) : '';
+  if (g) keys.push(`g_${g}`);
+  let digits = String(whatsapp || '').replace(/\D/g, '');
+  if (digits.startsWith('55') && digits.length >= 12) digits = digits.slice(2);
+  digits = digits.replace(/^0+/, '');
+  if (digits.length >= 8 && digits.length <= 13) keys.push(`w_${digits}`);
+  return Array.from(new Set(keys));
+}
+
 const moneyLabel = (n) => `R$ ${Number(n || 0).toFixed(2).replace('.', ',')}`;
 const paymentName = (m) => (m === 'pix' ? 'Pix' : m === 'credit_card' ? 'Cartão' : m === 'cash' ? 'Dinheiro' : 'Pedido');
 
@@ -258,6 +269,28 @@ export async function placeOrder(db, raw, { now = Date.now() } = {}) {
       throw new OrderError('Cupom não encontrado.', 'invalid_coupon');
     }
 
+    const couponData = couponSnap?.data() || null;
+    const isOnePerCustomer = Boolean(couponRef && couponData?.onePerCustomer === true);
+    const usageKeys = isOnePerCustomer
+      ? couponCustomerUsageKeys({
+          guestId: input.customer.guestId,
+          whatsapp: input.customer.whatsapp,
+        })
+      : [];
+    const usageRefs = isOnePerCustomer
+      ? usageKeys.map((k) => couponRef.collection('usages').doc(k))
+      : [];
+    if (usageRefs.length > 0) {
+      const usageSnaps = [];
+      for (const uRef of usageRefs) usageSnaps.push(await tx.get(uRef));
+      if (usageSnaps.some((s) => s.exists)) {
+        throw new OrderError(
+          'Você já utilizou este cupom (limite de 1 uso por cliente).',
+          'invalid_coupon'
+        );
+      }
+    }
+
     const entries = [...input.qty.entries()];
     const snaps = [];
     for (const [id] of entries) snaps.push(await tx.get(db.collection('products').doc(id)));
@@ -328,7 +361,13 @@ export async function placeOrder(db, raw, { now = Date.now() } = {}) {
       ...(input.flashEstimateMin !== undefined ? { flashEstimateMin: input.flashEstimateMin } : {}),
       ...(input.flashEstimateMax !== undefined ? { flashEstimateMax: input.flashEstimateMax } : {}),
       ...(input.trafficRatio !== undefined ? { trafficRatio: input.trafficRatio } : {}),
-      ...(discountCents > 0 ? { discount: discountCents / 100, couponCode: input.couponCode } : {}),
+      ...(discountCents > 0
+        ? {
+            discount: discountCents / 100,
+            couponCode: input.couponCode,
+            ...(usageKeys.length > 0 ? { couponCustomerKeys: usageKeys } : {}),
+          }
+        : {}),
       ...(hasCostData ? { costSubtotal: costSubtotalCents / 100 } : {}),
       total: totalCents / 100,
       paymentMethod: input.paymentMethod,
@@ -347,6 +386,9 @@ export async function placeOrder(db, raw, { now = Date.now() } = {}) {
     for (const i of items) tx.update(i.ref, { stock: i.newStock });
     if (couponRef && discountCents > 0) {
       tx.update(couponRef, { usedCount: FieldValue.increment(1) });
+      for (const uRef of usageRefs) {
+        tx.set(uRef, { orderId: input.orderId, createdAtTimestamp: now });
+      }
     }
     tx.create(orderRef, order);
     tx.create(
@@ -403,6 +445,13 @@ export async function releaseOrder(db, orderId, mode, { now = Date.now() } = {})
     for (const line of validLines) {
       psnaps.push(await tx.get(db.collection('products').doc(line.product.id)));
     }
+    const shouldReleaseCoupon = Boolean(
+      o.couponCode && Number(o.discount) > 0 && !o.couponReleased
+    );
+    const couponRefToRelease = shouldReleaseCoupon
+      ? db.collection('coupons').doc(String(o.couponCode))
+      : null;
+    const couponSnapToRelease = couponRefToRelease ? await tx.get(couponRefToRelease) : null;
 
     validLines.forEach((line, i) => {
       const p = psnaps[i];
@@ -413,9 +462,20 @@ export async function releaseOrder(db, orderId, mode, { now = Date.now() } = {})
         });
       }
     });
+    if (shouldReleaseCoupon && couponSnapToRelease?.exists) {
+      const curUsed = Number(couponSnapToRelease.data()?.usedCount || 0);
+      tx.update(couponRefToRelease, { usedCount: Math.max(0, curUsed - 1) });
+      const usageKeys = Array.isArray(o.couponCustomerKeys) ? o.couponCustomerKeys : [];
+      for (const key of usageKeys) {
+        if (typeof key === 'string' && key) {
+          tx.delete(couponRefToRelease.collection('usages').doc(key));
+        }
+      }
+    }
     tx.update(ref, {
       status: newStatus,
       ...(restock ? { stockReturned: true } : {}),
+      ...(shouldReleaseCoupon ? { couponReleased: true } : {}),
       releasedAt: now,
     });
     if (restock && validLines.length > 0) {

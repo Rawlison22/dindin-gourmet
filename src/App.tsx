@@ -1084,6 +1084,8 @@ export function App() {
         subtotal,
         deliveryFee: effectiveShippingFee,
         paymentMethod,
+        guestId,
+        whatsapp: profile.whatsapp,
       });
       setAppliedCoupon(validated);
       setCouponInput(validated.code);

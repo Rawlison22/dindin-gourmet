@@ -5,6 +5,7 @@ import { calculateShippingOnServer, validateScheduledWindow } from './_shipping.
 import {
   OrderError,
   computeCouponDiscountCents,
+  couponCustomerUsageKeys,
   normalizeCouponCode,
   placeOrder,
   releaseOrder,
@@ -104,6 +105,23 @@ export default async function handler(req, res) {
           deliveryFeeCents,
           online,
         });
+        if (coupon.onePerCustomer === true) {
+          const usageKeys = couponCustomerUsageKeys({
+            guestId: rawBody.guestId,
+            whatsapp: rawBody.whatsapp,
+          });
+          if (usageKeys.length > 0) {
+            const checks = await Promise.all(
+              usageKeys.map((k) => snap.ref.collection('usages').doc(k).get())
+            );
+            if (checks.some((c) => c.exists)) {
+              return res.status(400).json({
+                error: 'Você já utilizou este cupom (limite de 1 uso por cliente).',
+                code: 'invalid_coupon',
+              });
+            }
+          }
+        }
         return res.status(200).json({
           ok: true,
           coupon: {
