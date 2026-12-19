@@ -1,10 +1,12 @@
+import { normalizeProfile } from '../normalize';
 import type { CustomerProfile } from '../types';
 
-// Sessão do cliente (correções C2/C3): a identidade é o cookie HttpOnly
-// assinado emitido pelo servidor (/api/device-session). O guestId guardado
-// localmente é só um rótulo para a UI — nunca é enviado como prova, e não
-// coletamos mais fingerprint detalhado do aparelho (WebGL/tela/cores etc.).
-// IDs legados (formato fraco CLI- + 6 caracteres) são descartados.
+// Sessão do cliente (S1): a identidade é SOMENTE o cookie HttpOnly assinado
+// emitido pelo servidor (/api/device-session), que não devolve mais guestId
+// em JSON (só { ok, profile? }). O front não guarda guestId em lugar nenhum
+// (localStorage, cookie JS, IndexedDB ou Cache) e não depende dele.
+// O perfil ("lembrar de mim") só é persistido neste aparelho e sincronizado
+// com consentimento de cookies; sem aceite, nada disso fica salvo.
 
 const GUEST_KEY = 'dindin_guest_id';
 const PROFILE_KEY = 'dindin_customer_profile';
@@ -12,50 +14,6 @@ const IDB_NAME = 'dindin_device_db';
 const IDB_STORE = 'kv';
 const CACHE_NAME = 'dindin-device-v1';
 const CACHE_GUEST_PATH = '/__dindin_device_gid__';
-const ONE_YEAR_SEC = 60 * 60 * 24 * 365;
-// Formato forte emitido pelo servidor: CLI- + 32 hex maiúsculos (128 bits)
-const GUEST_ID_RE = /^CLI-[0-9A-F]{32}$/;
-
-function isValidGuestId(v: unknown): v is string {
-  return typeof v === 'string' && GUEST_ID_RE.test(v.trim());
-}
-
-// Fallback apenas para uso offline/sem API: gera ID forte local, mas ele NÃO
-// é prova de identidade (sem cookie assinado o servidor ignora).
-function generateLocalGuestId(): string {
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0'))
-    .join('')
-    .toUpperCase();
-  return `CLI-${hex}`;
-}
-
-function readCookie(name: string): string {
-  if (typeof document === 'undefined') return '';
-  try {
-    const prefix = `${name}=`;
-    for (const part of document.cookie.split(';')) {
-      const trimmed = part.trim();
-      if (trimmed.startsWith(prefix)) {
-        return decodeURIComponent(trimmed.slice(prefix.length));
-      }
-    }
-  } catch {
-    // ignore
-  }
-  return '';
-}
-
-function writeCookie(name: string, value: string): void {
-  if (typeof document === 'undefined') return;
-  try {
-    const secure = window.location.protocol === 'https:' ? '; Secure' : '';
-    document.cookie = `${name}=${encodeURIComponent(value)}; Path=/; Max-Age=${ONE_YEAR_SEC}; SameSite=Lax${secure}`;
-  } catch {
-    // ignore
-  }
-}
 
 function openDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
@@ -64,9 +22,7 @@ function openDb(): Promise<IDBDatabase | null> {
       const req = indexedDB.open(IDB_NAME, 1);
       req.onupgradeneeded = () => {
         const db = req.result;
-        if (!db.objectStoreNames.contains(IDB_STORE)) {
-          db.createObjectStore(IDB_STORE);
-        }
+        if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => resolve(null);
@@ -99,11 +55,8 @@ async function idbSet(key: string, value: unknown): Promise<void> {
   await new Promise<void>((resolve) => {
     try {
       const tx = db.transaction(IDB_STORE, 'readwrite');
-      if (value === null || value === undefined) {
-        tx.objectStore(IDB_STORE).delete(key);
-      } else {
-        tx.objectStore(IDB_STORE).put(value, key);
-      }
+      if (value === null || value === undefined) tx.objectStore(IDB_STORE).delete(key);
+      else tx.objectStore(IDB_STORE).put(value, key);
       tx.oncomplete = () => {
         db.close();
         resolve();
@@ -119,163 +72,123 @@ async function idbSet(key: string, value: unknown): Promise<void> {
   });
 }
 
-async function cacheGetGuestId(): Promise<string> {
-  if (typeof caches === 'undefined') return '';
+// Apaga resquícios de versões antigas que guardavam guestId fora do cookie
+// HttpOnly (localStorage, cookie JS, IndexedDB e Cache Storage).
+export async function clearLegacyGuestIdArtifacts(): Promise<void> {
   try {
-    const cache = await caches.open(CACHE_NAME);
-    const match = await cache.match(CACHE_GUEST_PATH);
-    if (!match) return '';
-    const text = (await match.text()).trim();
-    return isValidGuestId(text) ? text : '';
+    localStorage.removeItem(GUEST_KEY);
   } catch {
-    return '';
+    // ignore
   }
-}
-
-async function cacheSetGuestId(guestId: string): Promise<void> {
-  if (typeof caches === 'undefined' || !isValidGuestId(guestId)) return;
   try {
-    const cache = await caches.open(CACHE_NAME);
-    await cache.put(CACHE_GUEST_PATH, new Response(guestId));
+    if (typeof document !== 'undefined') {
+      document.cookie = `${GUEST_KEY}=; Path=/; Max-Age=0; SameSite=Lax`;
+    }
+  } catch {
+    // ignore
+  }
+  await idbSet(GUEST_KEY, null);
+  try {
+    if (typeof caches !== 'undefined') {
+      const cache = await caches.open(CACHE_NAME);
+      await cache.delete(CACHE_GUEST_PATH);
+    }
   } catch {
     // ignore
   }
 }
 
-// Mantido por compatibilidade (orderService ainda envia deviceInfo), mas não
-// coletamos mais fingerprint: retorna vazio de propósito (privacidade, C3).
+// Mantido por compatibilidade: não coletamos fingerprint (privacidade).
 export function collectDeviceInfo(): Record<string, never> {
   return {};
-}
-
-export function getLocalGuestIdSync(): string {
-  if (typeof window === 'undefined') return '';
-  try {
-    const ls = localStorage.getItem(GUEST_KEY);
-    if (isValidGuestId(ls)) return ls.trim();
-    // ID legado/fraco salvo: descarta para não ser usado como identidade
-    if (ls) localStorage.removeItem(GUEST_KEY);
-  } catch {
-    // ignore
-  }
-  const ck = readCookie(GUEST_KEY);
-  if (isValidGuestId(ck)) {
-    try {
-      localStorage.setItem(GUEST_KEY, ck.trim());
-    } catch {
-      // ignore
-    }
-    return ck.trim();
-  }
-  return '';
-}
-
-export async function persistGuestIdLocally(guestId: string): Promise<void> {
-  if (!isValidGuestId(guestId)) return;
-  try {
-    localStorage.setItem(GUEST_KEY, guestId);
-  } catch {
-    // ignore
-  }
-  writeCookie(GUEST_KEY, guestId);
-  await Promise.all([idbSet(GUEST_KEY, guestId), cacheSetGuestId(guestId)]);
 }
 
 export async function readPersistedProfile(allowed: boolean): Promise<CustomerProfile | null> {
   if (!allowed) return null;
   try {
     const raw = localStorage.getItem(PROFILE_KEY);
-    if (raw) return JSON.parse(raw) as CustomerProfile;
+    if (raw) return normalizeProfile(JSON.parse(raw));
   } catch {
-    // ignore
+    // dado malformado não derruba a loja (N1)
   }
-  return await idbGet<CustomerProfile>(PROFILE_KEY);
+  const fromIdb = await idbGet<unknown>(PROFILE_KEY);
+  return fromIdb ? normalizeProfile(fromIdb) : null;
 }
 
-export async function persistProfileLocally(profile: CustomerProfile | null): Promise<void> {
+// Sem consentimento (allowed=false) o perfil NUNCA é persistido — e qualquer
+// cópia antiga é removida.
+export async function persistProfileLocally(
+  profile: CustomerProfile | null,
+  allowed: boolean
+): Promise<void> {
+  const toSave = allowed && profile ? normalizeProfile(profile) : null;
   try {
-    if (profile) {
-      localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
-    } else {
-      localStorage.removeItem(PROFILE_KEY);
-    }
+    if (toSave) localStorage.setItem(PROFILE_KEY, JSON.stringify(toSave));
+    else localStorage.removeItem(PROFILE_KEY);
   } catch {
-    // ignore
+    // ignore quota
   }
-  await idbSet(PROFILE_KEY, profile);
+  await idbSet(PROFILE_KEY, toSave);
 }
 
 export interface ResolvedDeviceSession {
-  guestId: string;
+  ok: boolean;
   profile: CustomerProfile | null;
 }
 
 let inFlightResolve: Promise<ResolvedDeviceSession> | null = null;
 
-// O parâmetro é mantido por compatibilidade com o App, mas NÃO é enviado ao
-// servidor como prova: quem manda é o cookie assinado (ou uma sessão nova).
+// Garante/renova a sessão (cookie HttpOnly) no servidor. A resposta não traz
+// guestId; o perfil do servidor só é usado/persistido com consentimento.
 export async function resolveDeviceSession(
-  _knownGuestId?: string
+  allowPersistProfile = false
 ): Promise<ResolvedDeviceSession> {
   if (inFlightResolve) return inFlightResolve;
-
   inFlightResolve = (async () => {
-    const savedProfile = await idbGet<CustomerProfile>(PROFILE_KEY);
-
+    void clearLegacyGuestIdArtifacts();
+    const savedProfile = await readPersistedProfile(allowPersistProfile);
     try {
       const res = await fetch('/api/device-session', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({}),
       });
       if (res.ok) {
-        const data = (await res.json()) as { guestId?: string; profile?: CustomerProfile | null };
-        if (isValidGuestId(data?.guestId)) {
-          await persistGuestIdLocally(data.guestId);
-          return {
-            guestId: data.guestId,
-            profile: data.profile || savedProfile || null,
-          };
-        }
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          profile?: unknown;
+        } | null;
+        const serverProfile =
+          allowPersistProfile && data?.profile ? normalizeProfile(data.profile) : null;
+        return { ok: true, profile: serverProfile || savedProfile || null };
       }
     } catch {
-      // fallback local caso esteja offline ou sem API
+      // offline/sem API: segue sem sessão; o checkout tenta de novo
     }
-
-    let fallbackId = getLocalGuestIdSync();
-    if (!fallbackId) {
-      const [fromIdb, fromCache] = await Promise.all([
-        idbGet<string>(GUEST_KEY),
-        cacheGetGuestId(),
-      ]);
-      if (isValidGuestId(fromIdb)) fallbackId = fromIdb.trim();
-      else if (isValidGuestId(fromCache)) fallbackId = fromCache;
-    }
-    if (!fallbackId) fallbackId = generateLocalGuestId();
-    await persistGuestIdLocally(fallbackId);
-    return {
-      guestId: fallbackId,
-      profile: savedProfile || null,
-    };
+    return { ok: false, profile: savedProfile || null };
   })().finally(() => {
     inFlightResolve = null;
   });
-
   return inFlightResolve;
 }
 
-// Sincroniza o perfil com a sessão do cookie assinado. O guestId do parâmetro
-// é mantido só por compatibilidade de assinatura — não vai no corpo.
+// Sincroniza o perfil "lembrar de mim" com a sessão do cookie. Sem
+// consentimento, não persiste local nem envia perfil (só limpa, se pedido).
 export async function syncDeviceSessionProfile(
-  _guestId: string,
-  profile: CustomerProfile | null
+  profile: CustomerProfile | null,
+  allowPersistProfile = false
 ): Promise<void> {
-  await persistProfileLocally(profile);
+  await persistProfileLocally(profile, allowPersistProfile);
+  if (profile && !allowPersistProfile) return;
   try {
     await fetch('/api/device-session', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(profile ? { profile } : { clearProfile: true }),
+      body: JSON.stringify(
+        profile ? { profile: normalizeProfile(profile) } : { clearProfile: true }
+      ),
     });
   } catch {
     // silencioso

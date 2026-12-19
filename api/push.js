@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { getDb, readBody, clean, isOrderId, verifyAdmin } from './_lib.js';
-import { getVerifiedGuestId } from './_session.js';
+import { getVerifiedGuestId, isSameSiteRequest } from './_session.js';
 import {
   isAllowedPushEndpoint,
   sendOrderStatusPush,
@@ -25,6 +25,9 @@ const ALLOWED_STATUSES = new Set([
 ]);
 
 const MAX_SUBSCRIPTIONS_PER_GUEST = 5;
+// Teto global de assinaturas: sessões descartáveis × 5 endpoints não podem
+// expulsar clientes reais do broadcast nem virar custo sem fim (S7).
+const MAX_TOTAL_SUBSCRIPTIONS = 10000;
 
 function normalizeSubscription(sub) {
   if (!sub || typeof sub.endpoint !== 'string' || !sub.keys?.p256dh || !sub.keys?.auth) {
@@ -78,16 +81,52 @@ async function checkRateLimit(db, req, bucket, limitPerHour) {
   }
 }
 
-// Salva a assinatura respeitando o teto por sessão: ao passar do limite, as
-// assinaturas mais antigas da mesma sessão são removidas.
+// Decisão pura/testável sobre gravar uma assinatura num endpoint que pode
+// já ter dono (S7): endpoint alheio NÃO é rebindado nem tem chaves
+// sobrescritas; subscribe comum nunca mantém isAdmin anterior; subscribe
+// admin (token Firebase verificado) pode assumir o próprio aparelho mesmo
+// após rotação de sessão.
+export function decideSubscriptionSave(existing, { guestId = '', isAdmin = false } = {}) {
+  if (!existing) return { ok: true };
+  const owner = typeof existing.guestId === 'string' ? existing.guestId : '';
+  if (isAdmin) return { ok: true };
+  if (existing.isAdmin === true && owner !== guestId) {
+    return { ok: false, reason: 'endpoint_owned' };
+  }
+  if (owner && guestId && owner !== guestId) {
+    return { ok: false, reason: 'endpoint_owned' };
+  }
+  return { ok: true };
+}
+
+// Salva a assinatura respeitando teto por sessão, teto global e dono do
+// endpoint (transação: leitura e escrita do mesmo doc são atômicas).
 async function saveSubscription(db, { guestId, subscription, isAdmin = false }) {
   const col = db.collection('push_subscriptions');
   const docId = subscriptionDocId(subscription.endpoint);
+  const ref = col.doc(docId);
   const now = Date.now();
 
+  const existingSnap = await ref.get();
+  const existing = existingSnap.exists ? existingSnap.data() || {} : null;
+  const decision = decideSubscriptionSave(existing, { guestId, isAdmin });
+  if (!decision.ok) return decision;
+
+  if (!existing) {
+    // Só assinatura nova conta para o teto global (atualização sempre passa).
+    try {
+      const countSnap = await col.count().get();
+      if (Number(countSnap.data()?.count || 0) >= MAX_TOTAL_SUBSCRIPTIONS) {
+        return { ok: false, reason: 'global_cap' };
+      }
+    } catch {
+      // Sem contagem, não bloqueia cliente legítimo; os demais tetos valem.
+    }
+  }
+
   if (guestId) {
-    const existing = await col.where('guestId', '==', guestId).get();
-    const others = existing.docs
+    const own = await col.where('guestId', '==', guestId).get();
+    const others = own.docs
       .filter((d) => d.id !== docId)
       .sort((a, b) => Number(a.data()?.updatedAt || 0) - Number(b.data()?.updatedAt || 0));
     const excess = others.length - (MAX_SUBSCRIPTIONS_PER_GUEST - 1);
@@ -96,15 +135,26 @@ async function saveSubscription(db, { guestId, subscription, isAdmin = false }) 
     }
   }
 
-  await col.doc(docId).set(
-    {
-      ...(guestId ? { guestId } : {}),
-      ...(isAdmin ? { isAdmin: true, adminUpdatedAt: now } : {}),
-      subscription,
-      updatedAt: now,
-    },
-    { merge: true }
-  );
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const current = snap.exists ? snap.data() || {} : null;
+    const recheck = decideSubscriptionSave(current, { guestId, isAdmin });
+    if (!recheck.ok) return recheck;
+    tx.set(
+      ref,
+      {
+        ...(guestId ? { guestId } : current?.guestId ? { guestId: current.guestId } : {}),
+        // Subscribe comum limpa isAdmin; só subscribe-admin marca.
+        isAdmin: isAdmin === true,
+        ...(isAdmin ? { adminUpdatedAt: now } : {}),
+        subscription,
+        updatedAt: now,
+        ...(current ? {} : { createdAt: now }),
+      },
+      { merge: true }
+    );
+    return { ok: true };
+  });
 }
 
 function subscriptionDocId(endpoint) {
@@ -121,7 +171,13 @@ function isCronAuthorized(req) {
   return received.length === expected.length && crypto.timingSafeEqual(received, expected);
 }
 export default async function handler(req, res) {
+  res.setHeader('Cache-Control', 'no-store');
   if (req.method !== 'POST') return res.status(405).json({ error: 'Método não permitido.' });
+  // CSRF (N11): POST de navegador cross-site é recusado; cron/admin usam
+  // Authorization e não mandam Origin cross-site.
+  if (!isSameSiteRequest(req)) {
+    return res.status(403).json({ error: 'Origem não permitida.' });
+  }
 
   try {
     const body = readBody(req);
@@ -141,10 +197,14 @@ export default async function handler(req, res) {
         return res.status(400).json({ error: 'Assinatura push inválida.' });
       }
       const db = getDb();
-      if (!(await checkRateLimit(db, req, 'push-subscribe', 120))) {
+      if (!(await checkRateLimit(db, req, 'push-subscribe', 30))) {
         return res.status(429).json({ error: 'Muitas requisições. Tente novamente em instantes.' });
       }
-      await saveSubscription(db, { guestId, subscription });
+      const saved = await saveSubscription(db, { guestId, subscription });
+      if (!saved.ok) {
+        // Genérico de propósito: não revela se o endpoint tem dono.
+        return res.status(409).json({ error: 'Não foi possível salvar a assinatura.' });
+      }
       return res.status(200).json({ ok: true });
     }
 
@@ -158,10 +218,16 @@ export default async function handler(req, res) {
         return res.status(400).json({ error: 'Assinatura push inválida.' });
       }
 
+      const db = getDb();
+      if (!(await checkRateLimit(db, req, 'push-subscribe-admin', 30))) {
+        return res.status(429).json({ error: 'Muitas requisições. Tente novamente em instantes.' });
+      }
       // guestId só do cookie verificado (corpo é ignorado também aqui)
       const guestId = getVerifiedGuestId(req);
-      await saveSubscription(getDb(), { guestId, subscription, isAdmin: true });
-
+      const saved = await saveSubscription(db, { guestId, subscription, isAdmin: true });
+      if (!saved.ok) {
+        return res.status(409).json({ error: 'Não foi possível salvar a assinatura.' });
+      }
       return res.status(200).json({ ok: true });
     }
 
@@ -176,10 +242,11 @@ export default async function handler(req, res) {
       }
 
       const docId = subscriptionDocId(endpoint);
-      await getDb()
-        .collection('push_subscriptions')
-        .doc(docId)
-        .set({ isAdmin: false, updatedAt: Date.now() }, { merge: true });
+      const ref = getDb().collection('push_subscriptions').doc(docId);
+      const snap = await ref.get();
+      if (snap.exists) {
+        await ref.set({ isAdmin: false, updatedAt: Date.now() }, { merge: true });
+      }
 
       return res.status(200).json({ ok: true });
     }

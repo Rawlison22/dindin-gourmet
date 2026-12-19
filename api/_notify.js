@@ -1,4 +1,4 @@
-import { sendAdminNewOrderPush, sendOrderStatusPush } from './_push.js';
+import { consumeAlertQuota, sendAdminNewOrderPush, sendOrderStatusPush } from './_push.js';
 
 // Cada canal sai UMA vez por pedido (claim) e só depois de o pedido estar
 // realmente confirmado: dinheiro (aguardando confirmação da loja ou já
@@ -105,7 +105,10 @@ export async function processOrder(deps, orderId, { transactionNsu = '', slug = 
 
   // Push exclusivo para o Administrador (1x por pedido): pedido novo em
   // dinheiro aguardando confirmação, pagamento confirmado ou atenção.
-  if (await deps.claim(orderId, 'admin_push')) {
+  // Em divergência/atenção quem avisa é o alerta específico (notifyAdminAttention,
+  // chamado por webhook/notify/cancel) — nada de "Pagamento Confirmado!" aqui.
+  const attentionOutcome = ['amount_mismatch', 'needs_attention'].includes(outcome);
+  if (!attentionOutcome && (await deps.claim(orderId, 'admin_push'))) {
     const adminPushRes = await sendAdminNewOrderPush(order, {
       event: order.paymentMethod === 'cash' ? 'created' : 'paid',
     }).catch((err) => {
@@ -119,16 +122,34 @@ export async function processOrder(deps, orderId, { transactionNsu = '', slug = 
     }
   }
 
-  // Cota global de alertas só é consumida quando um e-mail/Telegram vai
-  // realmente sair (claim obtido), e no máximo 1x por chamada (A19).
+  // Cota global de alertas (S2): consumida quando um e-mail/Telegram vai
+  // realmente sair (claim obtido), 1x por chamada. Pagamento confirmado /
+  // atenção pós-pagamento usa o canal 'payment' (cota própria, generosa):
+  // flood de pedido criado/feedback não bloqueia a confirmação legítima.
+  // Pedido em dinheiro aguardando confirmação usa o canal 'order'.
+  const isPaymentAlert =
+    order.paymentMethod !== 'cash' && (Boolean(order.paidVerified) || needsAttention);
+  const quotaChannel = isPaymentAlert ? 'payment' : 'order';
   let quotaChecked = false;
   let withinRateLimit = false;
   const consumeQuotaOnce = async () => {
     if (!quotaChecked) {
       quotaChecked = true;
-      const consume = deps.consumeAlertQuota || deps.allowAlert;
-      withinRateLimit =
-        typeof consume === 'function' ? await consume.call(deps).catch(() => false) : true;
+      if (typeof deps.consumeAlertQuotaChannel === 'function') {
+        withinRateLimit = await deps
+          .consumeAlertQuotaChannel(quotaChannel)
+          .catch(() => quotaChannel === 'payment');
+      } else if (quotaChannel === 'payment') {
+        // Não usa a cota compartilhada legada (deps.consumeAlertQuota, 60/h
+        // para tudo): ela pode estar esgotada por spam de pedidos criados.
+        withinRateLimit = await consumeAlertQuota('payment').catch(() => true);
+      } else {
+        const consume = deps.consumeAlertQuota || deps.allowAlert;
+        withinRateLimit =
+          typeof consume === 'function'
+            ? await consume.call(deps).catch(() => false)
+            : await consumeAlertQuota('order').catch(() => false);
+      }
     }
     return withinRateLimit;
   };

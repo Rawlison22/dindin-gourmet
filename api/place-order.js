@@ -1,17 +1,29 @@
-import { checkRateLimit, clientIp, getDb, makeDeps, readBody } from './_lib.js';
+import {
+  checkRateLimit,
+  clientIp,
+  getDb,
+  makeDeps,
+  readBody,
+  recordRateLimitHit,
+  shouldCancelAfterLinkFailure,
+  verifyAdmin,
+} from './_lib.js';
 import { processOrder } from './_notify.js';
-import { sendAdminNewOrderPush, sendLowStockPush } from './_push.js';
+import { consumeAlertQuota, sendAdminNewOrderPush, sendLowStockPush } from './_push.js';
 import { getVerifiedGuestId, newGuestId, sessionCookieHeader } from './_session.js';
 import { calculateShippingOnServer, validateScheduledWindow } from './_shipping.js';
 import {
+  MAX_CASH_ITEMS,
   MAX_ORDER_LINES,
   MAX_TOTAL_ITEMS,
   OrderError,
   computeCouponDiscountCents,
   couponCustomerUsageKeys,
+  deleteCouponGuarded,
   normalizeCouponCode,
   placeOrder,
   releaseOrder,
+  renameCouponGuarded,
   sweepExpired,
   validateWhatsapp,
 } from './_stock.js';
@@ -28,11 +40,19 @@ function publicOrder(order) {
   if (!order || typeof order !== 'object') return order;
   const {
     costSubtotal: _cost,
+    costComplete: _costComplete,
     idempotencyHash: _hash,
+    idempotencyKeyHash: _keyHash,
     couponCustomerKeys: _keys,
     notified: _notified,
     attentionReason: _attention,
+    attentionAmountCents: _attentionAmount,
+    attentionAt: _attentionAt,
+    refundPendingAmountCents: _refundAmount,
+    refundPendingAt: _refundAt,
+    refundRequestedBy: _refundBy,
     paidAmountCents: _paidAmount,
+    paymentAmountCents: _paymentAmount,
     idempotentReplay: _replay,
     ...rest
   } = order;
@@ -88,23 +108,35 @@ async function createCheckoutLink(order, origin) {
       ];
     }
   }
-  const res = await fetch('https://api.checkout.infinitepay.io/links', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({
-      handle: HANDLE,
-      order_nsu: order.id,
-      redirect_url: `${origin}/?order_id=${encodeURIComponent(order.id)}&paid=1`,
-      webhook_url: `${origin}/api/infinitepay-webhook`,
-      items,
-    }),
-    signal: AbortSignal.timeout(10000),
-  });
+  let res;
+  try {
+    res = await fetch('https://api.checkout.infinitepay.io/links', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        handle: HANDLE,
+        order_nsu: order.id,
+        redirect_url: `${origin}/?order_id=${encodeURIComponent(order.id)}&paid=1`,
+        webhook_url: `${origin}/api/infinitepay-webhook`,
+        items,
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch (err) {
+    // Timeout/rede é ambíguo: o link pode ter sido criado (D8).
+    const ambiguous = new Error('link_failed_ambiguous');
+    ambiguous.definitive = false;
+    ambiguous.cause = err;
+    throw ambiguous;
+  }
   const data = await res.json().catch(() => ({}));
   const url = data?.url || data?.checkout_url || data?.payment_link || data?.link;
   if (!res.ok || typeof url !== 'string') {
-    console.error('InfinitePay /links falhou', res.status, JSON.stringify(data));
-    throw new Error('link_failed');
+    console.error('InfinitePay /links falhou', res.status);
+    const definitive = new Error('link_failed');
+    // 5xx pode ser ambíguo; 4xx é recusa definitiva sem link criado.
+    definitive.definitive = res.status >= 400 && res.status < 500;
+    throw definitive;
   }
   return url;
 }
@@ -206,6 +238,61 @@ export default async function handler(req, res) {
       }
     }
 
+    // Resolver atenção do admin (D5): marcar reembolsado ou limpar o alerta
+    // depois de conferir. Transacional; não apaga o histórico do motivo.
+    if (rawBody?.action === 'attention-resolve') {
+      if (!(await verifyAdmin(req.headers.authorization))) {
+        return res.status(403).json({ error: 'Não autorizado.' });
+      }
+      const orderId = String(rawBody.orderId || '').trim();
+      const resolution = rawBody.resolution === 'refunded' ? 'refunded' : 'cleared';
+      if (!orderId) return res.status(400).json({ error: 'Pedido inválido.' });
+      const ref = db.collection('orders').doc(orderId);
+      const result = await db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists) return { ok: false, code: 'not_found' };
+        const data = snap.data() || {};
+        if (!data.needsAdminAttention && !data.refundPending && !(Number(data.refundPendingAmountCents) > 0)) {
+          return { ok: true, alreadyResolved: true };
+        }
+        const now = Date.now();
+        tx.update(ref, {
+          needsAdminAttention: false,
+          refundPending: false,
+          refundPendingAmountCents: 0,
+          attentionResolvedAt: now,
+          attentionResolution: resolution,
+          ...(resolution === 'refunded' ? { refundedAt: now } : {}),
+        });
+        return { ok: true };
+      });
+      if (!result.ok) return res.status(404).json({ error: 'Pedido não encontrado.' });
+      return res.status(200).json(result);
+    }
+
+    // Renomear/excluir cupom pelo servidor (D7): bloqueia com pedido
+    // pendente em vez de orfanar o uso. Exige admin; o painel deve chamar
+    // aqui em vez de escrever direto no Firestore.
+    if (rawBody?.action === 'coupon-rename' || rawBody?.action === 'coupon-delete') {
+      if (!(await verifyAdmin(req.headers.authorization))) {
+        return res.status(403).json({ error: 'Não autorizado.' });
+      }
+      try {
+        const result =
+          rawBody.action === 'coupon-rename'
+            ? await renameCouponGuarded(db, rawBody.from, rawBody.to)
+            : await deleteCouponGuarded(db, rawBody.code);
+        return res.status(200).json({ ok: true, ...result });
+      } catch (err) {
+        if (err instanceof OrderError) {
+          return res
+            .status(err.code === 'coupon_in_use' ? 409 : 400)
+            .json({ error: err.message, code: err.code });
+        }
+        throw err;
+      }
+    }
+
     // Cálculo de frete oficial no servidor (Google Maps TWO_WHEELER/DRIVE + trânsito + cache)
     if (rawBody?.action === 'calculate-shipping') {
       const rl = await checkRateLimit(db, `calculate-shipping:ip:${ip}`, { limit: 60, windowMs: HOUR_MS });
@@ -224,6 +311,7 @@ export default async function handler(req, res) {
           ship?.error === 'cep_not_found' ||
           ship?.error === 'invalid_cep' ||
           ship?.error === 'missing_number' ||
+          ship?.error === 'missing_street' ||
           ship?.error === 'out_of_area'
             ? 400
             : 503;
@@ -258,6 +346,7 @@ export default async function handler(req, res) {
     if (!whatsapp.ok) return res.status(400).json({ error: whatsapp.error, code: 'invalid' });
     const rawItems = Array.isArray(rawBody?.items) ? rawBody.items : [];
     const totalItems = rawItems.reduce((acc, i) => acc + (Number(i?.quantity) || 0), 0);
+    const isCash = rawBody?.paymentMethod === 'cash';
     if (rawItems.length === 0 || rawItems.length > MAX_ORDER_LINES || totalItems > MAX_TOTAL_ITEMS) {
       return res.status(400).json({
         error:
@@ -267,27 +356,61 @@ export default async function handler(req, res) {
         code: 'invalid',
       });
     }
-    const isCash = rawBody?.paymentMethod === 'cash';
-    const limits = [
+    if (isCash && totalItems > MAX_CASH_ITEMS) {
+      return res.status(400).json({
+        error: `Pedido em dinheiro com itens demais (máximo de ${MAX_CASH_ITEMS} unidades). Divida em dois pedidos, pague online ou fale com a loja.`,
+        code: 'invalid',
+      });
+    }
+    // N2: limite por IP conta tentativas (IP do atacante); limite por
+    // WhatsApp só CONSULTA aqui e só é registrado após pedido criado, para
+    // ninguém bloquear a vítima declarando o número dela. Criação de pedido
+    // é fail-closed em erro do Firestore (a transação falharia junto).
+    const attemptLimits = [
       [`place-order:ip:${ip}`, 20],
-      [`place-order:wa:${whatsapp.digits}`, 8],
-      ...(isCash
-        ? [
-            [`place-order-cash:ip:${ip}`, 8],
-            [`place-order-cash:wa:${whatsapp.digits}`, 4],
-          ]
-        : []),
+      ...(isCash ? [[`place-order-cash:ip:${ip}`, 8]] : []),
     ];
-    for (const [key, limit] of limits) {
-      const rl = await checkRateLimit(db, key, { limit, windowMs: HOUR_MS });
-      if (!rl.ok) return rateLimited(res);
+    const createdLimits = [
+      [`place-order:wa:${whatsapp.digits}`, 8],
+      ...(isCash ? [[`place-order-cash:wa:${whatsapp.digits}`, 4]] : []),
+    ];
+    for (const [key, limit] of attemptLimits) {
+      const rl = await checkRateLimit(db, key, { limit, windowMs: HOUR_MS, failClosed: true });
+      if (!rl.ok) {
+        return rl.degraded
+          ? res.status(503).json({
+              error: 'Não foi possível registrar agora. Tente novamente em instantes.',
+              code: 'temporarily_unavailable',
+            })
+          : rateLimited(res);
+      }
+    }
+    for (const [key, limit] of createdLimits) {
+      const rl = await checkRateLimit(db, key, {
+        limit,
+        windowMs: HOUR_MS,
+        record: false,
+        failClosed: true,
+      });
+      if (!rl.ok) {
+        return rl.degraded
+          ? res.status(503).json({
+              error: 'Não foi possível registrar agora. Tente novamente em instantes.',
+              code: 'temporarily_unavailable',
+            })
+          : rateLimited(res);
+      }
     }
 
     // Libera reservas vencidas antes de conferir o estoque (no máximo 1x/30s
-    // por instância; o endpoint sweep-expired cobre o restante).
+    // por instância; o endpoint sweep-expired cobre o restante). Com teto de
+    // tempo para não travar a criação do pedido (D9).
     if (Date.now() - lastSweepAt > 30 * 1000) {
       lastSweepAt = Date.now();
-      await sweepExpired(db).catch(() => {});
+      await Promise.race([
+        sweepExpired(db, { limit: 20 }).catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 2500)),
+      ]);
     }
 
     // Conferência de frete e modalidade no servidor (Flash moto, Agendada noite ou Retirada)
@@ -396,6 +519,14 @@ export default async function handler(req, res) {
       throw err;
     }
     const isReplay = Boolean(order.idempotentReplay);
+    if (!isReplay) {
+      // Só pedido criado conta no limite por WhatsApp (N2).
+      for (const [key] of createdLimits) {
+        await recordRateLimitHit(db, key, { windowMs: HOUR_MS }).catch((err) =>
+          console.error('place-order registrar limite WhatsApp', err?.message || err)
+        );
+      }
+    }
 
     if (order.paymentMethod === 'cash') {
       if (!isReplay) {
@@ -422,48 +553,96 @@ export default async function handler(req, res) {
       process.env.SITE_URL || `https://${req.headers['x-forwarded-host'] || req.headers.host}`
     ).replace(/\/$/, '');
 
+    let url;
     try {
-      if (!HANDLE) throw new Error('sem_handle');
-      const url = await createCheckoutLink(order, origin);
-      await db.collection('orders').doc(order.id).update({ checkoutUrl: url });
-      order = { ...order, checkoutUrl: url };
-
-      // Notifica imediatamente que um novo pedido Pix/Cartão foi gerado (e-mail + push exclusivo do admin)
-      const deps = makeDeps();
-      await Promise.all([
-        (async () => {
-          if (await deps.claim(order.id, 'created_email').catch(() => false)) {
-            const mailRes = await deps.sendEmail(order).catch((err) => {
-              console.error('place-order email criado erro:', err);
-              return { ok: false };
-            });
-            if (!mailRes?.ok) {
-              await deps.release(order.id, 'created_email').catch(() => {});
-              console.error('place-order email criado falhou');
-            }
-          }
-        })(),
-        (async () => {
-          if (await deps.claim(order.id, 'created_admin_push').catch(() => false)) {
-            const pushRes = await sendAdminNewOrderPush(order, { event: 'created' }).catch((err) => {
-              console.error('place-order admin push criado erro:', err);
-              return { ok: false };
-            });
-            if (!pushRes?.ok) {
-              await deps.release(order.id, 'created_admin_push').catch(() => {});
-            }
-          }
-        })(),
-      ]);
+      if (!HANDLE) {
+        const noHandle = new Error('sem_handle');
+        noHandle.definitive = true;
+        throw noHandle;
+      }
+      url = await createCheckoutLink(order, origin);
     } catch (err) {
       console.error('link de pagamento', err instanceof Error ? err.message : err);
-      await releaseOrder(db, order.id, 'link_failed').catch((e) =>
-        console.error('devolver estoque', e)
-      );
+      // D8: replay ou falha ambígua nunca cancela pedido que pode ter link
+      // pagável; o pedido expira sozinho se ninguém pagar. Só a primeira
+      // criação com recusa definitiva libera estoque/cupom na hora.
+      if (shouldCancelAfterLinkFailure({ isReplay, order, error: err })) {
+        await releaseOrder(db, order.id, 'link_failed').catch((e) =>
+          console.error('devolver estoque', e)
+        );
+        return res.status(502).json({
+          error: 'Não foi possível gerar o pagamento. Tente novamente.',
+          code: 'payment_link',
+        });
+      }
+      await db
+        .collection('orders')
+        .doc(order.id)
+        .update({
+          checkoutLinkState: order.checkoutUrl ? 'created' : 'pending',
+          checkoutLinkUpdatedAt: Date.now(),
+        })
+        .catch(() => {});
       return res.status(502).json({
-        error: 'Não foi possível gerar o pagamento. Tente novamente.',
-        code: 'payment_link',
+        error:
+          'Não foi possível gerar o pagamento agora. Tente de novo com o mesmo pedido; se já pagou, confira em Meus Pedidos.',
+        code: 'payment_link_retry',
+        order: publicOrder(order),
       });
+    }
+
+    order = { ...order, checkoutUrl: url, checkoutLinkState: 'created' };
+    // Persistir o link é best-effort: se falhar, o link continua pagável e o
+    // webhook confirma pelo order_nsu — nunca cancelar por isso (D8).
+    await db
+      .collection('orders')
+      .doc(order.id)
+      .update({ checkoutUrl: url, checkoutLinkState: 'created', checkoutLinkUpdatedAt: Date.now() })
+      .catch((err) => console.error('place-order salvar checkoutUrl', err?.message || err));
+
+    // Aviso de pedido online criado (e-mail + push admin) com claim por
+    // canal e cota global de alertas (S2): o e-mail consome o canal 'order'
+    // aqui; o push consome dentro de sendAdminNewOrderPush. Sem cota,
+    // libera o claim e o pedido segue normalmente.
+    const deps = makeDeps();
+    const claimed = [];
+    if (await deps.claim(order.id, 'created_email').catch(() => false)) claimed.push('created_email');
+    if (await deps.claim(order.id, 'created_admin_push').catch(() => false)) {
+      claimed.push('created_admin_push');
+    }
+    if (claimed.length > 0) {
+      const emailWithinQuota = claimed.includes('created_email')
+        ? await consumeAlertQuota('order').catch(() => false)
+        : true;
+      if (!emailWithinQuota) {
+        await deps.release(order.id, 'created_email').catch(() => {});
+        console.error('place-order aviso criado sem cota global de alertas');
+      }
+      await Promise.all([
+        claimed.includes('created_email') && emailWithinQuota
+          ? deps
+              .sendEmail(order)
+              .then(async (mailRes) => {
+                if (!mailRes?.ok) await deps.release(order.id, 'created_email').catch(() => {});
+              })
+              .catch(async (err) => {
+                console.error('place-order email criado erro:', err);
+                await deps.release(order.id, 'created_email').catch(() => {});
+              })
+          : Promise.resolve(),
+        claimed.includes('created_admin_push')
+          ? sendAdminNewOrderPush(order, { event: 'created' })
+              .then(async (pushRes) => {
+                if (!pushRes?.ok) {
+                  await deps.release(order.id, 'created_admin_push').catch(() => {});
+                }
+              })
+              .catch(async (err) => {
+                console.error('place-order admin push criado erro:', err);
+                await deps.release(order.id, 'created_admin_push').catch(() => {});
+              })
+          : Promise.resolve(),
+      ]);
     }
     if (!isReplay) await notifyLowStock(db, order);
     return res.status(200).json({ order: publicOrder(order) });

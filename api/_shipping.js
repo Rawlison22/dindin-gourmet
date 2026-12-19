@@ -1,6 +1,11 @@
-// Cálculo e conferência de frete no servidor a partir do Condomínio Bosque Tropical, Rua Rosa Mística, 33
-const ORIGIN_CEP = '58066126';
-const ORIGIN_ADDRESS = 'Rua Rosa Mística, 33, Muçumagro, João Pessoa - PB, 58066-126, Brasil';
+// Cálculo e conferência de frete no servidor a partir do Condomínio Bosque
+// Tropical, Rua Rosa Mística, 33. Origem FIXA em coordenadas (N6): nunca é
+// geocodificada por cotação. Frete grátis até 1 km só na entrega agendada;
+// Flash sempre cobra no mínimo R$ 5 (ver shippingPricing).
+import crypto from 'node:crypto';
+import { getApps } from 'firebase-admin/app';
+import { getFirestore } from 'firebase-admin/firestore';
+
 const ORIGIN_COORDS = { lat: -7.2150118, lon: -34.8373835 };
 
 const FREE_RADIUS_KM = 1;
@@ -16,11 +21,12 @@ const MAX_REGION_DISTANCE_KM = 150;
 // silencioso de frete). Quem estiver fora pode escolher retirada.
 export const MAX_DELIVERY_DISTANCE_KM = 30;
 
-// Cache curto (5 min) por CEP + número para economizar chamadas da API do Maps
-const CACHE_TTL_MS = 5 * 60 * 1000;
+// Cache por CEP + número: memória da instância (10 min) + compartilhado no
+// Firestore (shipping_cache, 10 min, só Admin SDK) quando o app Firebase já
+// está inicializado — instâncias diferentes não repetem as chamadas pagas.
+const CACHE_TTL_MS = 10 * 60 * 1000;
 const CACHE_MAX_ENTRIES = 300;
 const shippingCache = new Map();
-let cachedOriginCoords = null;
 
 export const NIGHT_DELIVERY_SLOTS = ['19:00', '19:30', '20:00', '20:30', '21:00', '21:30', '22:00'];
 
@@ -108,379 +114,384 @@ function isWithinRegion(lat, lon) {
   return haversineKm(ORIGIN_COORDS.lat, ORIGIN_COORDS.lon, lat, lon) <= MAX_REGION_DISTANCE_KM;
 }
 
+// ---------- Orçamento de chamadas externas + validação de geocodificação (N6) ----------
+// Uma cotação faz no máximo MAX_EXTERNAL_CALLS requisições externas (CEP,
+// geocodificação e rota somados). Origem é fixa (ORIGIN_COORDS), nunca
+// geocodificada. Todo provedor precisa confirmar cidade/UF/CEP e rua em
+// nível de rua/número: centroide de bairro/cidade ou rua homônima de outra
+// cidade é recusado com erro claro, nunca vira frete silenciosamente errado.
+export const MAX_EXTERNAL_CALLS_PER_QUOTE = 7;
+
+export function createExternalBudget(limit = MAX_EXTERNAL_CALLS_PER_QUOTE) {
+  return {
+    limit,
+    used: 0,
+    consume() {
+      if (this.used >= this.limit) return false;
+      this.used += 1;
+      return true;
+    },
+    get remaining() {
+      return Math.max(0, this.limit - this.used);
+    },
+  };
+}
+
+export function normalizePlaceText(value) {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+const STREET_PREFIX_RE =
+  /^(rua|avenida|av|travessa|alameda|estrada|rodovia|praca|largo|beco|via)\s+/;
+
+function streetTokens(value) {
+  return normalizePlaceText(value)
+    .replace(STREET_PREFIX_RE, '')
+    .split(' ')
+    .filter((t) => t.length > 2);
+}
+
+// Rua confere se a maioria dos tokens significativos esperados aparece no
+// candidato (tolera "Av. Epitácio Pessoa" × "Avenida Presidente Epitácio
+// Pessoa", recusa outra rua qualquer).
+export function streetMatches(expectedStreet, candidateStreet) {
+  const expected = streetTokens(expectedStreet);
+  if (expected.length === 0) return false;
+  const candidate = new Set(streetTokens(candidateStreet));
+  if (candidate.size === 0) return false;
+  const hits = expected.filter((t) => candidate.has(t)).length;
+  return hits >= Math.ceil(expected.length * 0.6) && hits >= 1;
+}
+
+export function cityMatches(expectedCity, candidateCity) {
+  const expected = normalizePlaceText(expectedCity);
+  return Boolean(expected) && expected === normalizePlaceText(candidateCity);
+}
+
+const UF_NAMES = {
+  PB: 'paraiba',
+  RN: 'rio grande do norte',
+  PE: 'pernambuco',
+  CE: 'ceara',
+  AL: 'alagoas',
+};
+
+function ufMatches(expectedUf, candidateUfOrName) {
+  const uf = String(expectedUf || '').trim().toUpperCase();
+  if (!uf) return true;
+  const candidate = normalizePlaceText(candidateUfOrName);
+  if (!candidate) return true;
+  return candidate === uf.toLowerCase() || candidate === UF_NAMES[uf];
+}
+
+function cepMatches(expectedCep, candidateCep) {
+  const expected = String(expectedCep || '').replace(/\D/g, '');
+  const candidate = String(candidateCep || '').replace(/\D/g, '');
+  if (!candidate) return true;
+  if (candidate.length >= 8) return candidate.slice(0, 8) === expected;
+  return expected.startsWith(candidate);
+}
+
+async function fetchJsonWithBudget(url, options, budget, timeoutMs = 4500) {
+  if (budget && !budget.consume()) return { budgetExhausted: true };
+  try {
+    const res = await fetch(url, { ...options, signal: AbortSignal.timeout(timeoutMs) });
+    const data = await res.json().catch(() => null);
+    return { ok: res.ok, status: res.status, data };
+  } catch {
+    return { ok: false, status: 0, data: null };
+  }
+}
+
+const cepCache = new Map();
+const geocodeCache = new Map();
+function cacheGet(map, key) {
+  const entry = map.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    map.delete(key);
+    return null;
+  }
+  return entry.value;
+}
+function cacheSet(map, key, value, ttlMs, maxEntries = 1000) {
+  if (map.size >= maxEntries) map.delete(map.keys().next().value);
+  map.set(key, { value, expiresAt: Date.now() + ttlMs });
+}
+
+async function lookupCep(cleanCep, budget) {
+  const cached = cacheGet(cepCache, cleanCep);
+  if (cached) return cached;
+
+  let result = null;
+  const viaCep = await fetchJsonWithBudget(`https://viacep.com.br/ws/${cleanCep}/json/`, {}, budget);
+  if (viaCep.ok && viaCep.data) {
+    if (viaCep.data.erro) result = { notFound: true };
+    else {
+      result = {
+        street: String(viaCep.data.logradouro || '').trim(),
+        neighborhood: String(viaCep.data.bairro || '').trim(),
+        localidade: String(viaCep.data.localidade || '').trim(),
+        uf: String(viaCep.data.uf || '').trim().toUpperCase(),
+      };
+    }
+  }
+  if (!result && !viaCep.budgetExhausted) {
+    const brasilApi = await fetchJsonWithBudget(
+      `https://brasilapi.com.br/api/cep/v2/${cleanCep}`,
+      {},
+      budget
+    );
+    if (brasilApi.status === 404) result = { notFound: true };
+    else if (brasilApi.ok && brasilApi.data) {
+      result = {
+        street: String(brasilApi.data.street || '').trim(),
+        neighborhood: String(brasilApi.data.neighborhood || '').trim(),
+        localidade: String(brasilApi.data.city || '').trim(),
+        uf: String(brasilApi.data.state || '').trim().toUpperCase(),
+      };
+    }
+  }
+  if (!result) return { unavailable: true };
+  if (result.notFound || result.localidade) {
+    cacheSet(cepCache, cleanCep, result, 24 * 60 * 60 * 1000);
+  }
+  return result;
+}
+
+// Valida um resultado do Google Geocoding contra o endereço oficial do CEP.
+export function validateGoogleGeocodeResult(result, expected) {
+  const loc = result?.geometry?.location;
+  const lat = Number(loc?.lat);
+  const lon = Number(loc?.lng);
+  if (!isWithinRegion(lat, lon)) return null;
+
+  const types = Array.isArray(result?.types) ? result.types : [];
+  const locType = result?.geometry?.location_type || '';
+  const isAddress = types.some((t) => ['street_address', 'premise', 'subpremise'].includes(t));
+  const isRoute = types.includes('route');
+  if (!isAddress && !isRoute) return null;
+  if (locType === 'APPROXIMATE') return null;
+  if (isRoute && !['GEOMETRIC_CENTER', 'RANGE_INTERPOLATED', 'ROOFTOP'].includes(locType)) {
+    return null;
+  }
+
+  const components = Array.isArray(result?.address_components) ? result.address_components : [];
+  const comp = (type) => components.find((c) => Array.isArray(c.types) && c.types.includes(type));
+  const cityComp = comp('locality') || comp('administrative_area_level_2');
+  if (cityComp) {
+    if (!cityMatches(expected.city, cityComp.long_name)) return null;
+  } else if (
+    !normalizePlaceText(result?.formatted_address).includes(normalizePlaceText(expected.city))
+  ) {
+    return null;
+  }
+  const stateComp = comp('administrative_area_level_1');
+  if (stateComp && !ufMatches(expected.uf, stateComp.short_name)) return null;
+  const postalComp = comp('postal_code');
+  if (postalComp && !cepMatches(expected.cep, postalComp.long_name)) return null;
+  const routeComp = comp('route');
+  if (routeComp) {
+    if (!streetMatches(expected.street, routeComp.long_name)) return null;
+  } else if (!streetMatches(expected.street, result?.formatted_address)) {
+    return null;
+  }
+  return { lat, lon, precise: isAddress && locType !== 'GEOMETRIC_CENTER' };
+}
+
+async function geocodeWithGoogleMaps(queryText, expected, budget) {
+  const apiKey = (process.env.GOOGLE_MAPS_API_KEY || '').trim();
+  if (!apiKey || !queryText) return null;
+  const cacheKey = `google:${queryText}`;
+  const cached = cacheGet(geocodeCache, cacheKey);
+  if (cached) return cached;
+
+  const components = `country:BR|postal_code:${formatCep(expected.cep)}`;
+  const url =
+    `https://maps.googleapis.com/maps/api/geocode/json` +
+    `?address=${encodeURIComponent(queryText)}` +
+    `&components=${encodeURIComponent(components)}&region=br&language=pt-BR&key=${encodeURIComponent(apiKey)}`;
+  const { ok, data } = await fetchJsonWithBudget(url, {}, budget);
+  if (!ok || !data) return null;
+  if (data.status && data.status !== 'OK' && data.status !== 'ZERO_RESULTS') {
+    console.warn('[shipping][google-geocode]', data.status);
+    return null;
+  }
+  const results = Array.isArray(data.results) ? data.results : [];
+  for (const result of results) {
+    const validated = validateGoogleGeocodeResult(result, expected);
+    if (validated) {
+      cacheSet(geocodeCache, cacheKey, validated, 6 * 60 * 60 * 1000);
+      return validated;
+    }
+  }
+  return null;
+}
+
+// Valida uma feature do Photon (OSM): só rua/casa, mesma cidade, mesma rua.
+export function validatePhotonFeature(feature, expected) {
+  const coords = feature?.geometry?.coordinates;
+  if (!Array.isArray(coords) || coords.length < 2) return null;
+  const lon = Number(coords[0]);
+  const lat = Number(coords[1]);
+  if (!isWithinRegion(lat, lon)) return null;
+  const props = feature?.properties || {};
+  if (props.countrycode && String(props.countrycode).toUpperCase() !== 'BR') return null;
+  const type = String(props.type || '').toLowerCase();
+  const osmKey = String(props.osm_key || '').toLowerCase();
+  if (!['house', 'street'].includes(type) && !['highway', 'building'].includes(osmKey)) {
+    return null;
+  }
+  if (!cityMatches(expected.city, props.city || props.county)) return null;
+  if (!ufMatches(expected.uf, props.state)) return null;
+  if (!cepMatches(expected.cep, props.postcode)) return null;
+  if (!streetMatches(expected.street, props.street || props.name)) return null;
+  return { lat, lon, precise: type === 'house' };
+}
+
+async function geocodeWithPhoton(queryText, expected, budget) {
+  const cacheKey = `photon:${queryText}`;
+  const cached = cacheGet(geocodeCache, cacheKey);
+  if (cached) return cached;
+  const url =
+    `https://photon.komoot.io/api/?q=${encodeURIComponent(queryText)}` +
+    `&lat=${ORIGIN_COORDS.lat}&lon=${ORIGIN_COORDS.lon}&limit=6`;
+  const { ok, data } = await fetchJsonWithBudget(url, {}, budget);
+  if (!ok || !data) return null;
+  const features = Array.isArray(data.features) ? data.features : [];
+  for (const feature of features) {
+    const validated = validatePhotonFeature(feature, expected);
+    if (validated) {
+      cacheSet(geocodeCache, cacheKey, validated, 6 * 60 * 60 * 1000);
+      return validated;
+    }
+  }
+  return null;
+}
+
+// Valida um item do Nominatim (addressdetails=1): exige rua no endereço,
+// mesma cidade/UF/CEP. Bairro/cidade como resultado é recusado.
+export function validateNominatimItem(item, expected) {
+  const lat = Number(item?.lat);
+  const lon = Number(item?.lon);
+  if (!isWithinRegion(lat, lon)) return null;
+  const address = item?.address || {};
+  if (!address.road) return null;
+  const type = String(item?.type || '').toLowerCase();
+  if (['city', 'town', 'village', 'suburb', 'neighbourhood', 'state', 'county'].includes(type)) {
+    return null;
+  }
+  const city = address.city || address.town || address.municipality || address.village;
+  if (!cityMatches(expected.city, city)) return null;
+  if (!ufMatches(expected.uf, address.state)) return null;
+  if (!cepMatches(expected.cep, address.postcode)) return null;
+  if (!streetMatches(expected.street, address.road)) return null;
+  return { lat, lon, precise: Boolean(address.house_number) };
+}
+
+async function geocodeWithNominatim(queryText, expected, budget) {
+  const cacheKey = `nominatim:${queryText}`;
+  const cached = cacheGet(geocodeCache, cacheKey);
+  if (cached) return cached;
+  const url =
+    `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&countrycodes=br` +
+    `&viewbox=-35.15,-7.45,-34.70,-6.90&bounded=1&limit=5&q=${encodeURIComponent(queryText)}`;
+  const { ok, data } = await fetchJsonWithBudget(
+    url,
+    { headers: { 'User-Agent': 'DindinsGourmetSonhoRealizado/1.0' } },
+    budget
+  );
+  if (!ok || !Array.isArray(data)) return null;
+  for (const item of data) {
+    const validated = validateNominatimItem(item, expected);
+    if (validated) {
+      cacheSet(geocodeCache, cacheKey, validated, 6 * 60 * 60 * 1000);
+      return validated;
+    }
+  }
+  return null;
+}
+
 function parseGoogleDurationSeconds(value) {
   if (typeof value !== 'string') return null;
   const match = value.match(/^(\d+(?:\.\d+)?)s$/);
   return match ? Math.round(Number(match[1])) : null;
 }
 
-async function lookupCep(cleanCep) {
-  try {
-    const res = await fetch(`https://viacep.com.br/ws/${cleanCep}/json/`, {
-      signal: AbortSignal.timeout(4500),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (data?.erro) return { notFound: true };
-      return {
-        street: String(data.logradouro || '').trim(),
-        neighborhood: String(data.bairro || '').trim(),
-        localidade: String(data.localidade || '').trim(),
-        uf: String(data.uf || '').trim(),
-      };
-    }
-  } catch {
-    // tenta fallback abaixo
-  }
-
-  try {
-    const res = await fetch(`https://brasilapi.com.br/api/cep/v2/${cleanCep}`, {
-      signal: AbortSignal.timeout(4500),
-    });
-    if (res.status === 404) return { notFound: true };
-    if (res.ok) {
-      const data = await res.json();
-      return {
-        street: String(data.street || '').trim(),
-        neighborhood: String(data.neighborhood || '').trim(),
-        localidade: String(data.city || '').trim(),
-        uf: String(data.state || '').trim(),
-      };
-    }
-  } catch {
-    // indisponível
-  }
-
-  return { unavailable: true };
-}
-
-function scoreGoogleGeocodeResult(result) {
-  const loc = result?.geometry?.location;
-  if (!loc || !isWithinRegion(Number(loc.lat), Number(loc.lng))) return -1;
-  const locType = result?.geometry?.location_type || '';
-  const types = Array.isArray(result?.types) ? result.types : [];
-  let score = 0;
-  if (locType === 'ROOFTOP') score += 50;
-  else if (locType === 'RANGE_INTERPOLATED') score += 40;
-  else if (locType === 'GEOMETRIC_CENTER') score += 25;
-  else if (locType === 'APPROXIMATE') score += 5;
-
-  if (types.includes('street_address') || types.includes('premise') || types.includes('subpremise')) {
-    score += 30;
-  } else if (types.includes('route')) {
-    score += 20;
-  } else if (types.includes('postal_code')) {
-    score += 10;
-  }
-  if (!result.partial_match) score += 10;
-  return score;
-}
-
-async function geocodeWithGoogleMaps(queryText, postalCodeDigits = '') {
+// Rota Google só entre coordenadas já validadas (nunca geocodifica texto
+// livre dentro da Routes API, onde a precisão não é conferível).
+async function tryGoogleRoutesApi(destCoords, travelMode, budget) {
   const apiKey = (process.env.GOOGLE_MAPS_API_KEY || '').trim();
-  if (!apiKey || !queryText) return null;
-  try {
-    const components = postalCodeDigits
-      ? `&components=${encodeURIComponent(`country:BR|postal_code:${formatCep(postalCodeDigits)}`)}`
-      : '&components=country:BR';
-    const url =
-      `https://maps.googleapis.com/maps/api/geocode/json` +
-      `?address=${encodeURIComponent(queryText)}` +
-      `${components}&region=br&language=pt-BR&key=${encodeURIComponent(apiKey)}`;
-    const res = await fetch(url, { signal: AbortSignal.timeout(4500) });
-    if (!res.ok) return null;
-    const data = await res.json().catch(() => null);
-    if (data?.status && data.status !== 'OK' && data.status !== 'ZERO_RESULTS') {
-      console.warn('[shipping][google-geocode]', data.status, data.error_message || '');
-      return null;
-    }
-    const results = Array.isArray(data?.results) ? data.results : [];
-    let best = null;
-    let bestScore = -1;
-    for (const r of results) {
-      const s = scoreGoogleGeocodeResult(r);
-      if (s > bestScore) {
-        bestScore = s;
-        best = r;
-      }
-    }
-    if (!best || bestScore < 20) return null; // exige nível de rua/número/CEP (recusa centro genérico de bairro)
-    return {
-      lat: Number(best.geometry.location.lat),
-      lon: Number(best.geometry.location.lng),
-      formattedAddress: best.formatted_address || '',
-      precise: bestScore >= 60,
-    };
-  } catch {
-    return null;
-  }
-}
-
-async function getOriginPoint() {
-  if (cachedOriginCoords) return cachedOriginCoords;
-  const fromGoogle = await geocodeWithGoogleMaps(ORIGIN_ADDRESS, ORIGIN_CEP);
-  if (fromGoogle) {
-    cachedOriginCoords = { lat: fromGoogle.lat, lon: fromGoogle.lon };
-    return cachedOriginCoords;
-  }
-  return ORIGIN_COORDS;
-}
-
-function buildWaypoint(point) {
-  if (point && Number.isFinite(point.lat) && Number.isFinite(point.lon)) {
-    return { location: { latLng: { latitude: point.lat, longitude: point.lon } } };
-  }
-  return { address: String(point || '') };
-}
-
-async function tryGoogleRoutesApi(originPoint, destPoint, travelMode) {
-  const apiKey = (process.env.GOOGLE_MAPS_API_KEY || '').trim();
-  if (!apiKey || !destPoint) return null;
-
-  try {
-    const res = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
+  if (!apiKey || !destCoords) return null;
+  const waypoint = (point) => ({
+    location: { latLng: { latitude: point.lat, longitude: point.lon } },
+  });
+  const { ok, status, data } = await fetchJsonWithBudget(
+    'https://routes.googleapis.com/directions/v2:computeRoutes',
+    {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'X-Goog-Api-Key': apiKey,
-        'X-Goog-FieldMask':
-          'routes.distanceMeters,routes.duration,routes.staticDuration,routes.legs.endLocation,geocodingResults',
+        'X-Goog-FieldMask': 'routes.distanceMeters,routes.duration,routes.staticDuration',
       },
       body: JSON.stringify({
-        origin: buildWaypoint(originPoint),
-        destination: buildWaypoint(destPoint),
+        origin: waypoint(ORIGIN_COORDS),
+        destination: waypoint(destCoords),
         travelMode,
         routingPreference: 'TRAFFIC_AWARE',
         languageCode: 'pt-BR',
         regionCode: 'BR',
       }),
-      signal: AbortSignal.timeout(5000),
-    });
-    if (!res.ok) {
-      const errData = await res.json().catch(() => null);
-      console.warn(`[shipping][google-routes:${travelMode}]`, res.status, errData?.error?.message || '');
-      return null;
-    }
-    const data = await res.json().catch(() => null);
-    const route = data?.routes?.[0];
-    if (!route || !Number.isFinite(route.distanceMeters)) return null;
+    },
+    budget,
+    5000
+  );
+  if (!ok || !data) {
+    if (status) console.warn(`[shipping][google-routes:${travelMode}]`, status);
+    return null;
+  }
+  const route = data?.routes?.[0];
+  if (!route || !Number.isFinite(route.distanceMeters)) return null;
+  const durationSec = parseGoogleDurationSeconds(route.duration);
+  const staticDurationSec = parseGoogleDurationSeconds(route.staticDuration) ?? durationSec;
+  return {
+    distanceKm: Number((route.distanceMeters / 1000).toFixed(3)),
+    durationSec,
+    staticDurationSec,
+    travelModeUsed: travelMode,
+    destCoords,
+  };
+}
 
-    // Se a geocodificação interna da Routes API caiu num conjunto/bairro genérico ao enviar texto, descarta para tentar coordenada exata da rua
-    const destGeo = data?.geocodingResults?.destination;
-    const destTypes = Array.isArray(destGeo?.type) ? destGeo.type : [];
-    const isWaypointAddress = typeof destPoint === 'string';
-    if (
-      isWaypointAddress &&
-      destTypes.length > 0 &&
-      !destTypes.some((t) =>
-        ['street_address', 'premise', 'subpremise', 'route', 'intersection', 'postal_code'].includes(t)
-      )
-    ) {
-      console.warn('[shipping][google-routes] destino genérico:', destTypes.join(','));
-      return null;
-    }
-
-    const endLatLng = route?.legs?.[0]?.endLocation?.latLng;
-    const durationSec = parseGoogleDurationSeconds(route.duration);
-    const staticDurationSec = parseGoogleDurationSeconds(route.staticDuration) ?? durationSec;
+async function drivingRouteFallback(destLat, destLon, budget) {
+  const { ok, data } = await fetchJsonWithBudget(
+    `https://router.project-osrm.org/route/v1/driving/${ORIGIN_COORDS.lon},${ORIGIN_COORDS.lat};${destLon},${destLat}?overview=false`,
+    {},
+    budget,
+    5000
+  );
+  if (ok && data?.routes?.length > 0 && Number.isFinite(data.routes[0].distance)) {
+    const durationSec = Number.isFinite(data.routes[0].duration)
+      ? Math.round(data.routes[0].duration)
+      : null;
     return {
-      distanceKm: Number((route.distanceMeters / 1000).toFixed(1)),
+      distanceKm: Number((data.routes[0].distance / 1000).toFixed(3)),
       durationSec,
-      staticDurationSec,
-      travelModeUsed: travelMode,
-      destCoords:
-        Number.isFinite(endLatLng?.latitude) && Number.isFinite(endLatLng?.longitude)
-          ? { lat: Number(endLatLng.latitude), lon: Number(endLatLng.longitude) }
-          : null,
+      staticDurationSec: durationSec,
+      travelModeUsed: 'OSRM',
+      destCoords: { lat: destLat, lon: destLon },
     };
-  } catch (err) {
-    console.warn(`[shipping][google-routes:${travelMode}] erro:`, err instanceof Error ? err.message : err);
-    return null;
   }
-}
-
-async function tryGoogleDistanceMatrix(originPoint, destPoint) {
-  const apiKey = (process.env.GOOGLE_MAPS_API_KEY || '').trim();
-  if (!apiKey || !destPoint) return null;
-
-  const originStr =
-    typeof originPoint === 'object' ? `${originPoint.lat},${originPoint.lon}` : String(originPoint);
-  const destStr =
-    typeof destPoint === 'object' ? `${destPoint.lat},${destPoint.lon}` : String(destPoint);
-
-  try {
-    const url =
-      `https://maps.googleapis.com/maps/api/distancematrix/json` +
-      `?origins=${encodeURIComponent(originStr)}` +
-      `&destinations=${encodeURIComponent(destStr)}` +
-      `&mode=driving&departure_time=now&traffic_model=best_guess` +
-      `&language=pt-BR&region=br&key=${encodeURIComponent(apiKey)}`;
-    const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
-    if (!res.ok) return null;
-    const data = await res.json().catch(() => null);
-    const element = data?.rows?.[0]?.elements?.[0];
-    if (element?.status === 'OK' && Number.isFinite(element?.distance?.value)) {
-      const staticDurationSec = Number.isFinite(element?.duration?.value)
-        ? Math.round(element.duration.value)
-        : null;
-      const durationSec = Number.isFinite(element?.duration_in_traffic?.value)
-        ? Math.round(element.duration_in_traffic.value)
-        : staticDurationSec;
-      return {
-        distanceKm: Number((element.distance.value / 1000).toFixed(1)),
-        durationSec,
-        staticDurationSec,
-        travelModeUsed: 'DRIVE',
-      };
-    }
-    if (data?.status && data.status !== 'OK') {
-      console.warn('[shipping][google-distancematrix]', data.status, data.error_message || '');
-    }
-  } catch (err) {
-    console.warn('[shipping][google-distancematrix] erro:', err instanceof Error ? err.message : err);
-  }
-  return null;
-}
-
-async function tryGoogleMapsRouteWithPoint(originPoint, destPoint) {
-  const apiKey = (process.env.GOOGLE_MAPS_API_KEY || '').trim();
-  if (!apiKey || !destPoint) return null;
-
-  const moto = await tryGoogleRoutesApi(originPoint, destPoint, 'TWO_WHEELER');
-  if (moto) return moto;
-
-  const carRoutes = await tryGoogleRoutesApi(originPoint, destPoint, 'DRIVE');
-  if (carRoutes) return carRoutes;
-
-  return tryGoogleDistanceMatrix(originPoint, destPoint);
-}
-
-async function geocodeWithPhoton(queryText, targetCity = '', expectedStreet = '') {
-  try {
-    const url =
-      `https://photon.komoot.io/api/?q=${encodeURIComponent(queryText)}` +
-      `&lat=${ORIGIN_COORDS.lat}&lon=${ORIGIN_COORDS.lon}&limit=6`;
-    const res = await fetch(url, { signal: AbortSignal.timeout(4500) });
-    if (!res.ok) return null;
-    const data = await res.json().catch(() => null);
-    const features = Array.isArray(data?.features) ? data.features : [];
-    const normalizedCity = targetCity.toLowerCase();
-    const streetToken = expectedStreet.toLowerCase().replace(/^(rua|avenida|av\.?|travessa|alameda)\s+/i, '').trim();
-
-    const valid = features.filter((f) => {
-      const coords = f?.geometry?.coordinates;
-      if (!Array.isArray(coords) || coords.length < 2) return false;
-      const lon = Number(coords[0]);
-      const lat = Number(coords[1]);
-      return isWithinRegion(lat, lon);
-    });
-
-    if (valid.length === 0) return null;
-    const streetMatch = streetToken
-      ? valid.find((f) => {
-          const props = f?.properties || {};
-          const name = `${props.name || ''} ${props.street || ''}`.toLowerCase();
-          return name.includes(streetToken);
-        })
-      : null;
-    const cityMatch = normalizedCity
-      ? valid.find((f) => {
-          const props = f?.properties || {};
-          const hay = `${props.city || ''} ${props.county || ''} ${props.state || ''}`.toLowerCase();
-          return hay.includes(normalizedCity) || hay.includes('paraíba');
-        })
-      : null;
-    const picked = streetMatch || cityMatch || valid[0];
-    return {
-      lon: Number(picked.geometry.coordinates[0]),
-      lat: Number(picked.geometry.coordinates[1]),
-    };
-  } catch {
-    return null;
-  }
-}
-
-async function geocodeWithNominatim(queryText) {
-  try {
-    const url =
-      `https://nominatim.openstreetmap.org/search?format=json&countrycodes=br` +
-      `&viewbox=-35.15,-7.45,-34.70,-6.90&bounded=1&limit=3&q=${encodeURIComponent(queryText)}`;
-    const res = await fetch(url, {
-      headers: { 'User-Agent': 'DindinsGourmetSonhoRealizado/1.0' },
-      signal: AbortSignal.timeout(4500),
-    });
-    if (!res.ok) return null;
-    const data = await res.json().catch(() => []);
-    if (!Array.isArray(data)) return null;
-    for (const item of data) {
-      const lat = parseFloat(item.lat);
-      const lon = parseFloat(item.lon);
-      if (isWithinRegion(lat, lon)) {
-        return { lat, lon };
-      }
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
-async function resolveDestCoords({ street, number, neighborhood, localidade, uf, cep }) {
-  const cepFmt = formatCep(cep);
-  const candidates = [];
-  if (street && number) {
-    // Prioriza rua + número + cidade + CEP sem o nome do bairro (evita que bairros como "Valentina de Figueiredo" puxem pro centro do conjunto)
-    candidates.push([`${street}, ${number}`, localidade, uf, cepFmt, 'Brasil'].filter(Boolean).join(', '));
-    candidates.push([`${street}, ${number}`, neighborhood, localidade, uf, cepFmt, 'Brasil'].filter(Boolean).join(', '));
-  }
-  if (street) {
-    candidates.push([street, localidade, uf, cepFmt, 'Brasil'].filter(Boolean).join(', '));
-    candidates.push([street, neighborhood, localidade, uf, 'Brasil'].filter(Boolean).join(', '));
-  }
-  if (neighborhood) {
-    candidates.push([neighborhood, localidade, uf, 'Brasil'].filter(Boolean).join(', '));
-  }
-
-  const seen = new Set();
-  for (const q of candidates) {
-    if (!q || seen.has(q)) continue;
-    seen.add(q);
-
-    const fromGoogle = await geocodeWithGoogleMaps(q, cep);
-    if (fromGoogle) return fromGoogle;
-
-    const fromPhoton = await geocodeWithPhoton(q, localidade, street);
-    if (fromPhoton) return fromPhoton;
-
-    const fromNominatim = await geocodeWithNominatim(q);
-    if (fromNominatim) return fromNominatim;
-  }
-  return null;
-}
-
-async function drivingRouteFallback(originPoint, destLat, destLon) {
-  try {
-    const routeRes = await fetch(
-      `https://router.project-osrm.org/route/v1/driving/${originPoint.lon},${originPoint.lat};${destLon},${destLat}?overview=false`,
-      { signal: AbortSignal.timeout(5000) }
-    );
-    const routeData = await routeRes.json().catch(() => ({}));
-    if (routeData?.routes?.length > 0 && Number.isFinite(routeData.routes[0].distance)) {
-      const durationSec = Number.isFinite(routeData.routes[0].duration)
-        ? Math.round(routeData.routes[0].duration)
-        : null;
-      return {
-        distanceKm: Number((routeData.routes[0].distance / 1000).toFixed(1)),
-        durationSec,
-        staticDurationSec: durationSec,
-        travelModeUsed: 'OSRM',
-        destCoords: { lat: destLat, lon: destLon },
-      };
-    }
-  } catch {
-    // fallback para Haversine corrigido abaixo
-  }
-  const km = Number((haversineKm(originPoint.lat, originPoint.lon, destLat, destLon) * 1.25).toFixed(1));
+  const km = Number(
+    (haversineKm(ORIGIN_COORDS.lat, ORIGIN_COORDS.lon, destLat, destLon) * 1.25).toFixed(3)
+  );
   return {
     distanceKm: km,
     durationSec: null,
@@ -489,6 +500,7 @@ async function drivingRouteFallback(originPoint, destLat, destLon) {
     destCoords: { lat: destLat, lon: destLon },
   };
 }
+
 
 // Regra de frete (pura, testável): grátis até 1 km SÓ na entrega agendada;
 // Flash sempre cobra (base de R$ 5 + distância excedente + trânsito).
@@ -554,6 +566,59 @@ function setCachedShipping(cacheKey, value) {
   shippingCache.set(cacheKey, { value, expiresAt: Date.now() + CACHE_TTL_MS });
 }
 
+// Cache compartilhado oportunista: usa o app Firebase já inicializado por
+// _lib (importar _lib aqui criaria ciclo). Sem app/erro, só o cache local.
+function sharedCacheRef(cacheKey) {
+  try {
+    const apps = getApps();
+    if (!apps.length) return null;
+    const docId = crypto.createHash('sha256').update(cacheKey).digest('hex');
+    return getFirestore(apps[0]).collection('shipping_cache').doc(docId);
+  } catch {
+    return null;
+  }
+}
+
+function validCachedRoute(value) {
+  return Boolean(
+    value &&
+      value.base &&
+      value.route &&
+      Number.isFinite(Number(value.route.distanceKm)) &&
+      typeof value.base.street === 'string' &&
+      typeof value.base.city === 'string'
+  );
+}
+
+async function getSharedCachedShipping(cacheKey) {
+  const ref = sharedCacheRef(cacheKey);
+  if (!ref) return null;
+  try {
+    const snap = await ref.get();
+    if (!snap.exists) return null;
+    const data = snap.data() || {};
+    if (!validCachedRoute(data) || Date.now() > Number(data.expiresAtMs || 0)) return null;
+    return { base: data.base, route: data.route };
+  } catch {
+    return null;
+  }
+}
+
+async function setSharedCachedShipping(cacheKey, value) {
+  const ref = sharedCacheRef(cacheKey);
+  if (!ref || !validCachedRoute(value)) return;
+  try {
+    await ref.set({
+      base: value.base,
+      route: value.route,
+      expiresAtMs: Date.now() + CACHE_TTL_MS,
+      expireAt: new Date(Date.now() + 60 * 60 * 1000), // p/ política TTL
+    });
+  } catch {
+    // cache é otimização, nunca bloqueia a cotação
+  }
+}
+
 function outOfAreaResult() {
   return {
     ok: false,
@@ -569,13 +634,8 @@ export async function calculateShippingOnServer(input) {
   const deliveryMode = opts.deliveryMode === 'scheduled' ? 'scheduled' : 'flash';
 
   if (cleanCep.length !== 8) {
-    return {
-      ok: false,
-      error: 'invalid_cep',
-      message: 'CEP inválido. Digite os 8 números.',
-    };
+    return { ok: false, error: 'invalid_cep', message: 'CEP inválido. Digite os 8 números.' };
   }
-
   if (!houseNumber) {
     return {
       ok: false,
@@ -589,21 +649,28 @@ export async function calculateShippingOnServer(input) {
   const cacheKey = [
     cleanCep,
     houseNumber.toLowerCase(),
-    declaredStreet.toLowerCase(),
-    declaredNeighborhood.toLowerCase(),
+    normalizePlaceText(declaredStreet),
+    normalizePlaceText(declaredNeighborhood),
   ].join(':');
-  const cachedRoute = getCachedShipping(cacheKey);
-  if (cachedRoute) {
-    if (cachedRoute.route.distanceKm > MAX_DELIVERY_DISTANCE_KM) return outOfAreaResult();
-    const pricing = buildPricing(cachedRoute.route, deliveryMode);
-    return {
-      ...cachedRoute.base,
-      deliveryMode,
-      ...pricing,
-    };
+
+  const fromCache = (cached) => {
+    if (!cached) return null;
+    if (cached.route.distanceKm > MAX_DELIVERY_DISTANCE_KM) return outOfAreaResult();
+    return { ...cached.base, deliveryMode, ...buildPricing(cached.route, deliveryMode) };
+  };
+  const localHit = fromCache(getCachedShipping(cacheKey));
+  if (localHit) return localHit;
+  const sharedCached = await getSharedCachedShipping(cacheKey);
+  const sharedHit = fromCache(sharedCached);
+  if (sharedHit) {
+    setCachedShipping(cacheKey, sharedCached);
+    return sharedHit;
   }
 
-  const cepData = await lookupCep(cleanCep);
+  // Orçamento duro de chamadas externas desta cotação (N6).
+  const budget = createExternalBudget();
+
+  const cepData = await lookupCep(cleanCep, budget);
   if (cepData?.notFound) {
     return {
       ok: false,
@@ -612,8 +679,6 @@ export async function calculateShippingOnServer(input) {
     };
   }
   if (cepData?.unavailable || !cepData?.localidade) {
-    // Sem resolver o CEP no servidor não dá para confiar no endereço
-    // declarado pelo cliente (bypass de frete A1): pede para tentar de novo.
     return {
       ok: false,
       unavailable: true,
@@ -622,80 +687,53 @@ export async function calculateShippingOnServer(input) {
     };
   }
 
-  // Rua/bairro/cidade oficiais vêm do CEP resolvido no servidor e sobrescrevem
-  // o que o cliente declarou. Só quando o CEP é genérico (sem rua/bairro na
-  // base) usamos o texto do cliente — e é esse mesmo texto que é geocodificado
-  // com restrição do CEP, então frete e endereço gravado continuam casando.
+  // Rua/bairro/cidade oficiais vêm do CEP resolvido no servidor. Só quando o
+  // CEP é genérico (sem rua na base) usamos a rua declarada — e ela precisa
+  // ser confirmada pelo provedor na cidade do CEP (validadores acima).
   const street = cepData.street || declaredStreet;
   const neighborhood = cepData.neighborhood || declaredNeighborhood;
   const localidade = cepData.localidade;
-  const uf = cepData.uf || 'PB';
+  const uf = cepData.uf || '';
   const cepFmt = formatCep(cleanCep);
-  const cityLabel = `${localidade} - ${uf}`;
+  const cityLabel = uf ? `${localidade} - ${uf}` : localidade;
 
-  // Endereço sem bairro primeiro evita que o Google Maps trave no centro genérico do conjunto (ex: Conjunto Valentina Figueiredo I)
-  const exactGoogleQuery = street
-    ? `${street}, ${houseNumber}, ${localidade} - ${uf}, ${cepFmt}, Brasil`
-    : [neighborhood, localidade, uf, cepFmt, 'Brasil'].filter(Boolean).join(', ');
-
-  let routeMetrics;
-  let resolvedOrigin = ORIGIN_COORDS;
-  let finalDestCoords = null;
-
-  // Sem atalho para CEP igual ao da loja: a distância é sempre calculada pelo
-  // endereço real (rua + número), senão CEP da loja + endereço distante no
-  // texto virava frete grátis (A1).
-  {
-    resolvedOrigin = await getOriginPoint();
-
-    // 1. Tenta Google Geocoding (ROOFTOP/RANGE_INTERPOLATED sem nome do bairro para não puxar pro centro do conjunto)
-    const googleExact = await geocodeWithGoogleMaps(exactGoogleQuery, cleanCep);
-    if (googleExact) {
-      finalDestCoords = { lat: googleExact.lat, lon: googleExact.lon };
-      routeMetrics = await tryGoogleMapsRouteWithPoint(resolvedOrigin, finalDestCoords);
-      if (!routeMetrics) {
-        routeMetrics = await drivingRouteFallback(resolvedOrigin, finalDestCoords.lat, finalDestCoords.lon);
-      }
-    } else {
-      // 2. Tenta Routes API v2 com endereço formatado sem bairro (Rua, Nº, Cidade - UF, CEP-xxx); recusa centro genérico de bairro
-      routeMetrics = await tryGoogleMapsRouteWithPoint(resolvedOrigin, exactGoogleQuery);
-      if (routeMetrics?.destCoords) {
-        finalDestCoords = routeMetrics.destCoords;
-      }
-
-      // 3. Se Routes API não resolveu ou caiu em bairro genérico, usa Photon/Nominatim (nível de rua) + Routes/OSRM
-      if (!routeMetrics) {
-        const osmCoords = await resolveDestCoords({
-          street,
-          number: houseNumber,
-          neighborhood,
-          localidade,
-          uf,
-          cep: cleanCep,
-        });
-        if (!osmCoords) {
-          return {
-            ok: false,
-            unavailable: true,
-            error: 'geocode_failed',
-            message:
-              'Não foi possível localizar a distância exata para este endereço no mapa. Confira o CEP e o número ou selecione retirada.',
-          };
-        }
-        finalDestCoords = { lat: osmCoords.lat, lon: osmCoords.lon };
-        routeMetrics = await tryGoogleMapsRouteWithPoint(resolvedOrigin, finalDestCoords);
-        if (!routeMetrics) {
-          routeMetrics = await drivingRouteFallback(resolvedOrigin, finalDestCoords.lat, finalDestCoords.lon);
-        }
-      }
-    }
+  if (!street) {
+    // Sem rua não há cotação precisa: centroide de bairro/cidade geraria
+    // frete errado silencioso. Erro claro em vez disso (N6).
+    return {
+      ok: false,
+      error: 'missing_street',
+      message:
+        'Informe a rua do endereço para calcular o frete (o CEP é genérico). Confira o CEP ou escolha retirada.',
+    };
   }
 
-  const originForUrl = `${resolvedOrigin.lat},${resolvedOrigin.lon}`;
-  const destForUrl = finalDestCoords
-    ? `${finalDestCoords.lat},${finalDestCoords.lon}`
-    : exactGoogleQuery;
-  const mapsUrl = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(originForUrl)}&destination=${encodeURIComponent(destForUrl)}&travelmode=driving`;
+  const expected = { street, city: localidade, uf, cep: cleanCep };
+  const query = `${street}, ${houseNumber}, ${localidade}${uf ? ` - ${uf}` : ''}, ${cepFmt}, Brasil`;
+
+  // Geocodificação validada: Google -> Photon -> Nominatim, dentro do
+  // orçamento. Nenhum fallback aceita bairro/cidade ou outra cidade.
+  const destCoords =
+    (await geocodeWithGoogleMaps(query, expected, budget)) ||
+    (await geocodeWithPhoton(query, expected, budget)) ||
+    (await geocodeWithNominatim(query, expected, budget));
+
+  if (!destCoords) {
+    return {
+      ok: false,
+      unavailable: true,
+      error: 'geocode_failed',
+      message:
+        `Não foi possível confirmar "${street}, ${houseNumber}" em ${cityLabel} no mapa. ` +
+        'Confira CEP, rua e número ou selecione retirada — preferimos não cotar um endereço incerto.',
+    };
+  }
+
+  // Rota entre coordenadas validadas: moto, carro, OSRM, Haversine.
+  const routeMetrics =
+    (await tryGoogleRoutesApi(destCoords, 'TWO_WHEELER', budget)) ||
+    (await tryGoogleRoutesApi(destCoords, 'DRIVE', budget)) ||
+    (await drivingRouteFallback(destCoords.lat, destCoords.lon, budget));
 
   if (!Number.isFinite(routeMetrics?.distanceKm)) {
     return {
@@ -706,10 +744,11 @@ export async function calculateShippingOnServer(input) {
         'Não foi possível localizar a distância exata para este endereço no mapa. Confira o CEP e o número ou selecione retirada.',
     };
   }
-  if (routeMetrics.distanceKm > MAX_DELIVERY_DISTANCE_KM) {
-    setCachedShipping(cacheKey, { base: { ok: false }, route: routeMetrics });
-    return outOfAreaResult();
-  }
+
+  const mapsUrl =
+    `https://www.google.com/maps/dir/?api=1` +
+    `&origin=${encodeURIComponent(`${ORIGIN_COORDS.lat},${ORIGIN_COORDS.lon}`)}` +
+    `&destination=${encodeURIComponent(`${destCoords.lat},${destCoords.lon}`)}&travelmode=driving`;
 
   const base = {
     ok: true,
@@ -721,12 +760,14 @@ export async function calculateShippingOnServer(input) {
     mapsUrl,
   };
 
-  setCachedShipping(cacheKey, { base, route: routeMetrics });
+  if (routeMetrics.distanceKm > MAX_DELIVERY_DISTANCE_KM) {
+    setCachedShipping(cacheKey, { base, route: routeMetrics });
+    await setSharedCachedShipping(cacheKey, { base, route: routeMetrics });
+    return outOfAreaResult();
+  }
 
-  const pricing = buildPricing(routeMetrics, deliveryMode);
-  return {
-    ...base,
-    deliveryMode,
-    ...pricing,
-  };
+  setCachedShipping(cacheKey, { base, route: routeMetrics });
+  await setSharedCachedShipping(cacheKey, { base, route: routeMetrics });
+
+  return { ...base, deliveryMode, ...buildPricing(routeMetrics, deliveryMode) };
 }

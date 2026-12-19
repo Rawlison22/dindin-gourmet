@@ -61,11 +61,28 @@ export function normalizeSearchText(value: string): string {
     .trim();
 }
 
+// Alias de busca (QA ao vivo): quem digita "nutella" acha o produto gravado
+// como "Nutela" (e vice-versa) sem renomear nada no banco.
+const SEARCH_ALIASES: Record<string, string> = { nutella: 'nutela' };
+
+export function canonicalSearchText(value: string): string {
+  return normalizeSearchText(value)
+    .split(/\s+/)
+    .map((term) => SEARCH_ALIASES[term] ?? term)
+    .join(' ');
+}
+
 export function matchesSearch(query: string, ...fields: (string | undefined)[]): boolean {
-  const terms = normalizeSearchText(query).split(/\s+/).filter(Boolean);
+  const terms = canonicalSearchText(query).split(/\s+/).filter(Boolean);
   if (terms.length === 0) return true;
-  const haystack = normalizeSearchText(fields.filter(Boolean).join(' '));
+  const haystack = canonicalSearchText(fields.filter(Boolean).join(' '));
   return terms.every((term) => haystack.includes(term));
+}
+
+// Chave do endereço cotado (sem modalidade): a cotação traz normalFee e
+// flashFee, então trocar Flash <-> Agendada reusa a mesma cotação (F5).
+export function addressQuoteKey(input: Omit<QuoteSnapshotInput, 'deliveryMode'>): string {
+  return quoteSnapshotKey({ ...input, deliveryMode: 'flash' }).split('|').filter((_, i) => i !== 2).join('|');
 }
 
 // WhatsApp brasileiro: DDD válido + 9 dígitos começando com 9 (celular).

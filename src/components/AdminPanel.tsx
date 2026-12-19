@@ -21,7 +21,9 @@ import {
   X,
 } from 'lucide-react';
 import { INITIAL_PRODUCTS } from '../data/mockProducts';
-import { ADMIN_STATUS_BUTTONS, isFinalStatus } from '../orderStatus';
+import { allowedNextStatuses, isFinalStatus, isPaidOrder } from '../orderStatus';
+import { escapeCsvCell, summarizeAccounting } from '../normalize';
+import { parseMoneyBR } from '../services/shippingService';
 import { deleteCoupon, normalizeCouponCode, saveCoupon, toggleCouponActive } from '../services/couponService';
 import {
   INLINE_BUDGET_CHARS,
@@ -133,6 +135,7 @@ const emptyDraft = (): ProductDraft => ({
 interface AdminPanelProps {
   firebaseReady: boolean;
   productsLoading: boolean;
+  productsError?: string;
   products: Product[];
   ordersToShowInAdmin: Order[];
   storeSettings: StoreSettings;
@@ -157,6 +160,7 @@ interface AdminPanelProps {
 export const AdminPanel: React.FC<AdminPanelProps> = ({
   firebaseReady,
   productsLoading,
+  productsError = '',
   products,
   ordersToShowInAdmin,
   storeSettings,
@@ -215,6 +219,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     issues?: string[];
     items?: { productName: string; quantity: number; componentsSummary?: string }[];
     attachmentPreview?: string;
+    hasAttachment?: boolean;
     status: 'pending' | 'approved' | 'hidden';
     createdAt: string;
   }
@@ -236,7 +241,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       });
       const data = await res.json().catch(() => null);
       if (res.ok && Array.isArray(data?.items)) {
-        setModerationItems(data.items as ModerationItem[]);
+        setModerationItems(
+          (data.items as unknown[])
+            .filter(
+              (it): it is Record<string, unknown> =>
+                typeof it === 'object' && it !== null && !Array.isArray(it)
+            )
+            .map((it) => ({
+              id: String(it.id || ''),
+              orderId: typeof it.orderId === 'string' ? it.orderId : undefined,
+              name: String(it.name || 'Cliente'),
+              rating: Number(it.rating) || 0,
+              comment: typeof it.comment === 'string' ? it.comment : undefined,
+              description: typeof it.description === 'string' ? it.description : undefined,
+              issues: Array.isArray(it.issues) ? it.issues.map(String) : undefined,
+              items: Array.isArray(it.items)
+                ? (it.items as ModerationItem['items'])
+                : undefined,
+              attachmentPreview:
+                typeof it.attachmentPreview === 'string' && it.attachmentPreview
+                  ? it.attachmentPreview
+                  : undefined,
+              hasAttachment: it.hasAttachment === true,
+              status: (it.status === 'approved' || it.status === 'hidden'
+                ? it.status
+                : 'pending') as ModerationItem['status'],
+              createdAt: String(it.createdAt || ''),
+            }))
+            .filter((it) => it.id)
+        );
       } else {
         setAdminMessage('Não foi possível carregar a moderação.');
       }
@@ -274,7 +307,66 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setAdminMessage('Não foi possível moderar o item.');
     }
   };
+  const loadAttachment = async (item: ModerationItem) => {
+    try {
+      const token = auth?.currentUser ? await auth.currentUser.getIdToken() : '';
+      const res = await fetch('/api/feedback', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ action: 'admin-attachment', kind: moderationKind, id: item.id }),
+      });
+      const data = (await res.json().catch(() => null)) as { attachmentPreview?: string } | null;
+      if (!res.ok || !data?.attachmentPreview) throw new Error('sem anexo');
+      setModerationItems((prev) =>
+        prev.map((it) => (it.id === item.id ? { ...it, attachmentPreview: data.attachmentPreview } : it))
+      );
+    } catch {
+      setAdminMessage('Não foi possível carregar o anexo.');
+    }
+  };
+
+  const resolveAttention = async (order: Order) => {
+    const refunded = Boolean(order.refundPending);
+    const confirmed = window.confirm(
+      refunded
+        ? `Você já reembolsou o cliente do pedido ${order.id}? Isso limpa o alerta de reembolso pendente.`
+        : `Marcar a divergência do pedido ${order.id} como resolvida? Confira antes o pagamento no InfinitePay.`
+    );
+    if (!confirmed) return;
+    try {
+      const token = auth?.currentUser ? await auth.currentUser.getIdToken() : '';
+      const res = await fetch('/api/place-order', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          action: 'attention-resolve',
+          orderId: order.id,
+          resolution: refunded ? 'refunded' : 'cleared',
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as { error?: string } | null;
+      if (!res.ok) throw new Error(data?.error || 'falha');
+      setAdminMessage(
+        refunded
+          ? `Reembolso do pedido ${order.id} marcado como feito.`
+          : `Divergência do pedido ${order.id} marcada como resolvida.`
+      );
+    } catch (err) {
+      setAdminMessage(
+        err instanceof Error ? `Não foi possível resolver: ${err.message}` : 'Não foi possível resolver.'
+      );
+    }
+  };
+
   const [showAdminFinished, setShowAdminFinished] = useState(false);
+  const [orderFilter, setOrderFilter] = useState<'active' | 'attention'>('active');
+  const [visibleLogCount, setVisibleLogCount] = useState(20);
 
   // Alerta sonoro de novo pedido
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
@@ -343,6 +435,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [couponMinSubtotal, setCouponMinSubtotal] = useState('');
   const [couponMaxUses, setCouponMaxUses] = useState('');
   const [couponOnePerCustomer, setCouponOnePerCustomer] = useState(false);
+  const [couponExpiresAt, setCouponExpiresAt] = useState('');
   const [editingCouponCode, setEditingCouponCode] = useState<string | null>(null);
   const [editingCouponActive, setEditingCouponActive] = useState<boolean>(true);
   const [editingCouponUsedCount, setEditingCouponUsedCount] = useState<number>(0);
@@ -357,6 +450,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const adminActiveOrders = ordersToShowInAdmin.filter((o) => !isFinalStatus(o.status));
   const adminFinishedOrders = ordersToShowInAdmin.filter((o) => isFinalStatus(o.status));
+  // D5: atenção visível mesmo em pedido finalizado/cancelado pago.
+  const attentionOrders = ordersToShowInAdmin.filter(
+    (o) => (o.needsAdminAttention && !o.attentionResolvedAt) || o.refundPending
+  );
 
   const openNewProduct = () => {
     setImageError('');
@@ -494,13 +591,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!productDraft) return;
-    const price = parseFloat(productDraft.price.replace(',', '.'));
+    const price = parseMoneyBR(productDraft.price) ?? NaN;
     if (!productDraft.name.trim() || Number.isNaN(price) || price < 0) {
       setAdminMessage('Informe um nome e um preço válido.');
       return;
     }
     const rawCost = productDraft.costPrice.trim();
-    const parsedCost = rawCost ? parseFloat(rawCost.replace(',', '.')) : undefined;
+    const parsedCost = rawCost ? (parseMoneyBR(rawCost) ?? NaN) : undefined;
     if (rawCost && (Number.isNaN(parsedCost!) || parsedCost! < 0 || parsedCost! > 1000)) {
       setAdminMessage('Informe um custo de produção válido (ou deixe vazio).');
       return;
@@ -743,6 +840,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   const handleSeedProducts = async () => {
+    if (productsLoading || productsError) {
+      setAdminMessage('Aguarde o cardápio carregar sem erro antes de importar (nada foi sobrescrito).');
+      return;
+    }
+    if (products.length > 0) {
+      setAdminMessage('Já existem produtos no cardápio; importação cancelada para não sobrescrever preço/estoque/mídia.');
+      return;
+    }
+    if (
+      !window.confirm(
+        'Importar o cardápio inicial? Isso cadastra os produtos padrão com preço e estoque iniciais. Só faça com a loja vazia.'
+      )
+    ) {
+      return;
+    }
     try {
       await seedProducts();
       const seedItems = INITIAL_PRODUCTS.filter((p) => !isCombo(p) && (p.stock ?? 0) > 0).map(
@@ -767,8 +879,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         if (entry) setStockLogs((prev) => [entry, ...prev]);
       }
       setAdminMessage('Cardápio inicial importado!');
-    } catch {
-      setAdminMessage('Não foi possível importar. Confira o login e as regras do Firestore.');
+    } catch (err) {
+      setAdminMessage(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Não foi possível importar. Confira o login e as regras do Firestore.'
+      );
     }
   };
 
@@ -782,6 +898,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setCouponMinSubtotal('');
     setCouponMaxUses('');
     setCouponOnePerCustomer(false);
+    setCouponExpiresAt('');
   };
 
   const startEditCoupon = (c: Coupon) => {
@@ -796,6 +913,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setCouponMinSubtotal(c.minSubtotal ? String(c.minSubtotal).replace('.', ',') : '');
     setCouponMaxUses(c.maxUses ? String(c.maxUses) : '');
     setCouponOnePerCustomer(Boolean(c.onePerCustomer));
+    setCouponExpiresAt(
+      c.expiresAt ? new Date(c.expiresAt).toLocaleDateString('en-CA', { timeZone: 'America/Fortaleza' }) : ''
+    );
     setAdminMessage('');
     window.setTimeout(() => {
       couponFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -805,7 +925,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const handleSaveCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
     const code = normalizeCouponCode(couponCode);
-    const val = parseFloat(couponValue.replace(',', '.'));
+    const val = parseMoneyBR(couponValue) ?? NaN;
     if (!code) {
       setAdminMessage('Digite o código do cupom (ex: DOCE10).');
       return;
@@ -819,9 +939,37 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       return;
     }
     const minSub = couponMinSubtotal.trim()
-      ? parseFloat(couponMinSubtotal.replace(',', '.'))
+      ? (parseMoneyBR(couponMinSubtotal) ?? NaN)
       : undefined;
-    const maxUses = couponMaxUses.trim() ? Math.floor(Number(couponMaxUses)) : undefined;
+    if (minSub !== undefined && (!Number.isFinite(minSub) || minSub < 0)) {
+      setAdminMessage('Informe um pedido mínimo válido (ex.: 1.000,00) ou deixe vazio.');
+      return;
+    }
+    const maxUsesRaw = couponMaxUses.trim();
+    const maxUses = maxUsesRaw ? Math.floor(Number(maxUsesRaw)) : undefined;
+    if (maxUsesRaw && (!Number.isFinite(maxUses) || (maxUses as number) < 0)) {
+      setAdminMessage('Quantidade de cupons inválida: informe um número inteiro ou deixe vazio.');
+      return;
+    }
+    // N9: vazio ou 0 = ilimitado, só com confirmação explícita.
+    const unlimited = !maxUsesRaw || maxUses === 0;
+    if (
+      unlimited &&
+      !window.confirm(
+        `Salvar o cupom ${code} SEM limite de usos (ilimitado)? Ele valerá até ser pausado/excluído ou vencer.`
+      )
+    ) {
+      return;
+    }
+    const expiresAt = couponExpiresAt
+      ? new Date(`${couponExpiresAt}T23:59:59-03:00`).getTime()
+      : editingCouponCode
+        ? 0
+        : undefined;
+    if (couponExpiresAt && !Number.isFinite(expiresAt)) {
+      setAdminMessage('Validade do cupom inválida.');
+      return;
+    }
 
     const isEdit = Boolean(editingCouponCode);
     setSavingCoupon(true);
@@ -832,7 +980,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           type: couponType,
           value: couponType === 'free_shipping' ? 0 : Math.round(val * 100) / 100,
           minSubtotal: minSub && Number.isFinite(minSub) && minSub > 0 ? minSub : undefined,
-          maxUses: maxUses && Number.isFinite(maxUses) && maxUses > 0 ? maxUses : undefined,
+          maxUses: unlimited ? undefined : maxUses,
+          expiresAt,
           onePerCustomer: couponOnePerCustomer,
           active: isEdit ? editingCouponActive : true,
         },
@@ -886,70 +1035,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     return 0;
   }, [accountingPeriod, nowTs]);
 
-  const financialSummary = useMemo(() => {
-    const ignored = new Set(['Cancelado', 'Expirado', 'Aguardando Pagamento']);
-    const validOrders = ordersToShowInAdmin.filter((o) => {
-      if (ignored.has(o.status)) return false;
-      const ts = Number(o.createdAtTimestamp || 0);
-      return periodCutoff === 0 || ts >= periodCutoff;
-    });
-
-    let grossRevenue = 0;
-    let totalShipping = 0;
-    let totalDiscounts = 0;
-    let totalCost = 0;
-    let ordersWithCost = 0;
-    let pixTotal = 0;
-    let cardTotal = 0;
-    let cashTotal = 0;
-    let unitsSold = 0;
-
-    for (const o of validOrders) {
-      grossRevenue += Number(o.total || 0);
-      totalShipping += Number(o.deliveryFee || 0);
-      totalDiscounts += Number(o.discount || 0);
-      if (o.paymentMethod === 'pix') pixTotal += Number(o.total || 0);
-      else if (o.paymentMethod === 'credit_card') cardTotal += Number(o.total || 0);
-      else if (o.paymentMethod === 'cash') cashTotal += Number(o.total || 0);
-
-      for (const item of o.items || []) {
-        unitsSold += Number(item.quantity || 0);
-      }
-
-      if (typeof o.costSubtotal === 'number' && o.costSubtotal > 0) {
-        totalCost += o.costSubtotal;
-        ordersWithCost++;
-      } else {
-        let inferredCost = 0;
-        for (const item of o.items || []) {
-          const prod = productsWithCost.find((p) => p.id === item.product?.id);
-          const unitCost = Number(item.product?.costPrice ?? prod?.costPrice ?? 0);
-          inferredCost += unitCost * Number(item.quantity || 0);
-        }
-        if (inferredCost > 0) {
-          totalCost += inferredCost;
-          ordersWithCost++;
-        }
-      }
-    }
-
-    const netRevenueExcludingShipping = Math.max(0, grossRevenue - totalShipping);
-    const estimatedProfit = netRevenueExcludingShipping - totalCost;
-
-    return {
-      orderCount: validOrders.length,
-      unitsSold,
-      grossRevenue,
-      totalShipping,
-      totalDiscounts,
-      totalCost,
-      ordersWithCost,
-      estimatedProfit,
-      pixTotal,
-      cardTotal,
-      cashTotal,
-    };
-  }, [ordersToShowInAdmin, periodCutoff, productsWithCost]);
+  // N8: recebido x a receber x em atenção; combo conta componentes.
+  const financialSummary = useMemo(
+    () => summarizeAccounting(ordersToShowInAdmin, productsWithCost, periodCutoff),
+    [ordersToShowInAdmin, periodCutoff, productsWithCost]
+  );
 
   const periodLogs = useMemo(
     () =>
@@ -971,10 +1061,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       : periodLogs.filter((l) => l.direction === stockLogFilter);
 
   const handleExportCsv = () => {
-    const escapeCsv = (v: unknown) => {
-      const s = String(v ?? '').replace(/"/g, '""');
-      return `"${s}"`;
-    };
+    // Sanitiza contra injeção de fórmula (=, +, -, @) e escapa aspas (N8).
+    const escapeCsv = escapeCsvCell;
     const header = [
       'Data',
       'Tipo',
@@ -1018,19 +1106,38 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     return (
       <div
         key={order.id}
-        className="bg-white rounded-3xl p-4 shadow-sm border border-slate-200 space-y-3"
+        className={`bg-white rounded-3xl p-4 shadow-sm border space-y-3 ${
+          order.needsAdminAttention || order.refundPending
+            ? 'border-red-300 ring-1 ring-red-200'
+            : 'border-slate-200'
+        }`}
       >
         <div className="flex justify-between items-start gap-2">
           <div className="min-w-0">
             <h3 className="font-bold text-sm">
               {order.id} — {order.customer.name}
             </h3>
-            {order.needsAdminAttention && (
-              <p className="text-xs font-bold text-red-700 bg-red-50 border border-red-200 rounded-xl px-2 py-1 mt-1">
-                ⚠️ Precisa de atenção: pagamento/estoque divergente
-                {order.attentionReason ? ` (${order.attentionReason})` : ''}. Confira antes de
-                entregar ou estornar.
-              </p>
+            {(order.needsAdminAttention || order.refundPending) && (
+              <div className="text-xs font-bold text-red-700 bg-red-50 border border-red-200 rounded-xl px-2 py-1.5 mt-1 space-y-1">
+                <p>
+                  ⚠️ Precisa de atenção
+                  {order.refundPending ? ': reembolso pendente' : ': pagamento/estoque divergente'}
+                  {order.attentionReason ? ` (${order.attentionReason})` : ''} · Status:{' '}
+                  {order.status} · {isPaidOrder(order) ? 'pago' : 'pagamento não confirmado'} · R${' '}
+                  {order.total.toFixed(2).replace('.', ',')}
+                </p>
+                <p className="font-semibold">
+                  Confira o pagamento no InfinitePay e fale com o cliente antes de entregar ou
+                  estornar. Não entregue um pedido divergente sem conferir.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void resolveAttention(order)}
+                  className="px-3 py-1.5 rounded-full text-xs font-bold bg-red-600 text-white"
+                >
+                  {order.refundPending ? 'Já reembolsei o cliente' : 'Marcar como resolvido'}
+                </button>
+              </div>
             )}
             {order.cashConfirmationPending && order.status === 'Aguardando Pagamento' && (
               <p className="text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-2 py-1 mt-1">
@@ -1102,21 +1209,33 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           ))}
         </div>
 
-        <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-100">
-          {ADMIN_STATUS_BUTTONS.map((status) => (
-            <button
-              key={status}
-              type="button"
-              onClick={() => void onUpdateOrderStatus(order.id, status)}
-              className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${
-                order.status === status
-                  ? 'bg-emerald-500 text-white'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-              }`}
-            >
-              {status}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
+          <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800">
+            {order.status === 'Aguardando Pagamento' &&
+            (order.paymentMethod === 'cash' || order.cashConfirmationPending)
+              ? 'Aguardando confirmação da loja'
+              : order.status}
+          </span>
+          {allowedNextStatuses(order).length === 0 ? (
+            <span className="text-[11px] text-slate-400">Sem ações de status (pedido finalizado).</span>
+          ) : (
+            allowedNextStatuses(order).map((status) => (
+              <button
+                key={status}
+                type="button"
+                onClick={() => void onUpdateOrderStatus(order.id, status)}
+                className={`px-3 py-2 rounded-full text-xs font-semibold transition-all ${
+                  status === 'Cancelado'
+                    ? 'bg-rose-50 text-rose-600 border border-rose-200 hover:bg-rose-100'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                {status === 'Pedido Recebido' && order.status === 'Aguardando Pagamento'
+                  ? 'Confirmar pedido'
+                  : status}
+              </button>
+            ))
+          )}
         </div>
       </div>
     );
@@ -1165,6 +1284,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             }`}
           >
             Pedidos ({ordersToShowInAdmin.length})
+            {attentionOrders.length > 0 && (
+              <span className="ml-1 bg-red-500 text-white text-[10px] font-extrabold px-1.5 py-0.5 rounded-full">
+                ⚠️ {attentionOrders.length}
+              </span>
+            )}
           </button>
           <button
             type="button"
@@ -1418,7 +1542,41 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       {adminSection === 'orders' && (
         <div className="space-y-4 animate-tab-enter">
-          {adminActiveOrders.length === 0 ? (
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setOrderFilter('active')}
+              className={`px-3 py-2 rounded-full text-xs font-bold ${
+                orderFilter === 'active'
+                  ? 'bg-slate-800 text-white'
+                  : 'bg-white text-slate-600 border border-slate-200'
+              }`}
+            >
+              Em andamento ({adminActiveOrders.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setOrderFilter('attention')}
+              className={`px-3 py-2 rounded-full text-xs font-bold ${
+                orderFilter === 'attention'
+                  ? 'bg-red-600 text-white'
+                  : attentionOrders.length > 0
+                    ? 'bg-red-50 text-red-700 border border-red-200'
+                    : 'bg-white text-slate-600 border border-slate-200'
+              }`}
+            >
+              ⚠️ Precisa de atenção ({attentionOrders.length})
+            </button>
+          </div>
+          {orderFilter === 'attention' ? (
+            attentionOrders.length === 0 ? (
+              <p className="text-center text-sm text-slate-500 py-6">
+                Nenhum pedido precisando de atenção. 🎉
+              </p>
+            ) : (
+              attentionOrders.map(renderAdminOrder)
+            )
+          ) : adminActiveOrders.length === 0 ? (
             <p className="text-center text-sm text-slate-500 py-6">
               {ordersToShowInAdmin.length === 0
                 ? 'Nenhum pedido recebido ainda.'
@@ -1428,7 +1586,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             adminActiveOrders.map(renderAdminOrder)
           )}
 
-          {adminFinishedOrders.length > 0 && (
+          {orderFilter === 'active' && adminFinishedOrders.length > 0 && (
             <button
               type="button"
               onClick={() => setShowAdminFinished((v) => !v)}
@@ -1440,7 +1598,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               />
             </button>
           )}
-          {showAdminFinished && adminFinishedOrders.map(renderAdminOrder)}
+          {orderFilter === 'active' && showAdminFinished && adminFinishedOrders.map(renderAdminOrder)}
         </div>
       )}
 
@@ -1535,13 +1693,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <p className="text-sm text-slate-700 whitespace-pre-wrap break-words">
                   {item.comment || item.description || '(sem texto)'}
                 </p>
-                {item.attachmentPreview && (
+                {item.attachmentPreview ? (
                   <img
                     src={item.attachmentPreview}
                     alt="Anexo do relato"
                     className="max-h-48 rounded-2xl border border-slate-100"
                   />
-                )}
+                ) : item.hasAttachment ? (
+                  <button
+                    type="button"
+                    onClick={() => void loadAttachment(item)}
+                    className="px-3 py-1.5 rounded-full text-xs font-bold bg-slate-100 text-slate-700 border border-slate-200"
+                  >
+                    Ver anexo
+                  </button>
+                ) : null}
                 <div className="flex gap-2">
                   {item.status !== 'approved' && (
                     <button
@@ -1639,14 +1805,32 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 placeholder="Pedido mínimo R$ (opcional)"
                 className="bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-sm"
               />
-              <input
-                type="text"
-                inputMode="numeric"
-                value={couponMaxUses}
-                onChange={(e) => setCouponMaxUses(e.target.value.replace(/\D/g, ''))}
-                placeholder="Qtd. cupons disponíveis (total na loja, opcional)"
-                className="bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-sm"
-              />
+              <div className="min-w-0">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={couponMaxUses}
+                  onChange={(e) => setCouponMaxUses(e.target.value.replace(/\D/g, ''))}
+                  placeholder="Qtd. cupons disponíveis (total na loja)"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-sm"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Vazio ou 0 = <strong>ilimitado</strong> (pedimos confirmação ao salvar).
+                </p>
+              </div>
+              <div className="min-w-0">
+                <label htmlFor="coupon-expires" className="block text-[11px] font-bold text-slate-600 mb-1">
+                  Validade do cupom (opcional)
+                </label>
+                <input
+                  id="coupon-expires"
+                  type="date"
+                  value={couponExpiresAt}
+                  onChange={(e) => setCouponExpiresAt(e.target.value)}
+                  className="checkout-date-input w-full min-w-0 max-w-full bg-slate-50 border border-slate-200 rounded-2xl pl-3.5 pr-1 py-2.5 text-sm"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">Vazio = sem validade.</p>
+              </div>
             </div>
             <label className="flex items-start gap-2.5 bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-xs text-slate-700 cursor-pointer">
               <input
@@ -1712,7 +1896,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     {c.minSubtotal ? ` · Mín. R$ ${c.minSubtotal.toFixed(2).replace('.', ',')}` : ''}
                     {c.maxUses
                       ? ` · Restam ${Math.max(0, c.maxUses - (c.usedCount || 0))} de ${c.maxUses} cupons`
-                      : ` · Usos: ${c.usedCount || 0}`}
+                      : ` · Ilimitado · Usos: ${c.usedCount || 0}`}
+                    {c.expiresAt
+                      ? ` · ${c.expiresAt < nowTs ? 'Vencido em' : 'Vale até'} ${new Date(c.expiresAt).toLocaleDateString('pt-BR', { timeZone: 'America/Fortaleza' })}`
+                      : ' · Sem validade'}
                   </p>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -1727,7 +1914,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => void toggleCouponActive(c.code, !c.active)}
+                    onClick={() => {
+                      void toggleCouponActive(c.code, !c.active)
+                        .then(() =>
+                          setAdminMessage(c.active ? `Cupom ${c.code} pausado.` : `Cupom ${c.code} ativado.`)
+                        )
+                        .catch((err) =>
+                          setAdminMessage(
+                            err instanceof Error
+                              ? `Não foi possível alterar o cupom: ${err.message}`
+                              : 'Não foi possível alterar o cupom.'
+                          )
+                        );
+                    }}
                     className="px-3 py-1.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-700"
                   >
                     {c.active ? 'Pausar' : 'Ativar'}
@@ -1735,8 +1934,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      if (editingCouponCode === c.code) resetCouponForm();
-                      void deleteCoupon(c.code);
+                      if (
+                        !window.confirm(
+                          `Excluir o cupom ${c.code}? Pedidos pendentes com ele podem ficar sem o desconto ao concluir.`
+                        )
+                      ) {
+                        return;
+                      }
+                      void deleteCoupon(c.code)
+                        .then(() => {
+                          if (editingCouponCode === c.code) resetCouponForm();
+                          setAdminMessage(`Cupom ${c.code} excluído.`);
+                        })
+                        .catch((err) =>
+                          setAdminMessage(
+                            err instanceof Error
+                              ? `Não foi possível excluir o cupom: ${err.message}`
+                              : 'Não foi possível excluir o cupom.'
+                          )
+                        );
                     }}
                     aria-label="Excluir cupom"
                     className="p-2 rounded-full bg-rose-50 text-rose-600"
@@ -1770,6 +1986,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     onClick={() => {
                       setNowTs(Date.now());
                       setAccountingPeriod(key);
+                      setVisibleLogCount(20);
                     }}
                     className={`px-3 py-1 rounded-full text-xs font-semibold ${
                       accountingPeriod === key
@@ -1794,16 +2011,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-2.5">
-                <p className="text-[11px] font-semibold text-emerald-700">Faturamento Bruto</p>
+                <p className="text-[11px] font-semibold text-emerald-700">Recebido</p>
                 <p className="text-base font-extrabold text-emerald-800">
-                  R$ {financialSummary.grossRevenue.toFixed(2).replace('.', ',')}
+                  R$ {financialSummary.receivedTotal.toFixed(2).replace('.', ',')}
                 </p>
                 <p className="text-[10px] text-emerald-700/80">
-                  {financialSummary.orderCount} pedido(s) · {financialSummary.unitsSold} un.
+                  {financialSummary.receivedCount} pedido(s) pagos/entregues ·{' '}
+                  {financialSummary.unitsSold} un. (combo conta componentes)
+                </p>
+              </div>
+              <div className="bg-amber-50 border border-amber-200 rounded-2xl p-2.5">
+                <p className="text-[11px] font-semibold text-amber-800">A receber</p>
+                <p className="text-base font-extrabold text-amber-900">
+                  R$ {financialSummary.receivableTotal.toFixed(2).replace('.', ',')}
+                </p>
+                <p className="text-[10px] text-amber-700">
+                  {financialSummary.receivableCount} pedido(s) aguardando pagamento/confirmação
+                </p>
+              </div>
+              <div className="bg-red-50 border border-red-200 rounded-2xl p-2.5">
+                <p className="text-[11px] font-semibold text-red-700">Em atenção</p>
+                <p className="text-base font-extrabold text-red-700">
+                  R$ {financialSummary.attentionTotal.toFixed(2).replace('.', ',')}
+                </p>
+                <p className="text-[10px] text-red-600">
+                  {financialSummary.attentionCount} pedido(s) divergente(s)/reembolso — fora do recebido
                 </p>
               </div>
               <div className="bg-blue-50 border border-slate-200 rounded-2xl p-2.5">
-                <p className="text-[11px] font-semibold text-blue-800">Lucro Estimado</p>
+                <p className="text-[11px] font-semibold text-blue-800">Lucro Estimado (s/ recebido)</p>
                 <p className="text-base font-extrabold text-blue-800">
                   R$ {financialSummary.estimatedProfit.toFixed(2).replace('.', ',')}
                 </p>
@@ -1931,7 +2167,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    onClick={() => setStockLogFilter('all')}
+                    onClick={() => { setStockLogFilter('all'); setVisibleLogCount(20); }}
                     className={`px-3 py-1.5 rounded-full text-xs font-semibold ${
                       stockLogFilter === 'all'
                         ? 'bg-slate-800 text-white'
@@ -1942,7 +2178,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setStockLogFilter('in')}
+                    onClick={() => { setStockLogFilter('in'); setVisibleLogCount(20); }}
                     className={`px-3 py-1.5 rounded-full text-xs font-semibold ${
                       stockLogFilter === 'in'
                         ? 'bg-emerald-600 text-white'
@@ -1953,7 +2189,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setStockLogFilter('out')}
+                    onClick={() => { setStockLogFilter('out'); setVisibleLogCount(20); }}
                     className={`px-3 py-1.5 rounded-full text-xs font-semibold ${
                       stockLogFilter === 'out'
                         ? 'bg-rose-600 text-white'
@@ -1972,7 +2208,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   Nenhuma movimentação encontrada para este filtro.
                 </p>
               ) : (
-                filteredStockLogs.map((log) => {
+                filteredStockLogs.slice(0, visibleLogCount).map((log) => {
                   const isEntry = log.direction === 'in';
                   return (
                     <div
@@ -2060,6 +2296,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </div>
                   );
                 })
+              )}
+              {filteredStockLogs.length > visibleLogCount && (
+                <button
+                  type="button"
+                  onClick={() => setVisibleLogCount((c) => c + 20)}
+                  className="w-full bg-white border border-slate-200 text-slate-700 font-bold py-2.5 rounded-full text-xs"
+                >
+                  Mostrar mais ({filteredStockLogs.length - visibleLogCount} restantes)
+                </button>
               )}
             </>
           )}

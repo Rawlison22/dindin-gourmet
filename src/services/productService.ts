@@ -9,12 +9,14 @@ import {
   onSnapshot,
   setDoc,
   updateDoc,
+  getDocs,
   writeBatch,
 } from 'firebase/firestore';
 import type { Unsubscribe } from 'firebase/firestore';
 import { db } from '../firebase';
 import { INITIAL_PRODUCTS } from '../data/mockProducts';
 import type { Product, ProductComponent } from '../types';
+import { normalizeProducts } from '../normalize';
 
 // Correção A7: o custo (costPrice) NÃO fica mais no documento público do
 // produto (leitura pública no Firestore expunha custo/margem a qualquer um).
@@ -88,10 +90,12 @@ export function subscribeProducts(
   return onSnapshot(
     collection(db, 'products'),
     (snap) => {
-      const list = snap.docs.map((d) => {
-        const { costPrice: _legacyCost, ...rest } = d.data() as Omit<Product, 'id'>;
+      const rawList = snap.docs.map((d) => {
+        const { costPrice: _legacyCost, ...rest } = (d.data() || {}) as Record<string, unknown>;
         return { id: d.id, ...rest };
       });
+      // Produto malformado é descartado/normalizado, não apaga a loja (N1).
+      const list = normalizeProducts(rawList);
       list.sort(
         (a, b) => (a.category ?? '').localeCompare(b.category ?? '', 'pt-BR') || a.name.localeCompare(b.name, 'pt-BR')
       );
@@ -190,6 +194,20 @@ export async function deleteProduct(id: string): Promise<void> {
 
 export async function seedProducts(): Promise<void> {
   if (!db) throw new Error('Firebase não configurado');
+  // N9: importar nunca sobrescreve cardápio existente nem roda se a leitura
+  // falhou — só importa com a coleção comprovadamente vazia.
+  let existing;
+  try {
+    existing = await getDocs(collection(db, 'products'));
+  } catch {
+    throw new Error('Não foi possível ler o cardápio atual; importação cancelada para não sobrescrever nada.');
+  }
+  if (!existing.empty) {
+    throw new Error('Já existem produtos no cardápio; a importação inicial foi cancelada para não sobrescrever preço/estoque.');
+  }
+  if (INITIAL_PRODUCTS.length === 0) {
+    throw new Error('Cardápio inicial vazio; nada foi importado.');
+  }
   const batch = writeBatch(db);
   for (const { id, ...rest } of INITIAL_PRODUCTS) {
     batch.set(doc(db, 'products', id), toPublicData({ ...rest, stock: rest.stock ?? 0 }));

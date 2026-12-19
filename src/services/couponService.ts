@@ -1,16 +1,13 @@
 import {
   collection,
-  deleteDoc,
   deleteField,
   doc,
-  getDoc,
-  getDocs,
   onSnapshot,
   runTransaction,
   updateDoc,
 } from 'firebase/firestore';
 import type { Unsubscribe } from 'firebase/firestore';
-import { db } from '../firebase';
+import { auth, db } from '../firebase';
 import type { Coupon } from '../types';
 
 // Correção A6 (lado admin):
@@ -22,7 +19,22 @@ import type { Coupon } from '../types';
 //   existir, nada é alterado.
 
 const COLLECTION = 'coupons';
-const MAX_USAGES_TO_MIGRATE = 200; // limite de escritas da transação
+
+// Renomear/excluir passa pelo servidor (D7): bloqueia com pedido pendente
+// em vez de orfanar o uso do cupom.
+async function couponAdminApi(body: Record<string, unknown>): Promise<void> {
+  const token = auth?.currentUser ? await auth.currentUser.getIdToken() : '';
+  const res = await fetch('/api/place-order', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+  const data = (await res.json().catch(() => null)) as { error?: string } | null;
+  if (!res.ok) throw new Error(data?.error || 'Não foi possível concluir a ação no cupom.');
+}
 
 export const normalizeCouponCode = (raw: string): string =>
   raw.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 24);
@@ -43,8 +55,12 @@ export function subscribeCoupons(
           const data = d.data() || {};
           return {
             code: d.id,
-            type: (data.type || 'percent') as Coupon['type'],
-            value: Number(data.value || 0),
+            type: (['percent', 'fixed', 'free_shipping', 'shipping_percent', 'shipping_fixed'].includes(
+              data.type
+            )
+              ? data.type
+              : 'percent') as Coupon['type'],
+            value: Number.isFinite(Number(data.value)) ? Math.max(0, Number(data.value)) : 0,
             minSubtotal: data.minSubtotal ? Number(data.minSubtotal) : undefined,
             maxUses: data.maxUses ? Number(data.maxUses) : undefined,
             onePerCustomer: Boolean(data.onePerCustomer),
@@ -134,65 +150,31 @@ export async function saveCoupon(
     return;
   }
 
-  // Renomear: transação migrando documento + usages. O SDK web não lê query
-  // dentro da transação, então os usages são pré-lidos e reconferidos um a
-  // um dentro dela; se o cupom for usado no meio (usedCount muda), aborta.
-  const sourceRef = doc(firestore, COLLECTION, prevCode);
-  const [sourcePreSnap, usagesSnap] = await Promise.all([
-    getDoc(sourceRef),
-    getDocs(collection(firestore, COLLECTION, prevCode, 'usages')),
-  ]);
-  if (!sourcePreSnap.exists()) {
-    throw new Error(`Cupom ${prevCode} não encontrado. Recarregue a lista e tente de novo.`);
-  }
-  if (usagesSnap.size > MAX_USAGES_TO_MIGRATE) {
-    throw new Error(
-      `Cupom com muitos usos (${usagesSnap.size}) para renomear com segurança. Crie um cupom novo em vez de renomear.`
-    );
-  }
-  const preUsedCount = Math.max(0, Number(sourcePreSnap.data()?.usedCount || 0));
-  const usageRefs = usagesSnap.docs.map((d) => d.ref);
-
+  // Renomear pelo servidor (guardado: bloqueia com pedido pendente e migra
+  // usages/usedCount); depois grava os campos editados no código novo.
+  await couponAdminApi({ action: 'coupon-rename', from: prevCode, to: code });
   await runTransaction(firestore, async (tx) => {
-    const [sourceSnap, targetSnap, ...usageSnaps] = await Promise.all([
-      tx.get(sourceRef),
-      tx.get(targetRef),
-      ...usageRefs.map((ref) => tx.get(ref)),
-    ]);
-    if (!sourceSnap.exists()) {
-      throw new Error(`Cupom ${prevCode} não encontrado. Recarregue a lista e tente de novo.`);
+    const existing = await tx.get(targetRef);
+    if (!existing.exists()) {
+      throw new Error(`Cupom renomeado para ${code}, mas não foi encontrado para salvar os campos. Recarregue a lista.`);
     }
-    if (targetSnap.exists()) {
-      throw new Error(`Já existe um cupom com o código ${code}. Escolha outro código para renomear.`);
-    }
-    const source = sourceSnap.data() || {};
-    if (Math.max(0, Number(source.usedCount || 0)) !== preUsedCount) {
-      throw new Error('O cupom foi usado durante a renomeação. Tente renomear novamente.');
-    }
-    const nextExpiresAt = expiresAt === undefined ? source.expiresAt : expiresAt;
-    tx.set(targetRef, {
+    tx.update(targetRef, {
       ...editable,
-      ...(minSubtotal !== undefined ? { minSubtotal } : {}),
-      ...(maxUses !== undefined ? { maxUses } : {}),
-      ...(nextExpiresAt ? { expiresAt: nextExpiresAt } : {}),
-      usedCount: preUsedCount,
-      createdAtTimestamp: Number(source.createdAtTimestamp || 0) || Date.now(),
+      minSubtotal: minSubtotal !== undefined ? minSubtotal : deleteField(),
+      maxUses: maxUses !== undefined ? maxUses : deleteField(),
+      ...(expiresAt === undefined
+        ? {}
+        : expiresAt === null
+          ? { expiresAt: deleteField() }
+          : { expiresAt }),
     });
-    for (const usage of usageSnaps) {
-      if (!usage.exists()) continue;
-      tx.set(doc(firestore, COLLECTION, code, 'usages', usage.id), usage.data());
-      tx.delete(usage.ref);
-    }
-    tx.delete(sourceRef);
   });
 }
-
 export async function toggleCouponActive(code: string, active: boolean): Promise<void> {
   if (!db) throw new Error('Firebase não configurado');
   await updateDoc(doc(db, COLLECTION, code), { active });
 }
 
 export async function deleteCoupon(code: string): Promise<void> {
-  if (!db) throw new Error('Firebase não configurado');
-  await deleteDoc(doc(db, COLLECTION, code));
+  await couponAdminApi({ action: 'coupon-delete', code });
 }

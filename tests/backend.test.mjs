@@ -161,5 +161,11 @@ test('pedido em dinheiro expira se a loja não confirmar', () => {
     { deliveryMode: 'scheduled', scheduledDate: '2026-12-20', scheduledTime: '19:00' },
     now
   );
-  assert.equal(scheduled, Date.parse('2026-12-20T19:00:00-03:00') + 60 * 60 * 1000);
+  // D2: agendado distante NÃO trava estoque por dias: teto de 2h p/ confirmar.
+  assert.equal(scheduled, now + 2 * 60 * 60 * 1000);
+  const soon = cashExpiresAt(
+    { deliveryMode: 'scheduled', scheduledDate: '2026-12-19', scheduledTime: '13:00' },
+    now
+  );
+  assert.equal(soon, Date.parse('2026-12-19T13:00:00-03:00') + 60 * 60 * 1000);
 });

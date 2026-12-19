@@ -7,14 +7,84 @@ service cloud.firestore {
       return request.auth != null && request.auth.uid == 'XhbQOTSNscaDSYZFGeWPs9t8gMv2';
     }
 
-    function validProduct(d) {
+    // URL de imagem da vitrine: https ou data URL raster pequena.
+    // SVG/HTML (conteúdo ativo) nunca entra no documento público (N13).
+    function validImageUrl(u) {
+      return u is string && u.size() <= 1000000
+        && (u == ''
+            || u.matches('https://[^\\s]+')
+            || u.matches('data:image/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+'));
+    }
+
+    function validMediaItem(m) {
+      return m is map
+        && m.keys().hasOnly(['type', 'url'])
+        && m.type in ['image', 'video']
+        && m.url is string && m.url.size() > 0 && m.url.size() <= 200000
+        && (m.url.matches('https://[^\\s]+')
+            || (m.type == 'image'
+                && m.url.matches('data:image/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+')));
+    }
+
+    // Regras não têm loop: valida item a item até o teto da galeria (10).
+    function validMedia(media) {
+      return media is list && media.size() <= 10
+        && (media.size() < 1 || validMediaItem(media[0]))
+        && (media.size() < 2 || validMediaItem(media[1]))
+        && (media.size() < 3 || validMediaItem(media[2]))
+        && (media.size() < 4 || validMediaItem(media[3]))
+        && (media.size() < 5 || validMediaItem(media[4]))
+        && (media.size() < 6 || validMediaItem(media[5]))
+        && (media.size() < 7 || validMediaItem(media[6]))
+        && (media.size() < 8 || validMediaItem(media[7]))
+        && (media.size() < 9 || validMediaItem(media[8]))
+        && (media.size() < 10 || validMediaItem(media[9]));
+    }
+
+    function validComponent(c, productId) {
+      return c is map
+        && c.keys().hasOnly(['productId', 'quantity'])
+        && c.productId is string && c.productId.size() > 0 && c.productId.size() <= 100
+        && c.productId != productId
+        && c.quantity is int && c.quantity >= 1 && c.quantity <= 100;
+    }
+
+    // Componentes de combo validados item a item (teto 20). A existência do
+    // produto componente é conferida pelo servidor ao vender o combo —
+    // get() por componente aqui estouraria o limite de acessos das regras.
+    function validComponents(components, productId) {
+      return components is list && components.size() <= 20
+        && (components.size() < 1 || validComponent(components[0], productId))
+        && (components.size() < 2 || validComponent(components[1], productId))
+        && (components.size() < 3 || validComponent(components[2], productId))
+        && (components.size() < 4 || validComponent(components[3], productId))
+        && (components.size() < 5 || validComponent(components[4], productId))
+        && (components.size() < 6 || validComponent(components[5], productId))
+        && (components.size() < 7 || validComponent(components[6], productId))
+        && (components.size() < 8 || validComponent(components[7], productId))
+        && (components.size() < 9 || validComponent(components[8], productId))
+        && (components.size() < 10 || validComponent(components[9], productId))
+        && (components.size() < 11 || validComponent(components[10], productId))
+        && (components.size() < 12 || validComponent(components[11], productId))
+        && (components.size() < 13 || validComponent(components[12], productId))
+        && (components.size() < 14 || validComponent(components[13], productId))
+        && (components.size() < 15 || validComponent(components[14], productId))
+        && (components.size() < 16 || validComponent(components[15], productId))
+        && (components.size() < 17 || validComponent(components[16], productId))
+        && (components.size() < 18 || validComponent(components[17], productId))
+        && (components.size() < 19 || validComponent(components[18], productId))
+        && (components.size() < 20 || validComponent(components[19], productId));
+    }
+
+    function validProduct(d, productId) {
       return d.keys().hasOnly([
           'name', 'description', 'price', 'costPrice', 'category',
           'image', 'media', 'badge', 'available', 'stock', 'components'
         ])
         && d.name is string && d.name.size() > 0 && d.name.size() <= 80
-        && d.description is string && d.description.size() <= 300
-        && d.price is number && d.price >= 0 && d.price <= 1000
+        && (!('description' in d)
+            || (d.description is string && d.description.size() <= 300))
+        && d.price is number && d.price > 0 && d.price <= 1000
         // A7: custo não pode mais ser GRAVADO no documento público (vai para
         // product_costs). Só tolera o valor legado inalterado, para ajuste de
         // estoque de produto ainda não migrado não quebrar; apagar o campo
@@ -23,13 +93,14 @@ service cloud.firestore {
         && (!('costPrice' in d)
             || (resource != null && 'costPrice' in resource.data
                 && d.costPrice == resource.data.costPrice))
-        && d.category in ['Gourmet', 'Caseiro', 'Combos', 'Adicionais']
-        && d.image is string && d.image.size() <= 1000000
+        && (!('category' in d)
+            || d.category in ['Gourmet', 'Caseiro', 'Combos', 'Adicionais'])
+        && validImageUrl(d.image)
         && d.available is bool
-        && (!('media' in d) || (d.media is list && d.media.size() <= 10))
+        && (!('media' in d) || validMedia(d.media))
         && (!('badge' in d) || (d.badge is string && d.badge.size() <= 30))
-        && (!('stock' in d) || (d.stock is number && d.stock >= 0 && d.stock <= 100000))
-        && (!('components' in d) || (d.components is list && d.components.size() <= 50));
+        && (!('stock' in d) || (d.stock is int && d.stock >= 0 && d.stock <= 100000))
+        && (!('components' in d) || validComponents(d.components, productId));
     }
 
     // Status novos + legados (para pedidos antigos ainda funcionarem)
@@ -49,6 +120,28 @@ service cloud.firestore {
       ];
     }
 
+    // Update de pedido pelo painel: só status e campos de acompanhamento.
+    // Valor, itens, cliente e pagamento são imutáveis pelo cliente admin —
+    // qualquer outra mudança passa pelo servidor (Admin SDK).
+    function validOrderAdminUpdate() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      let d = request.resource.data;
+      return changed.hasOnly([
+          'status', 'deliveredAt', 'statusUpdatedAt', 'needsAdminAttention',
+          'attentionReason', 'refundPending', 'refund_pending', 'adminNote'
+        ])
+        && validStatus(d.status)
+        && (!('deliveredAt' in d) || d.deliveredAt is number)
+        && (!('statusUpdatedAt' in d) || d.statusUpdatedAt is number)
+        && (!('needsAdminAttention' in d) || d.needsAdminAttention is bool)
+        && (!('attentionReason' in d)
+            || (d.attentionReason is string && d.attentionReason.size() <= 200))
+        && (!('refundPending' in d) || d.refundPending is bool)
+        && (!('refund_pending' in d) || d.refund_pending is bool)
+        && (!('adminNote' in d)
+            || (d.adminNote is string && d.adminNote.size() <= 500));
+    }
+
     function validSettings(d) {
       return d.keys().hasOnly(['open', 'closedMessage', 'updatedAt'])
         && d.open is bool
@@ -62,19 +155,20 @@ service cloud.firestore {
           'usedCount', 'active', 'expiresAt', 'createdAtTimestamp'
         ])
         && d.type in ['percent', 'fixed', 'free_shipping', 'shipping_percent', 'shipping_fixed']
-        && d.value is number && d.value >= 0 && d.value <= 100000
+        && d.value is number && d.value >= 0
+        && (d.type in ['percent', 'shipping_percent'] ? d.value <= 100 : d.value <= 100000)
         && d.active is bool
         && d.onePerCustomer is bool
         && (!('minSubtotal' in d) || (d.minSubtotal is number && d.minSubtotal >= 0))
-        && (!('maxUses' in d) || (d.maxUses is number && d.maxUses >= 0))
-        && (!('usedCount' in d) || (d.usedCount is number && d.usedCount >= 0))
+        && (!('maxUses' in d) || (d.maxUses is int && d.maxUses >= 0))
+        && (!('usedCount' in d) || (d.usedCount is int && d.usedCount >= 0))
         && (!('expiresAt' in d) || d.expiresAt is number)
         && (!('createdAtTimestamp' in d) || d.createdAtTimestamp is number);
     }
 
     match /products/{productId} {
       allow read: if true;
-      allow create, update: if isAdmin() && validProduct(request.resource.data);
+      allow create, update: if isAdmin() && validProduct(request.resource.data, productId);
       allow delete: if isAdmin();
     }
 
@@ -85,7 +179,9 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(['costPrice', 'updatedAt'])
         && request.resource.data.costPrice is number
         && request.resource.data.costPrice >= 0
-        && request.resource.data.costPrice <= 1000;
+        && request.resource.data.costPrice <= 1000
+        && (!('updatedAt' in request.resource.data)
+            || request.resource.data.updatedAt is number);
     }
 
     match /orders/{orderId} {
@@ -95,8 +191,8 @@ service cloud.firestore {
       // Pedidos são criados pelo servidor (/api/place-order via Admin SDK)
       allow create: if false;
 
-      // Apenas o Admin atualiza status pelo painel; demais fluxos passam pelo servidor (Admin SDK)
-      allow update: if isAdmin() && validStatus(request.resource.data.status);
+      // Apenas o Admin atualiza status/acompanhamento pelo painel
+      allow update: if isAdmin() && validOrderAdminUpdate();
 
       // Apenas o Admin pode apagar
       allow delete: if isAdmin();
@@ -112,15 +208,18 @@ service cloud.firestore {
     match /coupons/{code} {
       allow read: if isAdmin();
       allow create, update: if isAdmin() && validCoupon(request.resource.data);
-      allow delete: if isAdmin();
+      // Excluir/renomear só pela API guardada (D7: bloqueia com pedido
+      // pendente); o Admin SDK do servidor não passa por estas regras.
+      allow delete: if false;
 
       // Usos "1 por cliente" (servidor grava via Admin SDK; admin migra ao renomear)
       match /usages/{usageId} {
-        allow read, write: if isAdmin();
+        allow read: if isAdmin();
+        allow write: if false;
       }
     }
 
-    // Só backend (Admin SDK) — bloqueado no cliente (inclui stock_logs, via API)
+    // Só backend (Admin SDK) — bloqueado no cliente
     match /alert_limits/{doc} {
       allow read, write: if false;
     }
@@ -131,6 +230,12 @@ service cloud.firestore {
       allow read, write: if false;
     }
     match /push_subscriptions/{doc} {
+      allow read, write: if false;
+    }
+    match /shipping_cache/{doc} {
+      allow read, write: if false;
+    }
+    match /stock_logs/{doc} {
       allow read, write: if false;
     }
     match /feedbacks/{doc} {

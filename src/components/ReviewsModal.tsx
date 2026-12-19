@@ -22,7 +22,6 @@ const STAR_LABELS: Record<number, string> = {
 interface ReviewsModalProps {
   open: boolean;
   onClose: () => void;
-  guestId: string;
   defaultName?: string;
   pendingOrders: Order[];
   products: Product[];
@@ -34,7 +33,6 @@ interface ReviewsModalProps {
 export const ReviewsModal: React.FC<ReviewsModalProps> = ({
   open,
   onClose,
-  guestId,
   defaultName = '',
   pendingOrders,
   products,
@@ -103,7 +101,22 @@ export const ReviewsModal: React.FC<ReviewsModalProps> = ({
         .then((res) => res.json().then((data) => ({ ok: res.ok, data })))
         .then(({ ok, data }) => {
           if (cancelled || !ok || data?.unchanged || !Array.isArray(data.reviews)) return;
-          const nextList = data.reviews as ProductReview[];
+          const nextList = (data.reviews as unknown[])
+            .filter(
+              (r): r is Record<string, unknown> =>
+                typeof r === 'object' && r !== null && !Array.isArray(r)
+            )
+            .map((r) => ({
+              id: String(r.id || ''),
+              orderId: String(r.orderId || ''),
+              name: String(r.name || 'Cliente'),
+              rating: Math.max(1, Math.min(5, Number(r.rating) || 5)),
+              comment: String(r.comment || ''),
+              items: Array.isArray(r.items) ? (r.items as ProductReview['items']) : [],
+              createdAt: String(r.createdAt || ''),
+              createdAtTimestamp: Number(r.createdAtTimestamp) || 0,
+            }))
+            .filter((r) => r.id);
           const nextSig = `${nextList.length}:${nextList[0]?.id ?? ''}:${nextList[0]?.createdAtTimestamp ?? 0}`;
           hasLoadedOnceRef.current = true;
           if (nextSig !== lastSignatureRef.current) {
@@ -132,6 +145,15 @@ export const ReviewsModal: React.FC<ReviewsModalProps> = ({
       window.clearInterval(pollTimer);
     };
   }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -172,12 +194,12 @@ export const ReviewsModal: React.FC<ReviewsModalProps> = ({
     try {
       const res = await fetch('/api/feedback', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'create-review',
           orderId: selectedOrder.id,
-          guestId,
-          name: name.trim(),
+                  name: name.trim(),
           rating,
           comment: comment.trim(),
         }),

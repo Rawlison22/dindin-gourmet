@@ -1,4 +1,5 @@
 import { clean, getDb, readBody, verifyAdmin } from './_lib.js';
+import { isSameSiteRequest } from './_session.js';
 
 const COLLECTION = 'stock_logs';
 const VALID_DIRECTIONS = new Set(['in', 'out']);
@@ -43,6 +44,10 @@ function sanitizeItems(rawItems) {
 }
 
 export default async function handler(req, res) {
+  res.setHeader('Cache-Control', 'no-store');
+  if (req.method === 'POST' && !isSameSiteRequest(req)) {
+    return res.status(403).json({ error: 'Origem não permitida.' });
+  }
   try {
     const isAdmin = await verifyAdmin(req.headers.authorization);
     if (!isAdmin) return res.status(403).json({ error: 'Acesso negado.' });
@@ -51,7 +56,8 @@ export default async function handler(req, res) {
     const col = db.collection(COLLECTION);
 
     if (req.method === 'GET') {
-      const snap = await col.orderBy('createdAtTimestamp', 'desc').limit(200).get();
+      const limit = Math.max(1, Math.min(200, Math.floor(Number(req.query?.limit) || 200)));
+      const snap = await col.orderBy('createdAtTimestamp', 'desc').limit(limit).get();
       const logs = snap.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
       return res.status(200).json({ logs });
     }
