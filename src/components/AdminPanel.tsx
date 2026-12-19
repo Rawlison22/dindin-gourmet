@@ -23,9 +23,9 @@ import { INITIAL_PRODUCTS } from '../data/mockProducts';
 import { ADMIN_STATUS_BUTTONS, isFinalStatus } from '../orderStatus';
 import { deleteCoupon, normalizeCouponCode, saveCoupon, toggleCouponActive } from '../services/couponService';
 import {
-  guessMediaType,
   INLINE_BUDGET_CHARS,
   MAX_GALLERY_ITEMS,
+  processExternalMediaUrl,
   processMediaFile,
   storageReady,
 } from '../services/mediaService';
@@ -355,8 +355,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const handleAddMediaUrl = (forcedType?: ProductMedia['type']) => {
-    if (!productDraft) return;
+  const handleAddMediaUrl = async (forcedType?: ProductMedia['type']) => {
+    if (!productDraft || processingImage) return;
     const url = newMediaUrl.trim();
     if (!url) return;
     setImageError('');
@@ -368,9 +368,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setImageError(`Limite de ${MAX_GALLERY_ITEMS} mídias extras atingido.`);
       return;
     }
-    const type = forcedType ?? guessMediaType(url);
-    setDraft({ media: [...productDraft.media, { type, url }] });
-    setNewMediaUrl('');
+
+    setProcessingImage(true);
+    try {
+      const { media } = await processExternalMediaUrl(url, forcedType);
+      setDraft({ media: [...productDraft.media, media] });
+      setNewMediaUrl('');
+    } catch (err) {
+      setImageError(err instanceof Error ? err.message : 'Não foi possível anexar esse link.');
+    } finally {
+      setProcessingImage(false);
+    }
   };
 
   const handleRemoveExtraMedia = (idx: number) => {
@@ -1918,25 +1926,43 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   />
                 </label>
 
-                <div className="flex gap-1.5">
+                <div className="space-y-1.5">
                   <input
                     type="url"
-                    placeholder="Ou cole link de foto/vídeo (.mp4, https://...)"
+                    placeholder="Ou cole link de foto/vídeo (.mp4, .mov, .webm, https://...)"
                     value={newMediaUrl}
                     onChange={(e) => {
                       setImageError('');
                       setNewMediaUrl(e.target.value);
                     }}
-                    className="flex-1 min-w-0 bg-white border border-slate-200 rounded-xl px-2.5 py-2 text-xs"
+                    className="w-full bg-white border border-slate-200 rounded-xl px-2.5 py-2 text-xs"
                   />
-                  <button
-                    type="button"
-                    onClick={() => handleAddMediaUrl()}
-                    disabled={!newMediaUrl.trim() || productDraft.media.length >= MAX_GALLERY_ITEMS}
-                    className="bg-rose-500 hover:bg-rose-600 disabled:opacity-40 text-white font-bold px-3 py-2 rounded-xl text-xs shrink-0"
-                  >
-                    Anexar
-                  </button>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleAddMediaUrl()}
+                      disabled={
+                        processingImage ||
+                        !newMediaUrl.trim() ||
+                        productDraft.media.length >= MAX_GALLERY_ITEMS
+                      }
+                      className="bg-slate-800 hover:bg-slate-900 disabled:opacity-40 text-white font-bold px-3 py-2 rounded-xl text-xs"
+                    >
+                      {processingImage ? 'Processando...' : 'Anexar link'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleAddMediaUrl('video')}
+                      disabled={
+                        processingImage ||
+                        !newMediaUrl.trim() ||
+                        productDraft.media.length >= MAX_GALLERY_ITEMS
+                      }
+                      className="bg-rose-500 hover:bg-rose-600 disabled:opacity-40 text-white font-bold px-3 py-2 rounded-xl text-xs"
+                    >
+                      {processingImage ? 'Convertendo MP4...' : 'Anexar Vídeo (MP4 sem áudio)'}
+                    </button>
+                  </div>
                 </div>
 
                 {!storageReady && (
@@ -1958,6 +1984,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             muted
                             playsInline
                             preload="metadata"
+                            onVolumeChange={(e) => {
+                              const v = e.currentTarget;
+                              if (!v.muted || v.volume > 0) {
+                                v.muted = true;
+                                v.volume = 0;
+                              }
+                            }}
                             className="w-full h-full object-cover bg-black"
                           />
                         ) : (

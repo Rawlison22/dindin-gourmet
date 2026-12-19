@@ -246,9 +246,40 @@ export function App() {
     };
     window.addEventListener('beforeinstallprompt', onBeforeInstall);
     window.addEventListener('appinstalled', onAppInstalled);
+
+    // No celular/touch: bloqueia menu de contexto, seleção, cópia e arraste ao clicar e segurar (liberado no PC)
+    const isTouchDevice =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(hover: none), (pointer: coarse)').matches;
+    const isEditableTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+    };
+    const blockTouchAction = (e: Event) => {
+      if (!isTouchDevice || isEditableTarget(e.target)) return;
+      e.preventDefault();
+    };
+    const blockDrag = (e: DragEvent) => {
+      if (isTouchDevice) e.preventDefault();
+    };
+    if (isTouchDevice) {
+      document.addEventListener('contextmenu', blockTouchAction);
+      document.addEventListener('selectstart', blockTouchAction);
+      document.addEventListener('copy', blockTouchAction);
+      document.addEventListener('dragstart', blockDrag);
+    }
+
     return () => {
       window.removeEventListener('beforeinstallprompt', onBeforeInstall);
       window.removeEventListener('appinstalled', onAppInstalled);
+      if (isTouchDevice) {
+        document.removeEventListener('contextmenu', blockTouchAction);
+        document.removeEventListener('selectstart', blockTouchAction);
+        document.removeEventListener('copy', blockTouchAction);
+        document.removeEventListener('dragstart', blockDrag);
+      }
     };
   }, [guestId]);
 

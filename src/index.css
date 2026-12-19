@@ -24,6 +24,36 @@ body {
   display: none;
 }
 
+/* No celular/touch: bloqueia copiar, selecionar texto e menu/animação de segurar (mantém liberado no PC) */
+@media (hover: none), (pointer: coarse) {
+  html,
+  body,
+  body *:not(input):not(textarea):not(select):not([contenteditable="true"]) {
+    -webkit-user-select: none !important;
+    user-select: none !important;
+    -webkit-touch-callout: none !important;
+    -webkit-tap-highlight-color: transparent !important;
+    -webkit-user-drag: none !important;
+  }
+
+  input,
+  textarea,
+  select,
+  [contenteditable="true"] {
+    -webkit-user-select: text !important;
+    user-select: text !important;
+    -webkit-touch-callout: default !important;
+  }
+
+  /* Evita efeito/animação de segurar/encolher nos toques longos no celular */
+  button:active,
+  a:active,
+  [role="button"]:active {
+    transform: none !important;
+    transition: none !important;
+  }
+}
+
 /* Respeita área segura no iOS (notch, Dynamic Island e barra inferior) */
 .safe-page {
   min-height: 100dvh;

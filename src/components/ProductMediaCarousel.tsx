@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import type { ProductMedia } from '../types';
 
@@ -10,9 +10,83 @@ interface ProductMediaCarouselProps {
 
 // Galeria deslizável: arraste para a direita/esquerda (ou use as setas) para ver outras fotos e vídeos.
 export function ProductMediaCarousel({ items, alt, dimmed = false }: ProductMediaCarouselProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const indexRef = useRef(0);
   const [index, setIndex] = useState(0);
+
+  const pauseAllVideos = () => {
+    scrollerRef.current?.querySelectorAll('video').forEach((video) => {
+      video.pause();
+    });
+  };
+
+  const syncActiveVideo = (activeIdx: number) => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const canPlay =
+      typeof document !== 'undefined' &&
+      document.visibilityState === 'visible' &&
+      (typeof document.hasFocus !== 'function' || document.hasFocus());
+
+    el.querySelectorAll('video').forEach((video) => {
+      const slideIdx = Number(video.dataset.slideIndex);
+      video.muted = true;
+      video.defaultMuted = true;
+      video.volume = 0;
+      video.loop = true;
+
+      if (canPlay && slideIdx === activeIdx) {
+        void video.play().catch(() => {});
+      } else {
+        video.pause();
+      }
+    });
+  };
+
+  useEffect(() => {
+    indexRef.current = index;
+    syncActiveVideo(index);
+  }, [index, items.length]);
+
+  useEffect(() => {
+    const onFocusOrVisibility = () => {
+      if (document.visibilityState !== 'visible' || (typeof document.hasFocus === 'function' && !document.hasFocus())) {
+        pauseAllVideos();
+      } else {
+        syncActiveVideo(indexRef.current);
+      }
+    };
+    const onBlur = () => pauseAllVideos();
+
+    document.addEventListener('visibilitychange', onFocusOrVisibility);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', onFocusOrVisibility);
+
+    let observer: IntersectionObserver | undefined;
+    if (typeof IntersectionObserver !== 'undefined' && containerRef.current) {
+      observer = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[0];
+          if (entry && !entry.isIntersecting) {
+            pauseAllVideos();
+          } else if (entry?.isIntersecting) {
+            syncActiveVideo(indexRef.current);
+          }
+        },
+        { threshold: 0.25 }
+      );
+      observer.observe(containerRef.current);
+    }
+
+    return () => {
+      document.removeEventListener('visibilitychange', onFocusOrVisibility);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocusOrVisibility);
+      observer?.disconnect();
+      pauseAllVideos();
+    };
+  }, []);
 
   const goTo = (target: number) => {
     const el = scrollerRef.current;
@@ -28,8 +102,6 @@ export function ProductMediaCarousel({ items, alt, dimmed = false }: ProductMedi
     if (current === indexRef.current) return;
     indexRef.current = current;
     setIndex(current);
-    // ao sair de um vídeo, ele pausa
-    el.querySelectorAll('video').forEach((video) => video.pause());
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -46,7 +118,7 @@ export function ProductMediaCarousel({ items, alt, dimmed = false }: ProductMedi
   const onVideo = items[index]?.type === 'video';
 
   return (
-    <div className="relative h-full w-full">
+    <div ref={containerRef} className="relative h-full w-full">
       <div
         ref={scrollerRef}
         onScroll={handleScroll}
@@ -62,10 +134,23 @@ export function ProductMediaCarousel({ items, alt, dimmed = false }: ProductMedi
           >
             {media.type === 'video' ? (
               <video
+                data-slide-index={i}
                 src={media.url}
                 controls
+                controlsList="nodownload noplaybackrate"
+                disablePictureInPicture
+                muted
+                autoPlay={i === index}
+                loop
                 playsInline
-                preload="metadata"
+                preload="auto"
+                onVolumeChange={(e) => {
+                  const v = e.currentTarget;
+                  if (!v.muted || v.volume > 0) {
+                    v.muted = true;
+                    v.volume = 0;
+                  }
+                }}
                 className="h-full w-full bg-black object-contain"
               />
             ) : (

@@ -10,10 +10,204 @@ export const INLINE_BUDGET_CHARS = 850_000;
 
 export const storageReady = Boolean(storage);
 
-const VIDEO_URL_RE = /\.(mp4|webm|ogg|ogv|mov|m4v)(\?.*)?$/i;
+const VIDEO_URL_RE = /\.(mp4|webm|ogg|ogv|mov|m4v|mkv|avi|gifv)(\?.*)?$/i;
+const MP4_URL_RE = /\.mp4(\?.*)?$/i;
 
-export const guessMediaType = (url: string): ProductMedia['type'] =>
-  VIDEO_URL_RE.test(url) ? 'video' : 'image';
+export const guessMediaType = (url: string): ProductMedia['type'] => {
+  if (VIDEO_URL_RE.test(url)) return 'video';
+  if (/\/video\/upload\//i.test(url) || /[?&](type|mime)=video/i.test(url)) return 'video';
+  return 'image';
+};
+
+/**
+ * Normaliza links conhecidos de vídeo para entrega em MP4 de alta qualidade e sem áudio quando suportado pelo provedor.
+ */
+export function normalizeExternalVideoUrl(rawUrl: string): {
+  url: string;
+  isLikelyMp4: boolean;
+} {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return { url: trimmed, isLikelyMp4: false };
+
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+
+    // Imgur .gifv -> .mp4 direto (mesma qualidade, formato MP4)
+    if (/\.gifv$/i.test(parsed.pathname)) {
+      parsed.pathname = parsed.pathname.replace(/\.gifv$/i, '.mp4');
+      return { url: parsed.toString(), isLikelyMp4: true };
+    }
+
+    // Cloudinary: força entrega MP4 (f_mp4), máxima qualidade (q_auto:best) e remove faixa de áudio (ac_none)
+    if (host.includes('res.cloudinary.com') && parsed.pathname.includes('/video/upload/')) {
+      const marker = '/video/upload/';
+      const idx = parsed.pathname.indexOf(marker);
+      const after = parsed.pathname.slice(idx + marker.length);
+      if (!after.startsWith('f_mp4')) {
+        parsed.pathname = `${parsed.pathname.slice(0, idx + marker.length)}f_mp4,q_auto:best,ac_none/${after}`;
+      }
+      parsed.pathname = parsed.pathname.replace(/\.(webm|mov|ogv|ogg|avi|mkv|m4v)$/i, '.mp4');
+      return { url: parsed.toString(), isLikelyMp4: true };
+    }
+
+    // Dropbox: troca dl=0/1 para raw=1 para stream direto do vídeo
+    if (host.includes('dropbox.com')) {
+      parsed.searchParams.delete('dl');
+      parsed.searchParams.set('raw', '1');
+      return {
+        url: parsed.toString(),
+        isLikelyMp4: MP4_URL_RE.test(parsed.pathname),
+      };
+    }
+
+    // Google Drive: link direto de download/stream
+    const driveMatch = parsed.pathname.match(/\/file\/d\/([^/]+)/);
+    if (host.includes('drive.google.com') && driveMatch?.[1]) {
+      return {
+        url: `https://drive.google.com/uc?export=download&id=${driveMatch[1]}`,
+        isLikelyMp4: false,
+      };
+    }
+
+    return {
+      url: parsed.toString(),
+      isLikelyMp4: MP4_URL_RE.test(parsed.pathname) || /mime=video(?:%2F|\/)mp4/i.test(parsed.search),
+    };
+  } catch {
+    return { url: trimmed, isLikelyMp4: MP4_URL_RE.test(trimmed) };
+  }
+}
+
+function supportedMp4RecorderMime(): string | null {
+  if (typeof MediaRecorder === 'undefined') return null;
+  const candidates = [
+    'video/mp4;codecs=avc1.42E01E',
+    'video/mp4;codecs=avc1',
+    'video/mp4',
+  ];
+  return candidates.find((m) => MediaRecorder.isTypeSupported(m)) || null;
+}
+
+/**
+ * Re-encapsula/converte um vídeo (sem áudio e preservando a resolução nativa + alto bitrate) para MP4 no navegador.
+ */
+async function convertVideoSourceToSilentMp4(src: string): Promise<Blob | null> {
+  const mp4Mime = supportedMp4RecorderMime();
+  if (!mp4Mime || typeof document === 'undefined') return null;
+
+  return new Promise((resolve) => {
+    const video = document.createElement('video');
+    video.crossOrigin = 'anonymous';
+    video.muted = true;
+    video.defaultMuted = true;
+    video.volume = 0;
+    video.playsInline = true;
+    video.preload = 'auto';
+
+    let settled = false;
+    let rafId = 0;
+    let recorder: MediaRecorder | null = null;
+    const chunks: BlobPart[] = [];
+
+    const cleanup = () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+    };
+
+    const finish = (blob: Blob | null) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(blob);
+    };
+
+    const timeout = window.setTimeout(() => finish(null), 45_000);
+
+    video.onerror = () => {
+      window.clearTimeout(timeout);
+      finish(null);
+    };
+
+    video.onloadedmetadata = async () => {
+      const width = video.videoWidth || 720;
+      const height = video.videoHeight || 1280;
+      // Limita vídeos muito longos (> 60s) para não travar a interface
+      if (!width || !height || (Number.isFinite(video.duration) && video.duration > 60)) {
+        window.clearTimeout(timeout);
+        finish(null);
+        return;
+      }
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx || typeof canvas.captureStream !== 'function') {
+        window.clearTimeout(timeout);
+        finish(null);
+        return;
+      }
+
+      // Stream apenas com faixa de vídeo (zero áudio) e bitrate alto para manter a qualidade original
+      const stream = canvas.captureStream(30);
+      const targetBitrate = Math.min(10_000_000, Math.max(4_000_000, Math.round(width * height * 5)));
+
+      try {
+        recorder = new MediaRecorder(stream, {
+          mimeType: mp4Mime,
+          videoBitsPerSecond: targetBitrate,
+        });
+      } catch {
+        window.clearTimeout(timeout);
+        finish(null);
+        return;
+      }
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+      recorder.onstop = () => {
+        window.clearTimeout(timeout);
+        const out = new Blob(chunks, { type: 'video/mp4' });
+        finish(out.size > 0 ? out : null);
+      };
+
+      const drawFrame = () => {
+        if (settled) return;
+        try {
+          ctx.drawImage(video, 0, 0, width, height);
+        } catch {
+          // Canvas tainted por CORS do servidor remoto
+          window.clearTimeout(timeout);
+          if (recorder && recorder.state !== 'inactive') recorder.stop();
+          finish(null);
+          return;
+        }
+        if (!video.paused && !video.ended) {
+          rafId = requestAnimationFrame(drawFrame);
+        }
+      };
+
+      video.onended = () => {
+        if (recorder && recorder.state !== 'inactive') recorder.stop();
+      };
+
+      try {
+        recorder.start(250);
+        await video.play();
+        drawFrame();
+      } catch {
+        window.clearTimeout(timeout);
+        finish(null);
+      }
+    };
+
+    video.src = src;
+  });
+}
 
 function loadImage(file: File): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -92,6 +286,46 @@ const videoExt = (file: File): string => {
   return (fromType || fromName || 'mp4').toLowerCase().slice(0, 5);
 };
 
+/**
+ * Processa um link de mídia colado no painel:
+ * - Se for vídeo, normaliza para MP4 (Cloudinary, Imgur, Dropbox) ou converte para MP4 sem áudio quando possível.
+ */
+export async function processExternalMediaUrl(
+  rawUrl: string,
+  forcedType?: ProductMedia['type']
+): Promise<{ media: ProductMedia; convertedToMp4: boolean }> {
+  const detectedType = forcedType ?? guessMediaType(rawUrl);
+  if (detectedType !== 'video') {
+    return { media: { type: 'image', url: rawUrl.trim() }, convertedToMp4: false };
+  }
+
+  const normalized = normalizeExternalVideoUrl(rawUrl);
+  if (normalized.isLikelyMp4) {
+    return {
+      media: { type: 'video', url: normalized.url },
+      convertedToMp4: normalized.url !== rawUrl.trim(),
+    };
+  }
+
+  // Se o link não estiver em MP4 e houver Storage + suporte a gravação MP4 + CORS liberado, converte mantendo qualidade e sem áudio
+  if (storage && supportedMp4RecorderMime()) {
+    const mp4Blob = await convertVideoSourceToSilentMp4(normalized.url);
+    if (mp4Blob && mp4Blob.size <= MAX_VIDEO_BYTES) {
+      try {
+        const uploadedUrl = await uploadToStorage(mp4Blob, 'video/mp4', 'mp4');
+        return { media: { type: 'video', url: uploadedUrl }, convertedToMp4: true };
+      } catch {
+        // fallback para o link normalizado
+      }
+    }
+  }
+
+  return {
+    media: { type: 'video', url: normalized.url },
+    convertedToMp4: false,
+  };
+}
+
 // Converte um arquivo escolhido no aparelho em foto/vídeo da vitrine
 export async function processMediaFile(file: File): Promise<ProductMedia> {
   if (file.type.startsWith('video/')) {
@@ -104,7 +338,21 @@ export async function processMediaFile(file: File): Promise<ProductMedia> {
       throw new Error(`O vídeo "${file.name}" passa de 40 MB. Escolha um vídeo menor.`);
     }
     try {
-      const url = await uploadToStorage(file, file.type || 'video/mp4', videoExt(file));
+      // Se o vídeo do aparelho não for MP4, converte para MP4 preservando a qualidade e removendo o áudio
+      const ext = videoExt(file);
+      if (ext !== 'mp4' && supportedMp4RecorderMime()) {
+        const objectUrl = URL.createObjectURL(file);
+        try {
+          const mp4Blob = await convertVideoSourceToSilentMp4(objectUrl);
+          if (mp4Blob && mp4Blob.size <= MAX_VIDEO_BYTES) {
+            const url = await uploadToStorage(mp4Blob, 'video/mp4', 'mp4');
+            return { type: 'video', url };
+          }
+        } finally {
+          URL.revokeObjectURL(objectUrl);
+        }
+      }
+      const url = await uploadToStorage(file, file.type || 'video/mp4', ext);
       return { type: 'video', url };
     } catch {
       throw new Error(
