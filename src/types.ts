@@ -81,7 +81,12 @@ export interface StoreSettings {
   updatedAt?: number;
 }
 
-export type CouponType = 'percent' | 'fixed' | 'free_shipping';
+export type CouponType =
+  | 'percent'
+  | 'fixed'
+  | 'free_shipping'
+  | 'shipping_percent'
+  | 'shipping_fixed';
 
 export interface Coupon {
   code: string;

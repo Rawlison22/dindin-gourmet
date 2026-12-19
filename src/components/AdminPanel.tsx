@@ -659,7 +659,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setAdminMessage('Informe um valor válido para o desconto.');
       return;
     }
-    if (couponType === 'percent' && val > 100) {
+    if ((couponType === 'percent' || couponType === 'shipping_percent') && val > 100) {
       setAdminMessage('O desconto percentual não pode passar de 100%.');
       return;
     }
@@ -1256,9 +1256,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 onChange={(e) => setCouponType(e.target.value as CouponType)}
                 className="bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-sm"
               >
-                <option value="percent">Desconto em %</option>
-                <option value="fixed">Desconto fixo (R$)</option>
-                <option value="free_shipping">Frete grátis</option>
+                <option value="percent">Desconto em % (nos itens)</option>
+                <option value="fixed">Desconto fixo (R$ no pedido)</option>
+                <option value="shipping_percent">Desconto em % apenas no frete</option>
+                <option value="shipping_fixed">Desconto fixo (R$) apenas no frete</option>
+                <option value="free_shipping">Frete grátis (100% no frete)</option>
               </select>
               {couponType !== 'free_shipping' && (
                 <input
@@ -1267,7 +1269,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   required
                   value={couponValue}
                   onChange={(e) => setCouponValue(e.target.value)}
-                  placeholder={couponType === 'percent' ? 'Percentual (ex: 10)' : 'Valor R$ (ex: 5,00)'}
+                  placeholder={
+                    couponType === 'percent' || couponType === 'shipping_percent'
+                      ? 'Percentual (ex: 50)'
+                      : 'Valor R$ (ex: 5,00)'
+                  }
                   className="bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-sm"
                 />
               )}
@@ -1318,10 +1324,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </div>
                   <p className="text-xs text-slate-500 mt-0.5">
                     {c.type === 'percent'
-                      ? `${c.value}% de desconto`
+                      ? `${c.value}% de desconto nos itens`
                       : c.type === 'fixed'
-                        ? `R$ ${c.value.toFixed(2).replace('.', ',')} de desconto`
-                        : 'Frete grátis'}
+                        ? `R$ ${c.value.toFixed(2).replace('.', ',')} de desconto no pedido`
+                        : c.type === 'shipping_percent'
+                          ? `${c.value}% de desconto apenas no frete`
+                          : c.type === 'shipping_fixed'
+                            ? `R$ ${c.value.toFixed(2).replace('.', ',')} de desconto apenas no frete`
+                            : 'Frete grátis'}
                     {c.minSubtotal ? ` · Mín. R$ ${c.minSubtotal.toFixed(2).replace('.', ',')}` : ''}
                     {` · Usos: ${c.usedCount || 0}${c.maxUses ? `/${c.maxUses}` : ''}`}
                   </p>

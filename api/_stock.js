@@ -180,6 +180,19 @@ export function computeCouponDiscountCents(coupon, { subtotalCents, deliveryFeeC
     rawDiscountCents = Math.round(Math.max(0, val) * 100);
   } else if (coupon.type === 'free_shipping') {
     rawDiscountCents = Math.max(0, deliveryFeeCents);
+  } else if (coupon.type === 'shipping_percent' || coupon.type === 'shipping_fixed') {
+    if (deliveryFeeCents <= 0) {
+      throw new OrderError(
+        'Este cupom aplica desconto apenas no frete. Calcule o frete com taxa antes de aplicar.',
+        'invalid_coupon'
+      );
+    }
+    if (coupon.type === 'shipping_percent') {
+      const pct = Math.min(100, Math.max(0, val));
+      rawDiscountCents = Math.min(deliveryFeeCents, Math.round((deliveryFeeCents * pct) / 100));
+    } else {
+      rawDiscountCents = Math.min(deliveryFeeCents, Math.round(Math.max(0, val) * 100));
+    }
   } else {
     throw new OrderError('Tipo de cupom inválido.', 'invalid_coupon');
   }

@@ -935,6 +935,10 @@ export function App() {
       raw = appliedCoupon.value;
     } else if (appliedCoupon.type === 'free_shipping') {
       raw = effectiveShippingFee;
+    } else if (appliedCoupon.type === 'shipping_percent') {
+      raw = Math.min(effectiveShippingFee, Math.round(effectiveShippingFee * appliedCoupon.value) / 100);
+    } else if (appliedCoupon.type === 'shipping_fixed') {
+      raw = Math.min(effectiveShippingFee, appliedCoupon.value);
     }
     const gross = subtotal + effectiveShippingFee;
     const minTotal = paymentMethod === 'cash' ? 0 : 1;
@@ -948,6 +952,15 @@ export function App() {
     setCheckoutError('');
     if (isPickup) {
       setDeliveryFee(0);
+      if (
+        appliedCoupon &&
+        (appliedCoupon.type === 'free_shipping' ||
+          appliedCoupon.type === 'shipping_percent' ||
+          appliedCoupon.type === 'shipping_fixed')
+      ) {
+        setAppliedCoupon(null);
+        setCouponError('Cupom de frete removido porque você selecionou retirada no local.');
+      }
     } else if (cepCalculated) {
       void handleCalculateCep();
     }
@@ -987,6 +1000,14 @@ export function App() {
       setDeliveryFee(result.fee);
       setMapsRouteUrl(result.mapsUrl || '');
       setCepCalculated(true);
+      if (
+        result.fee <= 0 &&
+        appliedCoupon &&
+        (appliedCoupon.type === 'shipping_percent' || appliedCoupon.type === 'shipping_fixed')
+      ) {
+        setAppliedCoupon(null);
+        setCouponError('O frete deste endereço já é grátis; o cupom exclusivo de frete foi removido.');
+      }
     } catch (err: any) {
       setCepError(err.message || 'Erro ao calcular frete.');
       setCepCalculated(false);
@@ -2090,7 +2111,9 @@ export function App() {
                   <span className="font-extrabold">
                     {appliedCoupon.type === 'free_shipping'
                       ? 'Frete grátis'
-                      : `- R$ ${computedCouponDiscount.toFixed(2).replace('.', ',')}`}
+                      : appliedCoupon.type === 'shipping_percent' || appliedCoupon.type === 'shipping_fixed'
+                        ? `- R$ ${computedCouponDiscount.toFixed(2).replace('.', ',')} (no frete)`
+                        : `- R$ ${computedCouponDiscount.toFixed(2).replace('.', ',')}`}
                   </span>
                 </div>
               ) : (
@@ -2149,7 +2172,13 @@ export function App() {
               </div>
               {computedCouponDiscount > 0 && (
                 <div className="flex justify-between text-xs text-emerald-700 font-semibold">
-                  <span>Desconto ({appliedCoupon?.code})</span>
+                  <span>
+                    {appliedCoupon?.type === 'shipping_percent' ||
+                    appliedCoupon?.type === 'shipping_fixed' ||
+                    appliedCoupon?.type === 'free_shipping'
+                      ? `Desconto no frete (${appliedCoupon?.code})`
+                      : `Desconto (${appliedCoupon?.code})`}
+                  </span>
                   <span>- R$ {computedCouponDiscount.toFixed(2).replace('.', ',')}</span>
                 </div>
               )}
