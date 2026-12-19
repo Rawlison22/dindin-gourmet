@@ -64,11 +64,22 @@ export function buildAlert(order) {
     .join('\n');
   const site = (process.env.SITE_URL || '').trim().replace(/\/$/, '');
 
+  const deliveryMode = order.deliveryMode || c.deliveryMode || (c.number === 'Retirada' ? 'pickup' : 'flash');
+  const schedDate = (order.scheduledDate || c.scheduledDate || '').split('-').reverse().join('/');
+  const schedTime = order.scheduledTime || c.scheduledTime || '';
+  const modeLine =
+    deliveryMode === 'pickup'
+      ? 'Modalidade: Retirada no local'
+      : deliveryMode === 'scheduled'
+        ? `Modalidade: Entrega Agendada (Noite) — ${schedDate} às ${schedTime}`
+        : `Modalidade: Entrega Flash (Moto terceiro · Uber/99 agora)`;
+
   const text = [
     `NOVO PEDIDO ${order.id}`,
     late,
     `Cliente: ${c.name || '-'}`,
     `WhatsApp: ${c.whatsapp || '-'}${phone ? `  ->  https://wa.me/${phone}` : ''}`,
+    modeLine,
     '',
     'Itens:',
     items,

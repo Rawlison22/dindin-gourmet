@@ -1,4 +1,6 @@
 // Coordenadas exatas da Rua Rosa Mística, 33 - Condomínio Bosque Tropical, Muçumagro, João Pessoa - PB
+import type { DeliveryMode } from '../types';
+
 const ORIGIN_CEP = '58066126';
 const ORIGIN_LABEL =
   'Condomínio Bosque Tropical, Rua Rosa Mística, 33, Muçumago, João Pessoa - PB, 58066-126, Brasil';
@@ -9,6 +11,9 @@ const ORIGIN_COORDS = {
 
 const FREE_RADIUS_KM = 1;
 const EXTRA_FEE_PER_KM = 2;
+const FLASH_EXTRA_BASE = 5;
+
+export const NIGHT_DELIVERY_SLOTS = ['19:00', '19:30', '20:00', '20:30', '21:00', '21:30', '22:00'] as const;
 
 export interface ShippingResult {
   street: string;
@@ -16,12 +21,21 @@ export interface ShippingResult {
   city: string;
   distanceKm: number;
   fee: number;
+  normalFee: number;
+  flashFee: number;
+  flashEstimateMin: number;
+  flashEstimateMax: number;
+  durationMin: number | null;
+  trafficRatio: number;
+  isPeakTraffic: boolean;
+  travelModeUsed?: string;
   mapsUrl?: string;
 }
 
 export interface ShippingInput {
   cep: string;
   number: string;
+  deliveryMode?: Exclude<DeliveryMode, 'pickup'>;
   street?: string;
   neighborhood?: string;
   city?: string;
@@ -69,10 +83,45 @@ export async function lookupAddressByCep(
   }
 }
 
+export function getFortalezaTodayInfo(): { dateStr: string; minutesOfDay: number } {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Fortaleza',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date());
+  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  return {
+    dateStr: `${map.year}-${map.month}-${map.day}`,
+    minutesOfDay: Number(map.hour) * 60 + Number(map.minute),
+  };
+}
+
+export function getAvailableNightSlots(dateStr: string): string[] {
+  const { dateStr: todayStr, minutesOfDay } = getFortalezaTodayInfo();
+  if (!dateStr || dateStr > todayStr) return [...NIGHT_DELIVERY_SLOTS];
+  if (dateStr < todayStr) return [];
+  return NIGHT_DELIVERY_SLOTS.filter((slot) => {
+    const [h, m] = slot.split(':').map(Number);
+    return h * 60 + m > minutesOfDay + 15;
+  });
+}
+
+export function addDaysToDateStr(dateStr: string, days: number): string {
+  const d = new Date(`${dateStr}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
 export async function calculateShippingByCep(input: string | ShippingInput): Promise<ShippingResult> {
   const opts: ShippingInput = typeof input === 'string' ? { cep: input, number: '' } : input;
   const cleanCep = opts.cep.replace(/\D/g, '');
   const houseNumber = opts.number.trim();
+  const deliveryMode: Exclude<DeliveryMode, 'pickup'> =
+    opts.deliveryMode === 'scheduled' ? 'scheduled' : 'flash';
 
   if (cleanCep.length !== 8) {
     throw new Error('CEP inválido. Digite os 8 números.');
@@ -81,7 +130,7 @@ export async function calculateShippingByCep(input: string | ShippingInput): Pro
     throw new Error('Informe o número da casa ou apartamento antes de calcular o frete.');
   }
 
-  // Usa o cálculo oficial do servidor (suporta Google Maps API + Photon + Nominatim + OSRM)
+  // Usa o cálculo oficial do servidor (Google Maps TWO_WHEELER/DRIVE + TRAFFIC_AWARE + cache curto)
   try {
     const res = await fetch('/api/place-order', {
       method: 'POST',
@@ -90,6 +139,7 @@ export async function calculateShippingByCep(input: string | ShippingInput): Pro
         action: 'calculate-shipping',
         cep: cleanCep,
         number: houseNumber,
+        deliveryMode,
         street: opts.street,
         neighborhood: opts.neighborhood,
         city: opts.city,
@@ -105,6 +155,14 @@ export async function calculateShippingByCep(input: string | ShippingInput): Pro
           city: data.city || 'João Pessoa - PB',
           distanceKm: Number(data.distanceKm),
           fee: Number(data.fee),
+          normalFee: Number(data.normalFee),
+          flashFee: Number(data.flashFee),
+          flashEstimateMin: Number(data.flashEstimateMin),
+          flashEstimateMax: Number(data.flashEstimateMax),
+          durationMin: typeof data.durationMin === 'number' ? data.durationMin : null,
+          trafficRatio: Number(data.trafficRatio || 1),
+          isPeakTraffic: Boolean(data.isPeakTraffic),
+          travelModeUsed: data.travelModeUsed,
           mapsUrl: data.mapsUrl,
         };
       }
@@ -136,12 +194,20 @@ export async function calculateShippingByCep(input: string | ShippingInput): Pro
   const mapsUrl = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(ORIGIN_LABEL)}&destination=${encodeURIComponent(destLabel)}&travelmode=driving`;
 
   if (cleanCep === ORIGIN_CEP) {
+    const flashFee = FLASH_EXTRA_BASE;
     return {
       street: street || 'Rua Rosa Mística',
       neighborhood: neighborhood || 'Muçumago',
       city,
       distanceKm: 0,
-      fee: 0,
+      fee: deliveryMode === 'flash' ? flashFee : 0,
+      normalFee: 0,
+      flashFee,
+      flashEstimateMin: flashFee,
+      flashEstimateMax: flashFee + 2,
+      durationMin: 3,
+      trafficRatio: 1,
+      isPeakTraffic: false,
       mapsUrl,
     };
   }
@@ -185,6 +251,7 @@ export async function calculateShippingByCep(input: string | ShippingInput): Pro
   }
 
   let distanceKm: number;
+  let durationMin: number | null = null;
   try {
     const routeRes = await fetch(
       `https://router.project-osrm.org/route/v1/driving/${ORIGIN_COORDS.lon},${ORIGIN_COORDS.lat};${destLon},${destLat}?overview=false`
@@ -192,6 +259,9 @@ export async function calculateShippingByCep(input: string | ShippingInput): Pro
     const routeData = await routeRes.json();
     if (routeData.routes && routeData.routes.length > 0) {
       distanceKm = Number((routeData.routes[0].distance / 1000).toFixed(1));
+      if (Number.isFinite(routeData.routes[0].duration)) {
+        durationMin = Math.max(1, Math.round(routeData.routes[0].duration / 60));
+      }
     } else {
       distanceKm = Number(
         (calculateHaversineKm(ORIGIN_COORDS.lat, ORIGIN_COORDS.lon, destLat, destLon) * 1.25).toFixed(1)
@@ -204,15 +274,23 @@ export async function calculateShippingByCep(input: string | ShippingInput): Pro
   }
 
   const extraKm = Math.max(0, distanceKm - FREE_RADIUS_KM);
-  const fee =
+  const normalFee =
     distanceKm <= FREE_RADIUS_KM ? 0 : Number((extraKm * EXTRA_FEE_PER_KM).toFixed(2));
+  const flashFee = Number((normalFee + FLASH_EXTRA_BASE).toFixed(2));
 
   return {
     street,
     neighborhood,
     city,
     distanceKm,
-    fee,
+    fee: deliveryMode === 'flash' ? flashFee : normalFee,
+    normalFee,
+    flashFee,
+    flashEstimateMin: Math.max(FLASH_EXTRA_BASE, flashFee - 1),
+    flashEstimateMax: flashFee + 2,
+    durationMin,
+    trafficRatio: 1,
+    isPeakTraffic: false,
     mapsUrl,
   };
 }

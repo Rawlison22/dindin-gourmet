@@ -876,6 +876,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               📍 {order.customer.street}, {order.customer.number} ({order.customer.neighborhood}) —{' '}
               <strong>{order.customer.distanceKm} km</strong>
             </p>
+            <p className="text-xs text-slate-600 mt-1 flex flex-wrap items-center gap-1.5">
+              {order.deliveryMode === 'pickup' || order.customer.number === 'Retirada' ? (
+                <span className="bg-slate-100 text-slate-700 font-bold px-2 py-0.5 rounded-full text-[11px]">
+                  🏪 Retirada no local
+                </span>
+              ) : order.deliveryMode === 'scheduled' ? (
+                <span className="bg-indigo-100 text-indigo-800 font-bold px-2 py-0.5 rounded-full text-[11px]">
+                  📅 Entrega Agendada (Noite):{' '}
+                  {(order.scheduledDate || order.customer.scheduledDate || '').split('-').reverse().join('/')}{' '}
+                  às {order.scheduledTime || order.customer.scheduledTime || '19:00'}
+                </span>
+              ) : (
+                <span className="bg-amber-100 text-amber-800 font-bold px-2 py-0.5 rounded-full text-[11px]">
+                  ⚡ Entrega Flash (Moto · app terceiro)
+                  {order.flashEstimateMin !== undefined && order.flashEstimateMax !== undefined
+                    ? ` · est. R$ ${order.flashEstimateMin.toFixed(2).replace('.', ',')}–R$ ${order.flashEstimateMax.toFixed(2).replace('.', ',')}`
+                    : ''}
+                </span>
+              )}
+            </p>
             <p className="text-xs text-slate-500 mt-1">
               Pagamento: <strong>{paymentLabel(order.paymentMethod)}</strong>
               {order.changeFor ? ` (Troco p/ ${order.changeFor})` : ''}

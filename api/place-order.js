@@ -1,7 +1,7 @@
 import { getDb, makeDeps, readBody } from './_lib.js';
 import { processOrder } from './_notify.js';
 import { sendAdminNewOrderPush, sendLowStockPush } from './_push.js';
-import { calculateShippingOnServer } from './_shipping.js';
+import { calculateShippingOnServer, validateScheduledWindow } from './_shipping.js';
 import {
   OrderError,
   computeCouponDiscountCents,
@@ -121,17 +121,22 @@ export default async function handler(req, res) {
       }
     }
 
-    // Cálculo de frete oficial no servidor (Google Maps / OpenStreetMap + OSRM)
+    // Cálculo de frete oficial no servidor (Google Maps TWO_WHEELER/DRIVE + trânsito + cache)
     if (rawBody?.action === 'calculate-shipping') {
+      const deliveryMode = rawBody.deliveryMode === 'scheduled' ? 'scheduled' : 'flash';
       const ship = await calculateShippingOnServer({
         cep: rawBody.cep,
         number: rawBody.number,
+        deliveryMode,
         street: rawBody.street,
         neighborhood: rawBody.neighborhood,
         city: rawBody.city,
       });
       if (!ship?.ok) {
-        const status = ship?.error === 'cep_not_found' || ship?.error === 'invalid_cep' || ship?.error === 'missing_number' ? 400 : 503;
+        const status =
+          ship?.error === 'cep_not_found' || ship?.error === 'invalid_cep' || ship?.error === 'missing_number'
+            ? 400
+            : 503;
         return res.status(status).json({
           error: ship?.message || 'Não foi possível calcular o frete agora.',
           code: ship?.error || 'shipping_error',
@@ -144,37 +149,90 @@ export default async function handler(req, res) {
         city: ship.city,
         distanceKm: ship.distanceKm,
         fee: ship.fee,
+        normalFee: ship.normalFee,
+        flashFee: ship.flashFee,
+        flashEstimateMin: ship.flashEstimateMin,
+        flashEstimateMax: ship.flashEstimateMax,
+        durationMin: ship.durationMin,
+        trafficRatio: ship.trafficRatio,
+        isPeakTraffic: ship.isPeakTraffic,
+        travelModeUsed: ship.travelModeUsed,
         mapsUrl: ship.mapsUrl,
       });
     }
 
     await sweepExpired(db).catch(() => {}); // libera reservas vencidas antes de conferir o estoque
 
-    // Conferência de frete no servidor para pedidos com entrega
+    // Conferência de frete e modalidade no servidor (Flash moto, Agendada noite ou Retirada)
     let orderPayload = rawBody;
-    const isPickup = Boolean(rawBody?.pickup || rawBody?.customer?.pickup);
-    if (!isPickup && rawBody?.customer?.cep) {
-      const ship = await calculateShippingOnServer({
-        cep: rawBody.customer.cep,
-        number: rawBody.customer.number,
-        street: rawBody.customer.street,
-        neighborhood: rawBody.customer.neighborhood,
-        city: rawBody.customer.city,
-      });
-      if (!ship?.ok) {
-        return res.status(400).json({
-          error: ship?.message || 'Não foi possível conferir o frete desse endereço. Recalcule e tente novamente.',
-        });
+    const rawMode = rawBody?.deliveryMode || rawBody?.customer?.deliveryMode;
+    const isPickup = Boolean(rawBody?.pickup || rawBody?.customer?.pickup || rawMode === 'pickup');
+    const deliveryMode = isPickup ? 'pickup' : rawMode === 'scheduled' ? 'scheduled' : 'flash';
+
+    if (!isPickup) {
+      if (deliveryMode === 'scheduled') {
+        const sched = validateScheduledWindow(
+          rawBody?.scheduledDate || rawBody?.customer?.scheduledDate,
+          rawBody?.scheduledTime || rawBody?.customer?.scheduledTime
+        );
+        if (!sched.ok) {
+          return res.status(400).json({ error: sched.error, code: 'invalid_schedule' });
+        }
+        orderPayload = {
+          ...orderPayload,
+          deliveryMode: 'scheduled',
+          scheduledDate: sched.scheduledDate,
+          scheduledTime: sched.scheduledTime,
+        };
+      } else {
+        orderPayload = { ...orderPayload, deliveryMode: 'flash' };
       }
+
+      if (rawBody?.customer?.cep) {
+        const ship = await calculateShippingOnServer({
+          cep: rawBody.customer.cep,
+          number: rawBody.customer.number,
+          deliveryMode,
+          street: rawBody.customer.street,
+          neighborhood: rawBody.customer.neighborhood,
+          city: rawBody.customer.city,
+        });
+        if (!ship?.ok) {
+          return res.status(400).json({
+            error:
+              ship?.message ||
+              'Não foi possível conferir o frete desse endereço. Recalcule e tente novamente.',
+          });
+        }
+        orderPayload = {
+          ...orderPayload,
+          deliveryFee: ship.fee,
+          ...(deliveryMode === 'flash'
+            ? {
+                flashEstimateMin: ship.flashEstimateMin,
+                flashEstimateMax: ship.flashEstimateMax,
+                trafficRatio: ship.trafficRatio,
+              }
+            : {}),
+          customer: {
+            ...orderPayload.customer,
+            deliveryMode,
+            distanceKm: ship.distanceKm,
+            ...(orderPayload.scheduledDate ? { scheduledDate: orderPayload.scheduledDate } : {}),
+            ...(orderPayload.scheduledTime ? { scheduledTime: orderPayload.scheduledTime } : {}),
+            ...(ship.street && !rawBody.customer.street ? { street: ship.street } : {}),
+            ...(ship.neighborhood && !rawBody.customer.neighborhood ? { neighborhood: ship.neighborhood } : {}),
+            ...(ship.city && !rawBody.customer.city ? { city: ship.city } : {}),
+          },
+        };
+      }
+    } else {
       orderPayload = {
-        ...rawBody,
-        deliveryFee: ship.fee,
+        ...orderPayload,
+        deliveryMode: 'pickup',
         customer: {
-          ...rawBody.customer,
-          distanceKm: ship.distanceKm,
-          ...(ship.street && !rawBody.customer.street ? { street: ship.street } : {}),
-          ...(ship.neighborhood && !rawBody.customer.neighborhood ? { neighborhood: ship.neighborhood } : {}),
-          ...(ship.city && !rawBody.customer.city ? { city: ship.city } : {}),
+          ...orderPayload.customer,
+          deliveryMode: 'pickup',
         },
       };
     }

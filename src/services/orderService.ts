@@ -9,7 +9,7 @@ import {
   orderBy,
 } from 'firebase/firestore';
 import { auth, db } from '../firebase';
-import type { CouponType, CustomerProfile, Order, OrderStatus } from '../types';
+import type { CouponType, CustomerProfile, DeliveryMode, Order, OrderStatus } from '../types';
 import { normalizeOrder } from '../orderStatus';
 import { collectDeviceInfo } from './deviceSessionService';
 
@@ -113,6 +113,9 @@ async function postJson<T>(path: string, body: unknown, withAdminToken = false):
 export interface PlaceOrderPayload {
   orderId: string;
   pickup?: boolean;
+  deliveryMode?: DeliveryMode;
+  scheduledDate?: string;
+  scheduledTime?: string;
   customer: CustomerProfile;
   items: { productId: string; quantity: number }[];
   deliveryFee: number;

@@ -178,12 +178,19 @@ export async function sendAdminNewOrderPush(order, { event = 'created' } = {}) {
         ? 'Pix'
         : 'Cartão';
 
+  const modeTag =
+    order.deliveryMode === 'pickup'
+      ? 'Retirada'
+      : order.deliveryMode === 'scheduled'
+        ? `Agendada ${(order.scheduledDate || '').split('-').reverse().join('/')} ${order.scheduledTime || ''}`.trim()
+        : 'Flash Moto';
+
   let title = `Novo Pedido ${order.id}`;
-  let body = `${customerName} — ${totalLabel} (${payLabel})`;
+  let body = `${customerName} — ${totalLabel} (${payLabel} · ${modeTag})`;
 
   if (event === 'paid') {
     title = `Pagamento Confirmado! ${order.id}`;
-    body = `${customerName} — ${totalLabel} (Pago via ${payLabel}).`;
+    body = `${customerName} — ${totalLabel} (Pago via ${payLabel} · ${modeTag}).`;
   } else if (order.paymentMethod !== 'cash') {
     title = `Novo Pedido (Aguardando Pagamento) ${order.id}`;
   } else {

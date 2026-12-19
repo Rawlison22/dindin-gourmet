@@ -43,12 +43,22 @@ function buildOrderStockLog(order, { direction, reason, pickup = false, now = Da
   const itemsSubtotal = Number(order.subtotal ?? items.reduce((a, b) => a + b.lineTotal, 0));
   const fee = isPickup ? 0 : Number(order.deliveryFee || 0);
   const hasShipping = !isPickup && fee > 0;
+  const deliveryMode =
+    order.deliveryMode ||
+    c.deliveryMode ||
+    (isPickup ? 'pickup' : 'flash');
+  const scheduleTag =
+    deliveryMode === 'scheduled' && (order.scheduledDate || c.scheduledDate)
+      ? ` · Agendada ${(order.scheduledDate || c.scheduledDate).split('-').reverse().join('/')} ${order.scheduledTime || c.scheduledTime || ''}`.trim()
+      : deliveryMode === 'flash'
+        ? ' · Flash Moto'
+        : '';
   const dist = Number.isFinite(c.distanceKm) ? ` · ${c.distanceKm} km` : '';
   const shippingNote = isPickup
     ? 'Não (Retirada no local)'
     : hasShipping
-      ? `Sim (${moneyLabel(fee)}${dist})`
-      : `Não (Frete grátis${dist})`;
+      ? `Sim (${moneyLabel(fee)}${dist}${scheduleTag})`
+      : `Não (Frete grátis${dist}${scheduleTag})`;
 
   let reasonLabel = `Saída por pedido (${paymentName(order.paymentMethod)})`;
   if (reason === 'order_cancelled') {
@@ -113,11 +123,15 @@ function validateInput(raw) {
   if (qty.size === 0) throw new OrderError('Carrinho vazio.');
 
   const cepDigits = String(c.cep || '').replace(/\D/g, '').slice(0, 8);
+  const rawMode = raw?.deliveryMode || c.deliveryMode;
+  const deliveryMode = pickup ? 'pickup' : rawMode === 'scheduled' ? 'scheduled' : 'flash';
+  const scheduledDate = deliveryMode === 'scheduled' ? str(raw?.scheduledDate || c.scheduledDate, 16) : '';
+  const scheduledTime = deliveryMode === 'scheduled' ? str(raw?.scheduledTime || c.scheduledTime, 10) : '';
   const customer = {
     guestId: str(c.guestId, 40),
     name: str(c.name, 120),
     whatsapp: str(c.whatsapp, 30),
-    cep: pickup ? cepDigits : cepDigits,
+    cep: cepDigits,
     street: pickup
       ? str(c.street, 160) || 'Retirada no local — Cond. Bosque Tropical'
       : str(c.street, 160),
@@ -126,6 +140,9 @@ function validateInput(raw) {
     number: pickup ? str(c.number, 20) || 'Retirada' : str(c.number, 20),
     complement: str(c.complement, 80),
     distanceKm: pickup ? 0 : Math.round(num(c.distanceKm, 0, 100) * 10) / 10,
+    deliveryMode,
+    ...(scheduledDate ? { scheduledDate } : {}),
+    ...(scheduledTime ? { scheduledTime } : {}),
   };
 
   if (!customer.guestId || !customer.name || customer.whatsapp.length < 8) {
@@ -144,6 +161,21 @@ function validateInput(raw) {
     qty,
     customer,
     pickup,
+    deliveryMode,
+    scheduledDate,
+    scheduledTime,
+    flashEstimateMin:
+      deliveryMode === 'flash' && Number.isFinite(Number(raw?.flashEstimateMin))
+        ? Math.round(num(raw.flashEstimateMin, 0, 500) * 100) / 100
+        : undefined,
+    flashEstimateMax:
+      deliveryMode === 'flash' && Number.isFinite(Number(raw?.flashEstimateMax))
+        ? Math.round(num(raw.flashEstimateMax, 0, 500) * 100) / 100
+        : undefined,
+    trafficRatio:
+      deliveryMode === 'flash' && Number.isFinite(Number(raw?.trafficRatio))
+        ? Math.round(num(raw.trafficRatio, 1, 2) * 100) / 100
+        : undefined,
     paymentMethod,
     deliveryFeeCents: pickup ? 0 : Math.round(num(raw?.deliveryFee, 0, 200) * 100),
     changeFor: paymentMethod === 'cash' ? str(raw?.changeFor, 30) : '',
@@ -290,6 +322,12 @@ export async function placeOrder(db, raw, { now = Date.now() } = {}) {
       items: items.map((i) => i.line),
       subtotal: subtotalCents / 100,
       deliveryFee: input.deliveryFeeCents / 100,
+      deliveryMode: input.deliveryMode,
+      ...(input.scheduledDate ? { scheduledDate: input.scheduledDate } : {}),
+      ...(input.scheduledTime ? { scheduledTime: input.scheduledTime } : {}),
+      ...(input.flashEstimateMin !== undefined ? { flashEstimateMin: input.flashEstimateMin } : {}),
+      ...(input.flashEstimateMax !== undefined ? { flashEstimateMax: input.flashEstimateMax } : {}),
+      ...(input.trafficRatio !== undefined ? { trafficRatio: input.trafficRatio } : {}),
       ...(discountCents > 0 ? { discount: discountCents / 100, couponCode: input.couponCode } : {}),
       ...(hasCostData ? { costSubtotal: costSubtotalCents / 100 } : {}),
       total: totalCents / 100,

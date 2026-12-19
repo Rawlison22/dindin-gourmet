@@ -30,6 +30,8 @@ export interface CartItem {
   quantity: number;
 }
 
+export type DeliveryMode = 'flash' | 'scheduled' | 'pickup';
+
 export interface CustomerProfile {
   guestId: string;
   name: string;
@@ -41,6 +43,9 @@ export interface CustomerProfile {
   number: string;
   complement?: string;
   distanceKm: number;
+  deliveryMode?: DeliveryMode;
+  scheduledDate?: string;
+  scheduledTime?: string;
 }
 
 export type OrderStatus =
@@ -59,6 +64,12 @@ export interface Order {
   items: CartItem[];
   subtotal: number;
   deliveryFee: number;
+  deliveryMode?: DeliveryMode;
+  scheduledDate?: string;
+  scheduledTime?: string;
+  flashEstimateMin?: number;
+  flashEstimateMax?: number;
+  trafficRatio?: number;
   discount?: number;
   couponCode?: string;
   costSubtotal?: number;
