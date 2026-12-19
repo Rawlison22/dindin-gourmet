@@ -987,7 +987,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 animate-tab-enter">
       <div className="bg-slate-800 text-white rounded-3xl p-4 space-y-3">
         <div className="flex items-start justify-between gap-2">
           <div>
@@ -1271,7 +1271,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       )}
 
       {adminSection === 'orders' && (
-        <div className="space-y-4">
+        <div className="space-y-4 animate-tab-enter">
           {adminActiveOrders.length === 0 ? (
             <p className="text-center text-sm text-slate-500 py-6">
               {ordersToShowInAdmin.length === 0
@@ -1299,7 +1299,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       )}
 
       {adminSection === 'coupons' && (
-        <div className="space-y-4">
+        <div className="space-y-4 animate-tab-enter">
           <form
             ref={couponFormRef}
             onSubmit={handleSaveCoupon}
@@ -1481,7 +1481,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       )}
 
       {adminSection === 'accounting' && (
-        <div className="space-y-4">
+        <div className="space-y-4 animate-tab-enter">
           {/* Filtro de período + Resumo Financeiro */}
           <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-200 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1798,10 +1798,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       {/* Modal de produto (admin) */}
       {productDraft && (
-        <div className="fixed inset-0 z-50 safe-modal-overlay bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 safe-modal-overlay bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
           <form
             onSubmit={handleSaveProduct}
-            className="bg-white rounded-3xl max-w-sm w-full p-5 space-y-3 shadow-2xl max-h-[90dvh] overflow-y-auto"
+            className="bg-white rounded-3xl max-w-sm w-full p-5 space-y-3 shadow-2xl max-h-[90dvh] overflow-y-auto animate-sheet-up"
           >
             <div className="flex items-center justify-between">
               <h3 className="font-extrabold text-base text-slate-800">

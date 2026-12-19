@@ -87,7 +87,7 @@ export function ProductMediaCarousel({ items, alt, dimmed = false }: ProductMedi
               type="button"
               onClick={() => goTo(index - 1)}
               aria-label="Foto anterior"
-              className="absolute left-2 top-1/2 -translate-y-1/2 rounded-full bg-black/40 p-1.5 text-white hover:bg-black/60"
+              className="absolute left-2 top-1/2 -translate-y-1/2 rounded-full bg-black/45 backdrop-blur-xs p-1.5 text-white hover:bg-black/65 hover:scale-105 active:scale-90 transition-all duration-200"
             >
               <ChevronLeft className="h-5 w-5" />
             </button>
@@ -97,7 +97,7 @@ export function ProductMediaCarousel({ items, alt, dimmed = false }: ProductMedi
               type="button"
               onClick={() => goTo(index + 1)}
               aria-label="Próxima foto"
-              className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full bg-black/40 p-1.5 text-white hover:bg-black/60"
+              className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full bg-black/45 backdrop-blur-xs p-1.5 text-white hover:bg-black/65 hover:scale-105 active:scale-90 transition-all duration-200"
             >
               <ChevronRight className="h-5 w-5" />
             </button>
@@ -113,8 +113,8 @@ export function ProductMediaCarousel({ items, alt, dimmed = false }: ProductMedi
                 type="button"
                 onClick={() => goTo(i)}
                 aria-label={`Ir para a foto ${i + 1}`}
-                className={`pointer-events-auto h-2 rounded-full transition-all ${
-                  i === index ? 'w-5 bg-white' : 'w-2 bg-white/60'
+                className={`pointer-events-auto h-2 rounded-full transition-all duration-300 ease-out ${
+                  i === index ? 'w-5 bg-white shadow-xs' : 'w-2 bg-white/60 hover:bg-white/80'
                 }`}
               />
             ))}

@@ -1475,37 +1475,37 @@ export function App() {
     <div className="safe-page bg-slate-50 text-slate-800">
       {/* Header Estilo Marketplace */}
       <header className="sticky top-0 z-30 safe-header bg-gradient-to-r from-rose-500 via-pink-500 to-orange-500 text-white shadow-md rounded-b-3xl">
-        <div className="max-w-4xl mx-auto px-4 pt-4 pb-5">
-          <div className="flex items-start justify-between gap-2 mb-3">
+        <div className="max-w-4xl mx-auto px-3 sm:px-4 pt-3 sm:pt-4 pb-4 sm:pb-5">
+          <div className="flex items-start justify-between gap-2.5 mb-3">
             <div
               onClick={() => setActiveTab('shop')}
-              className="flex items-center gap-2.5 cursor-pointer min-w-0 flex-1"
+              className="flex items-center gap-2 sm:gap-2.5 cursor-pointer min-w-0 flex-1 group"
             >
               <img
                 src="/logo-sonho-realizado.png"
                 alt="Sonho Realizado"
                 width={63}
                 height={48}
-                className="h-12 w-auto shrink-0 drop-shadow-md"
+                className="h-10 sm:h-12 w-auto shrink-0 drop-shadow-md transition-transform duration-300 group-hover:scale-105 group-active:scale-95"
               />
-              <div className="min-w-0">
-                <h1 className="font-extrabold text-base sm:text-lg leading-tight tracking-tight">
+              <div className="min-w-0 flex-1">
+                <h1 className="font-extrabold text-sm sm:text-lg leading-tight tracking-tight break-words">
                   <span className="sr-only"></span>Dindins Gourmet | Sonho Realizado
                 </h1>
-                <p className="text-[11px] sm:text-xs text-pink-100 flex items-start gap-1 mt-0.5 leading-snug">
+                <p className="text-[11px] sm:text-xs text-pink-100 flex items-start gap-1 mt-0.5 leading-snug break-words">
                   <MapPin className="w-3 h-3 shrink-0 mt-0.5" />
-                  <span>Saída: Cond. Bosque Tropical, Muçumago, João Pessoa/PB</span>
+                  <span className="min-w-0">Saída: Cond. Bosque Tropical, Muçumago, João Pessoa/PB</span>
                 </p>
               </div>
             </div>
 
-            <div className="flex flex-col items-center gap-1.5 shrink-0">
-              <div className="flex items-center gap-1.5 sm:gap-2">
+            <div className="flex flex-col items-end sm:items-center gap-1.5 shrink-0">
+              <div className="grid grid-cols-2 sm:flex items-center gap-1.5 sm:gap-2">
                 {/* Compartilhar loja */}
                 <button
                   type="button"
                   onClick={() => void handleShare()}
-                  className="bg-white/15 backdrop-blur-md p-2 rounded-full border border-white/20 active:scale-95 transition-all"
+                  className="bg-white/15 hover:bg-white/25 backdrop-blur-md p-2 rounded-full border border-white/20 hover:-translate-y-0.5 active:scale-90 transition-all duration-200"
                   aria-label="Compartilhar loja"
                   title="Compartilhar loja"
                 >
@@ -1517,7 +1517,7 @@ export function App() {
                   href={STORE_WHATSAPP_URL}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="bg-white/15 backdrop-blur-md p-2 rounded-full border border-white/20 active:scale-95 transition-all"
+                  className="bg-white/15 hover:bg-white/25 backdrop-blur-md p-2 rounded-full border border-white/20 hover:-translate-y-0.5 active:scale-90 transition-all duration-200"
                   aria-label="Falar com a loja no WhatsApp"
                   title="Falar com a loja no WhatsApp"
                 >
@@ -1527,7 +1527,7 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-                  className="bg-white/15 backdrop-blur-md p-2 rounded-full border border-white/20 active:scale-95 transition-all"
+                  className="bg-white/15 hover:bg-white/25 backdrop-blur-md p-2 rounded-full border border-white/20 hover:-translate-y-0.5 active:scale-90 transition-all duration-200"
                   aria-label={theme === 'dark' ? 'Ativar tema claro' : 'Ativar tema escuro'}
                 >
                   {theme === 'dark' ? (
@@ -1541,7 +1541,7 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => setActiveTab('admin')}
-                  className={`p-2 rounded-full border transition-all active:scale-95 ${adminUnlocked
+                  className={`p-2 rounded-full border hover:-translate-y-0.5 transition-all duration-200 active:scale-90 ${adminUnlocked
                     ? 'bg-emerald-500/90 border-emerald-200 text-white'
                     : 'bg-white/15 backdrop-blur-md border-white/20 text-white hover:bg-white/25'
                     }`}
@@ -1556,7 +1556,7 @@ export function App() {
                 <button
                   type="button"
                   onClick={handleInstallApp}
-                  className="bg-white text-rose-600 font-bold text-[11px] sm:text-xs px-2.5 py-1 rounded-full shadow-xs flex items-center justify-center gap-1 whitespace-nowrap active:scale-95 transition-all"
+                  className="bg-white text-rose-600 font-bold text-[11px] sm:text-xs px-2.5 py-1 rounded-full shadow-xs flex items-center justify-center gap-1 whitespace-nowrap hover:shadow-md active:scale-95 transition-all duration-200"
                   title="Instalar aplicativo no celular"
                 >
                   <Download className="w-3.5 h-3.5 shrink-0" />
@@ -1568,14 +1568,14 @@ export function App() {
 
           {/* Barra de Busca Arredondada */}
           {activeTab === 'shop' && (
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <div className="relative animate-fade-in">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 transition-colors" />
               <input
                 type="text"
                 placeholder="Buscar sabor de dindin..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full bg-white text-slate-800 placeholder-slate-400 pl-10 pr-4 py-2.5 rounded-full text-sm shadow-inner focus:outline-none focus:ring-2 focus:ring-yellow-300"
+                className="w-full bg-white text-slate-800 placeholder-slate-400 pl-10 pr-4 py-2.5 rounded-full text-sm shadow-inner focus:outline-none focus:ring-2 focus:ring-yellow-300 transition-shadow duration-200"
               />
             </div>
           )}
@@ -1583,11 +1583,11 @@ export function App() {
       </header>
 
       {/* Conteúdo Principal */}
-      <main className="max-w-4xl mx-auto px-4 pt-4">
+      <main className="max-w-4xl mx-auto px-3 sm:px-4 pt-4">
         {/* ABA 1: LOJA / CATÁLOGO (Sem abas de categorias) */}
   {
     activeTab === 'shop' && (
-      <div className="space-y-5">
+      <div key="tab-shop" className="space-y-4 sm:space-y-5 animate-tab-enter">
         {!storeSettings.open && (
           <div className="bg-amber-50 border border-amber-200 rounded-3xl p-4 flex items-start gap-3 shadow-sm">
             <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
@@ -1603,19 +1603,19 @@ export function App() {
         )}
 
         {/* Banner Promocional Frete 1 km */}
-        <div className="bg-gradient-to-r from-amber-100 to-orange-100 border border-orange-200 rounded-3xl p-4 flex items-center justify-between shadow-sm">
-          <div>
+        <div className="bg-gradient-to-r from-amber-100 to-orange-100 border border-orange-200 rounded-3xl p-3.5 sm:p-4 flex items-center justify-between gap-3 shadow-sm hover:shadow-md transition-shadow duration-300">
+          <div className="min-w-0 flex-1">
             <span className="inline-block bg-orange-500 text-white text-[10px] font-bold uppercase px-2.5 py-0.5 rounded-full mb-1">
               Entrega Rápida
             </span>
-            <h2 className="font-bold text-slate-800 text-sm sm:text-base">
+            <h2 className="font-bold text-slate-800 text-xs sm:text-base leading-snug break-words">
               Frete GRÁTIS até 1 km de Muçumago, João Pessoa/PB
             </h2>
-            <p className="text-xs text-slate-600">
+            <p className="text-[11px] sm:text-xs text-slate-600 mt-0.5 leading-snug">
               Acima de 1 km, apenas R$ 2,00 por km adicional.
             </p>
           </div>
-          <Truck className="w-10 h-10 text-orange-500 shrink-0" />
+          <Truck className="w-8 h-8 sm:w-10 sm:h-10 text-orange-500 shrink-0 animate-float-gentle" />
         </div>
 
         {renderPushBanner()}
@@ -1681,8 +1681,8 @@ export function App() {
           </button>
         </div>
 
-        {/* Filtros rápidos do cardápio */}
-        <div className="flex flex-wrap gap-2">
+        {/* Filtros rápidos do cardápio (deslizáveis no celular) */}
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 sm:flex-wrap">
           {(
             [
               { id: 'all', label: 'Todos' },
@@ -1695,10 +1695,10 @@ export function App() {
               key={f.id}
               type="button"
               onClick={() => setShopFilter(f.id)}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all active:scale-95 ${
+              className={`shrink-0 px-4 py-1.5 rounded-full text-xs font-bold transition-all duration-200 active:scale-95 ${
                 shopFilter === f.id
-                  ? 'bg-rose-500 text-white shadow-xs'
-                  : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+                  ? 'bg-rose-500 text-white shadow-sm shadow-rose-200 scale-[1.02]'
+                  : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50 hover:border-slate-300'
               }`}
             >
               {f.label}
@@ -1717,15 +1717,16 @@ export function App() {
         )}
 
         {/* Grid de Produtos */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3.5">
-          {filteredProducts.map((product) => {
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 sm:gap-4">
+          {filteredProducts.map((product, idx) => {
             const qty = getProductQty(product.id);
             const stock = stockOf(product.id);
             const soldOut = stock <= 0;
             return (
               <div
                 key={product.id}
-                className="bg-white rounded-3xl overflow-hidden shadow-sm border border-slate-100 flex flex-col justify-between hover:shadow-md transition-shadow"
+                style={{ '--i': idx } as React.CSSProperties}
+                className="bg-white rounded-3xl overflow-hidden shadow-sm border border-slate-100 flex flex-col justify-between hover:-translate-y-1 hover:shadow-lg transition-all duration-300 ease-out animate-card-enter"
               >
                 <button
                   type="button"
@@ -1733,11 +1734,11 @@ export function App() {
                   aria-label={`Ver detalhes de ${product.name}`}
                   className="w-full text-left flex-1 flex flex-col cursor-pointer group focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-400 rounded-t-3xl"
                 >
-                  <div className="relative h-36 w-full bg-slate-100 overflow-hidden">
+                  <div className="relative h-36 sm:h-40 w-full bg-slate-100 overflow-hidden">
                     <img
                       src={product.image}
                       alt={product.name}
-                      className={`w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 ${soldOut ? 'grayscale opacity-60' : ''}`}
+                      className={`w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 ease-out ${soldOut ? 'grayscale opacity-60' : ''}`}
                     />
                     {soldOut && (
                       <span className="absolute bottom-2.5 left-2.5 bg-slate-800 text-white text-[10px] font-bold px-2.5 py-0.5 rounded-full shadow">
@@ -1755,30 +1756,30 @@ export function App() {
                       </span>
                     )}
                   </div>
-                  <div className="p-3 w-full">
-                    <h3 className="font-bold text-slate-800 text-sm line-clamp-1">
+                  <div className="p-2.5 sm:p-3 w-full min-w-0">
+                    <h3 className="font-bold text-slate-800 text-xs sm:text-sm line-clamp-2 sm:line-clamp-1 leading-snug break-words">
                       {product.name}
                     </h3>
-                    <p className="text-xs text-slate-500 line-clamp-2 mt-1 leading-relaxed">
+                    <p className="text-[11px] sm:text-xs text-slate-500 line-clamp-2 mt-1 leading-relaxed break-words">
                       {product.description}
                     </p>
                     {isCombo(product) && (
-                      <p className="text-[11px] text-rose-600 font-semibold mt-1 line-clamp-2">
+                      <p className="text-[10px] sm:text-[11px] text-rose-600 font-semibold mt-1 line-clamp-2 break-words">
                         Inclui: {comboIncludes(product, products)}
                       </p>
                     )}
                   </div>
                 </button>
 
-                <div className="px-3 pb-3 pt-1 flex items-center justify-between">
-                  <span className="font-extrabold text-rose-600 text-base">
+                <div className="px-2.5 sm:px-3 pb-3 pt-1 flex items-center justify-between gap-1.5">
+                  <span className="font-extrabold text-rose-600 text-sm sm:text-base whitespace-nowrap">
                     R$ {product.price.toFixed(2).replace('.', ',')}
                   </span>
 
                   {soldOut ? (
                     <button
                       onClick={() => addToCart(product)}
-                      className="bg-slate-200 text-slate-500 text-xs font-bold px-3 py-2 rounded-full"
+                      className="bg-slate-200 text-slate-500 text-[11px] sm:text-xs font-bold px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-full transition-colors"
                       aria-label="Esgotado"
                     >
                       Esgotado
@@ -1786,16 +1787,16 @@ export function App() {
                   ) : qty === 0 ? (
                     <button
                       onClick={() => addToCart(product)}
-                      className="bg-rose-500 hover:bg-rose-600 active:scale-95 text-white p-2 rounded-full shadow-sm transition-all"
+                      className="bg-rose-500 hover:bg-rose-600 hover:scale-105 active:scale-90 text-white p-2 rounded-full shadow-sm transition-all duration-200"
                       aria-label="Adicionar"
                     >
                       <Plus className="w-4 h-4" />
                     </button>
                   ) : (
-                    <div className="flex items-center gap-2 bg-rose-50 border border-rose-200 rounded-full px-2 py-1">
+                    <div className="flex items-center gap-1.5 sm:gap-2 bg-rose-50 border border-rose-200 rounded-full px-2 py-1 animate-pop-badge">
                       <button
                         onClick={() => updateQuantity(product.id, -1)}
-                        className="text-rose-600 hover:bg-rose-200 rounded-full p-0.5"
+                        className="text-rose-600 hover:bg-rose-200 active:scale-90 rounded-full p-0.5 transition-all duration-150"
                       >
                         <Minus className="w-3.5 h-3.5" />
                       </button>
@@ -1804,7 +1805,7 @@ export function App() {
                       </span>
                       <button
                         onClick={() => updateQuantity(product.id, 1)}
-                        className="text-rose-600 hover:bg-rose-200 rounded-full p-0.5"
+                        className="text-rose-600 hover:bg-rose-200 active:scale-90 rounded-full p-0.5 transition-all duration-150"
                       >
                         <Plus className="w-3.5 h-3.5" />
                       </button>
@@ -1822,7 +1823,7 @@ export function App() {
   {/* ABA 2: CARRINHO E CHECKOUT */ }
   {
     activeTab === 'cart' && (
-      <div className="space-y-4">
+      <div key="tab-cart" className="space-y-4 animate-tab-enter">
         <h2 className="font-extrabold text-lg text-slate-800 flex items-center gap-2">
           <ShoppingBag className="w-5 h-5 text-rose-500" /> Seu Carrinho
         </h2>
@@ -2410,7 +2411,7 @@ export function App() {
   {/* ABA 3: MEUS PEDIDOS E ACOMPANHAMENTO */ }
   {
     activeTab === 'orders' && (
-      <div className="space-y-4">
+      <div key="tab-orders" className="space-y-4 animate-tab-enter">
         <h2 className="font-extrabold text-lg text-slate-800 flex items-center gap-2">
           <Clock className="w-5 h-5 text-rose-500" /> Meus Pedidos
         </h2>
@@ -2617,11 +2618,12 @@ export function App() {
                 className={`w-4 h-4 transition-transform ${showGuestFinished ? 'rotate-90' : ''}`}
               />
             </button>
-            {showGuestFinished &&
-              finishedGuestOrders.map((order) => (
+            {showGuestFinished && (
+              <div className="space-y-3 animate-tab-enter">
+                {finishedGuestOrders.map((order) => (
                 <div
                   key={order.id}
-                  className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-2"
+                  className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-2 transition-shadow hover:shadow-md"
                 >
                   <div className="flex items-center justify-between">
                     <div>
@@ -2685,7 +2687,9 @@ export function App() {
                     )}
                   </div>
                 </div>
-              ))}
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -2783,14 +2787,14 @@ export function App() {
       const modalSoldOut = modalStock <= 0 || !selectedProduct.available;
       return (
         <div
-          className="fixed inset-0 z-50 safe-modal-overlay bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="fixed inset-0 z-50 safe-modal-overlay bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fade-in"
           onClick={() => setSelectedProductId(null)}
           role="dialog"
           aria-modal="true"
           aria-labelledby="product-modal-title"
         >
           <div
-            className="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full overflow-hidden shadow-2xl max-h-[90dvh] flex flex-col"
+            className="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full overflow-hidden shadow-2xl max-h-[90dvh] flex flex-col animate-sheet-up"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="relative h-56 sm:h-64 bg-slate-100 shrink-0">
@@ -2835,34 +2839,34 @@ export function App() {
               ) : null}
             </div>
 
-            <div className="p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] sm:pb-5 space-y-4 overflow-y-auto">
+            <div className="p-4 sm:p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] sm:pb-5 space-y-3.5 sm:space-y-4 overflow-y-auto">
               <div className="flex items-start justify-between gap-3">
-                <div>
+                <div className="min-w-0 flex-1">
                   {selectedProduct.category && (
-                    <span className="text-[11px] font-bold uppercase tracking-wide text-rose-500">
+                    <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wide text-rose-500">
                       {selectedProduct.category}
                     </span>
                   )}
                   <h3
                     id="product-modal-title"
-                    className="font-extrabold text-lg text-slate-800 leading-snug"
+                    className="font-extrabold text-base sm:text-lg text-slate-800 leading-snug break-words"
                   >
                     {selectedProduct.name}
                   </h3>
                 </div>
-                <span className="font-extrabold text-xl text-rose-600 shrink-0">
+                <span className="font-extrabold text-lg sm:text-xl text-rose-600 shrink-0 whitespace-nowrap">
                   R$ {selectedProduct.price.toFixed(2).replace('.', ',')}
                 </span>
               </div>
 
-              <p className="text-sm text-slate-600 leading-relaxed whitespace-pre-line">
+              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed whitespace-pre-line break-words">
                 {selectedProduct.description || 'Sem descrição detalhada.'}
               </p>
 
               {isCombo(selectedProduct) && (
                 <div className="bg-rose-50 border border-rose-200 rounded-2xl p-3">
                   <p className="text-xs font-bold text-rose-700 mb-0.5">Itens do combo</p>
-                  <p className="text-xs text-rose-600 leading-relaxed">
+                  <p className="text-xs text-rose-600 leading-relaxed break-words">
                     {comboIncludes(selectedProduct, products)}
                   </p>
                 </div>
@@ -2939,8 +2943,8 @@ export function App() {
   {/* Modal de instrução de instalação no iPhone/iPad (Safari) */ }
   {
     showIosInstallHelp && (
-      <div className="fixed inset-0 z-50 safe-modal-overlay bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-        <div className="bg-white rounded-3xl max-w-sm w-full p-5 space-y-4 shadow-2xl max-h-[90dvh] overflow-y-auto">
+      <div className="fixed inset-0 z-50 safe-modal-overlay bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
+        <div className="bg-white rounded-3xl max-w-sm w-full p-5 space-y-4 shadow-2xl max-h-[90dvh] overflow-y-auto animate-sheet-up">
           <div className="flex items-center justify-between">
             <h3 className="font-extrabold text-base text-slate-800">
               Instalar no iPhone / iPad
@@ -3002,7 +3006,7 @@ export function App() {
     stockNotice && (
       <div
         role="alert"
-        className="fixed safe-toast-top inset-x-3 z-50 max-w-md mx-auto bg-slate-800 text-white text-sm font-semibold rounded-2xl px-4 py-3 shadow-xl text-center"
+        className="fixed safe-toast-top inset-x-3 z-50 max-w-md mx-auto bg-slate-800/95 backdrop-blur-md text-white text-xs sm:text-sm font-semibold rounded-2xl px-4 py-3 shadow-xl text-center break-words leading-snug animate-toast-slide"
       >
         {stockNotice}
       </div>
@@ -3014,7 +3018,7 @@ export function App() {
     reviewReminderToast && !stockNotice && pendingReviewOrders.length > 0 && (
       <div
         role="status"
-        className="fixed safe-toast-top inset-x-3 z-50 max-w-md mx-auto bg-amber-500 text-white text-xs sm:text-sm font-bold rounded-2xl px-4 py-3 shadow-xl flex items-center justify-between gap-3"
+        className="fixed safe-toast-top inset-x-3 z-50 max-w-md mx-auto bg-amber-500/95 backdrop-blur-md text-white text-xs sm:text-sm font-bold rounded-2xl px-4 py-3 shadow-xl flex items-center justify-between gap-3 animate-toast-slide"
       >
         <button
           type="button"
@@ -3039,7 +3043,7 @@ export function App() {
   {/* Aviso de cookies */ }
   {
     consent === null && (
-      <div className="fixed safe-cookie-bottom inset-x-3 z-40 max-w-md mx-auto bg-white rounded-3xl shadow-2xl border border-slate-200 p-4 space-y-3">
+      <div className="fixed safe-cookie-bottom inset-x-3 z-40 max-w-md mx-auto bg-white/95 backdrop-blur-md rounded-3xl shadow-2xl border border-slate-200 p-4 space-y-3 animate-sheet-up">
         <p className="text-xs text-slate-600 leading-relaxed">
           🍪 Posso lembrar de você neste aparelho? Se aceitar, guardo seu nome, endereço e o tema
           escolhido para agilizar os próximos pedidos.
@@ -3063,28 +3067,31 @@ export function App() {
   }
 
   {/* Barra de Navegação Inferior Fixa */ }
-      <nav className="fixed bottom-0 inset-x-0 z-30 safe-bottom-bar bg-white border-t border-slate-200 rounded-t-3xl shadow-lg overflow-hidden">
+      <nav className="fixed bottom-0 inset-x-0 z-30 safe-bottom-bar bg-white/90 backdrop-blur-lg border-t border-slate-200 rounded-t-3xl shadow-lg overflow-hidden">
         <div className="max-w-4xl mx-auto grid grid-cols-3">
           <button
             type="button"
             onClick={() => setActiveTab('shop')}
-            className={`w-full py-2.5 px-2 flex flex-col items-center justify-center gap-1 text-xs font-semibold cursor-pointer transition-colors hover:bg-slate-100/70 active:bg-slate-100 dark:hover:bg-slate-700/40 dark:active:bg-slate-700/60 ${activeTab === 'shop' ? 'text-rose-500' : 'text-slate-400'
+            className={`w-full py-2.5 px-2 flex flex-col items-center justify-center gap-1 text-[11px] sm:text-xs font-semibold cursor-pointer transition-all duration-200 hover:bg-slate-100/70 active:scale-95 dark:hover:bg-slate-700/40 ${activeTab === 'shop' ? 'text-rose-500' : 'text-slate-400'
               }`}
           >
-            <Store className="w-5 h-5" />
+            <Store className={`w-5 h-5 transition-transform duration-200 ${activeTab === 'shop' ? '-translate-y-0.5 scale-110' : ''}`} />
             <span>Início</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('cart')}
-            className={`w-full py-2.5 px-2 flex flex-col items-center justify-center gap-1 text-xs font-semibold cursor-pointer transition-colors hover:bg-slate-100/70 active:bg-slate-100 dark:hover:bg-slate-700/40 dark:active:bg-slate-700/60 ${activeTab === 'cart' ? 'text-rose-500' : 'text-slate-400'
+            className={`w-full py-2.5 px-2 flex flex-col items-center justify-center gap-1 text-[11px] sm:text-xs font-semibold cursor-pointer transition-all duration-200 hover:bg-slate-100/70 active:scale-95 dark:hover:bg-slate-700/40 ${activeTab === 'cart' ? 'text-rose-500' : 'text-slate-400'
               }`}
           >
             <span className="relative inline-flex">
-              <ShoppingBag className="w-5 h-5" />
+              <ShoppingBag className={`w-5 h-5 transition-transform duration-200 ${activeTab === 'cart' ? '-translate-y-0.5 scale-110' : ''}`} />
               {totalItems > 0 && (
-                <span className="absolute -top-1.5 -right-2 bg-rose-500 text-white text-[10px] font-bold min-w-[16px] h-4 px-1 rounded-full flex items-center justify-center">
+                <span
+                  key={totalItems}
+                  className="absolute -top-1.5 -right-2 bg-rose-500 text-white text-[10px] font-bold min-w-[16px] h-4 px-1 rounded-full flex items-center justify-center animate-pop-badge"
+                >
                   {totalItems}
                 </span>
               )}
@@ -3095,10 +3102,10 @@ export function App() {
           <button
             type="button"
             onClick={() => setActiveTab('orders')}
-            className={`w-full py-2.5 px-2 flex flex-col items-center justify-center gap-1 text-xs font-semibold cursor-pointer transition-colors hover:bg-slate-100/70 active:bg-slate-100 dark:hover:bg-slate-700/40 dark:active:bg-slate-700/60 ${activeTab === 'orders' ? 'text-rose-500' : 'text-slate-400'
+            className={`w-full py-2.5 px-2 flex flex-col items-center justify-center gap-1 text-[11px] sm:text-xs font-semibold cursor-pointer transition-all duration-200 hover:bg-slate-100/70 active:scale-95 dark:hover:bg-slate-700/40 ${activeTab === 'orders' ? 'text-rose-500' : 'text-slate-400'
               }`}
           >
-            <Package className="w-5 h-5" />
+            <Package className={`w-5 h-5 transition-transform duration-200 ${activeTab === 'orders' ? '-translate-y-0.5 scale-110' : ''}`} />
             <span>Pedidos</span>
           </button>
         </div>
@@ -3110,9 +3117,9 @@ export function App() {
           role="alertdialog"
           aria-modal="true"
           aria-labelledby="update-dialog-title"
-          className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in"
         >
-          <div className="bg-white rounded-3xl max-w-sm w-full p-5 space-y-4 shadow-2xl border border-slate-200 text-center">
+          <div className="bg-white rounded-3xl max-w-sm w-full p-5 space-y-4 shadow-2xl border border-slate-200 text-center animate-sheet-up">
             <div className="mx-auto w-12 h-12 rounded-full bg-rose-50 text-rose-500 flex items-center justify-center">
               <RefreshCw className="w-6 h-6" />
             </div>

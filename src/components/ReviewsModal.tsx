@@ -219,8 +219,8 @@ export const ReviewsModal: React.FC<ReviewsModalProps> = ({
   const activeStars = hoverRating || rating;
 
   return (
-    <div className="fixed inset-0 z-50 pt-[env(safe-area-inset-top)] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="bg-white w-full max-w-xl max-h-[90dvh] rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden">
+    <div className="fixed inset-0 z-50 pt-[env(safe-area-inset-top)] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fade-in">
+      <div className="bg-white w-full max-w-xl max-h-[90dvh] rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden animate-sheet-up">
         {/* Cabeçalho */}
         <div className="bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 text-white px-5 py-4 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -292,7 +292,7 @@ export const ReviewsModal: React.FC<ReviewsModalProps> = ({
         </div>
 
         {/* Conteúdo com rolagem */}
-        <div className="p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] sm:pb-5 overflow-y-auto space-y-4">
+        <div key={tab} className="p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] sm:pb-5 overflow-y-auto space-y-4 animate-tab-enter">
           {submitSuccess && tab === 'list' && (
             <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-2xl p-3">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
