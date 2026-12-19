@@ -43,6 +43,7 @@ export interface CustomerProfile {
   number: string;
   complement?: string;
   distanceKm: number;
+  pickup?: boolean;
   deliveryMode?: DeliveryMode;
   scheduledDate?: string;
   scheduledTime?: string;
@@ -84,6 +85,10 @@ export interface Order {
   deliveredAt?: number;
   reviewed?: boolean;
   reviewedAt?: number;
+  cashConfirmationPending?: boolean;
+  needsAdminAttention?: boolean;
+  attentionReason?: string;
+  paidVerified?: boolean;
 }
 
 export interface StoreSettings {

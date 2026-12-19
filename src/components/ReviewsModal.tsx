@@ -207,7 +207,11 @@ export const ReviewsModal: React.FC<ReviewsModalProps> = ({
 
       setComment('');
       setRating(5);
-      setSubmitSuccess('Obrigado! Sua avaliação foi publicada e já está visível para todos.');
+      setSubmitSuccess(
+        data.pending
+          ? 'Obrigado! Sua avaliação foi enviada e aparecerá após a aprovação da loja.'
+          : 'Obrigado! Sua avaliação foi publicada e já está visível para todos.'
+      );
       setTab('list');
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Erro ao enviar avaliação.');

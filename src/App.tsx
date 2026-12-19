@@ -44,7 +44,7 @@ import type {
   StoreSettings,
   Coupon,
 } from './types';
-import { OUT_OF_STOCK_MSG, checkCart, comboIncludes, isCombo, unitsAvailable } from './stock';
+import { OUT_OF_STOCK_MSG, checkCart, comboIncludes, isCombo, lowStockLabel, unitsAvailable } from './stock';
 import { INITIAL_PRODUCTS } from './data/mockProducts';
 import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import type { User } from 'firebase/auth';
@@ -53,10 +53,20 @@ import { subscribeProducts } from './services/productService';
 import {
   addDaysToDateStr,
   calculateShippingByCep,
+  feeForMode,
+  formatBRL,
+  formatKm,
   getAvailableNightSlots,
   getFortalezaTodayInfo,
+  isValidWhatsappBR,
   lookupAddressByCep,
+  maskCep,
+  maskWhatsappBR,
+  matchesSearch,
   NIGHT_DELIVERY_SLOTS,
+  parseMoneyBR,
+  quoteSnapshotKey,
+  whatsappDigits,
   type ShippingResult,
 } from './services/shippingService';
 import {
@@ -105,12 +115,9 @@ const AdminPanel = lazy(() =>
 
 const CART_KEY = 'dindin_cart';
 const CONSENT_KEY = 'dindin_cookie_consent';
-const SAVED_KEYS = [
-  'dindin_guest_id',
-  'dindin_customer_profile',
-  'dindin_orders',
-  'dindin_theme',
-];
+// Chaves de "lembrar de mim": só persistem com aceite (A16). O tema é
+// preferência de exibição e persiste sempre, fora desta lista.
+const SAVED_KEYS = [CART_KEY, 'dindin_guest_id', 'dindin_customer_profile', 'dindin_orders'];
 type Consent = 'accepted' | 'declined' | null;
 type Theme = 'light' | 'dark';
 
@@ -136,6 +143,32 @@ function readSaved<T>(key: string, allowed: boolean, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+// Expirado também é status final: sai da lista ativa e para o polling.
+const isFinalGuestOrder = (order: Order): boolean =>
+  isFinalStatus(order.status) || order.status === 'Expirado';
+
+// Lista do servidor nunca apaga o histórico local: mescla por id (servidor vence).
+function mergeOrders(serverList: Order[], localList: Order[]): Order[] {
+  const byId = new Map<string, Order>();
+  for (const order of localList) if (order?.id) byId.set(order.id, order);
+  for (const order of serverList) if (order?.id) byId.set(order.id, order);
+  return [...byId.values()].sort(
+    (a, b) => (b.createdAtTimestamp || 0) - (a.createdAtTimestamp || 0)
+  );
+}
+
+function formatOrderWhen(order: Order): string {
+  if (!order.createdAtTimestamp) return order.createdAt;
+  const when = new Date(order.createdAtTimestamp);
+  const time = when.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  const dayKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+  const today = new Date();
+  const yesterday = new Date(today.getTime() - 24 * 60 * 60 * 1000);
+  if (dayKey(when) === dayKey(today)) return `Hoje às ${time}`;
+  if (dayKey(when) === dayKey(yesterday)) return `Ontem às ${time}`;
+  return `${when.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })} às ${time}`;
 }
 
 function formatRemaining(ms: number): string {
@@ -194,8 +227,18 @@ export function App() {
   });
   const saveAllowed = consent === 'accepted';
 
-  // Identificador do dispositivo (sincronizado entre localStorage, cookie, IndexedDB e servidor)
-  const [guestId, setGuestId] = useState<string>(() => getLocalGuestIdSync());
+  // Identificador do dispositivo: só é lido/guardado neste aparelho com aceite.
+  // Sem aceite, a identidade essencial do pedido vive só no cookie assinado.
+  const [guestId, setGuestId] = useState<string>(() =>
+    consent === 'accepted' ? getLocalGuestIdSync() : ''
+  );
+  // Houve pedido nesta sessão (ou retorno do pagamento): buscar os pedidos
+  // pelo cookie é essencial para concluir/acompanhar, mesmo sem aceite.
+  const [hasOrderSession, setHasOrderSession] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search.replace(/\?/g, '&'));
+    return Boolean(params.get('order_id'));
+  });
 
   // Aba ativa (inicializada a partir da URL caso venha de notificação push ou #admin)
   const [activeTab, setActiveTab] = useState<'shop' | 'cart' | 'orders' | 'admin'>(() => {
@@ -254,7 +297,15 @@ export function App() {
     const isEditableTarget = (target: EventTarget | null): boolean => {
       if (!(target instanceof HTMLElement)) return false;
       const tag = target.tagName;
-      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+      // Campos e textos importantes (código do pedido, valores, endereço)
+      // continuam selecionáveis/copiáveis no touch.
+      return (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        target.isContentEditable ||
+        Boolean(target.closest('.selectable-text'))
+      );
     };
     const blockTouchAction = (e: Event) => {
       if (!isTouchDevice || isEditableTarget(e.target)) return;
@@ -408,7 +459,7 @@ export function App() {
 
   // Tema claro/escuro
   const [theme, setTheme] = useState<Theme>(() => {
-    const saved = saveAllowed ? localStorage.getItem('dindin_theme') : null;
+    const saved = localStorage.getItem('dindin_theme');
     if (saved === 'dark' || saved === 'light') return saved;
     return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   });
@@ -433,7 +484,7 @@ export function App() {
   const [productsError, setProductsError] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [shopFilter, setShopFilter] = useState<'all' | 'available' | 'Gourmet' | 'Combos'>('all');
-  const [cart, setCart] = useState<CartItem[]>(() => readSaved<CartItem[]>(CART_KEY, true, []));
+  const [cart, setCart] = useState<CartItem[]>(() => readSaved<CartItem[]>(CART_KEY, saveAllowed, []));
   const [selectedProductId, setSelectedProductId] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
     return new URLSearchParams(window.location.search).get('produto');
@@ -502,6 +553,9 @@ export function App() {
   );
 
   useEffect(() => {
+    // Sem aceite não sincronizamos perfil nem fingerprint ao abrir o site;
+    // a sessão só é resolvida ao concluir um pedido ou ativar notificações.
+    if (!saveAllowed) return;
     let active = true;
     void resolveDeviceSession(getLocalGuestIdSync()).then((session) => {
       if (!active) return;
@@ -517,7 +571,7 @@ export function App() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [saveAllowed]);
 
   // Frete, Modalidade (Flash moto / Agendada noite / Retirada), Cupom e Checkout
   const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>('flash');
@@ -547,10 +601,29 @@ export function App() {
   const [submittingOrder, setSubmittingOrder] = useState<boolean>(false);
   const submittingRef = useRef<boolean>(false);
   const [checkoutError, setCheckoutError] = useState<string>('');
+  // Erros junto ao campo (A18) e confirmação quando o total do servidor
+  // diverge do exibido (A15).
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [totalDivergence, setTotalDivergence] = useState<{
+    order: Order;
+    displayedTotal: number;
+  } | null>(null);
+  const [divergenceError, setDivergenceError] = useState<string>('');
+  const [cancellingOrderId, setCancellingOrderId] = useState<string>('');
+  // Token anti-corrida da cotação (A14) + contexto do cupom p/ revalidar.
+  const quoteRequestRef = useRef<number>(0);
+  const profileRef = useRef(profile);
+  const deliveryModeRef = useRef(deliveryMode);
+  useEffect(() => {
+    profileRef.current = profile;
+    deliveryModeRef.current = deliveryMode;
+  }, [profile, deliveryMode]);
+  const couponContextRef = useRef<string>('');
+  const couponTokenRef = useRef<number>(0);
 
   // Pedidos do cliente e pedidos globais do admin
   const [guestOrders, setGuestOrders] = useState<Order[]>(() =>
-    readSaved<Order[]>('dindin_orders', true, []).map(normalizeOrder)
+    readSaved<Order[]>('dindin_orders', saveAllowed, []).map(normalizeOrder)
   );
   const [allOrders, setAllOrders] = useState<Order[]>([]);
   const [showGuestFinished, setShowGuestFinished] = useState<boolean>(false);
@@ -582,16 +655,22 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    if (!saveAllowed) return;
     try {
       localStorage.setItem(CART_KEY, JSON.stringify(cart));
     } catch {
       // ignore quota
     }
-  }, [cart]);
+  }, [cart, saveAllowed]);
 
   useEffect(() => {
-    localStorage.setItem('dindin_orders', JSON.stringify(guestOrders));
-  }, [guestOrders]);
+    if (!saveAllowed) return;
+    try {
+      localStorage.setItem('dindin_orders', JSON.stringify(guestOrders));
+    } catch {
+      // ignore quota
+    }
+  }, [guestOrders, saveAllowed]);
 
   useEffect(() => {
     if (!saveAllowed) return;
@@ -605,8 +684,13 @@ export function App() {
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
-    if (saveAllowed) localStorage.setItem('dindin_theme', theme);
-  }, [theme, saveAllowed]);
+    // Tema é preferência de exibição: persiste sempre, com ou sem aceite.
+    try {
+      localStorage.setItem('dindin_theme', theme);
+    } catch {
+      // ignore quota
+    }
+  }, [theme]);
 
   // Ao abrir o site: libera o estoque de pedidos Pix/cartão vencidos e não pagos
   useEffect(() => {
@@ -642,13 +726,35 @@ export function App() {
   const handleConsent = (choice: 'accepted' | 'declined') => {
     localStorage.setItem(CONSENT_KEY, choice);
     if (choice === 'declined') {
-      SAVED_KEYS.filter((k) => k !== 'dindin_guest_id' && k !== 'dindin_orders').forEach((k) =>
-        localStorage.removeItem(k)
-      );
+      // Apaga o que estava guardado neste aparelho (carrinho, pedidos, perfil
+      // e identificador). O tema escolhido continua valendo. Carrinho e
+      // pedidos da sessão atual seguem na tela, só não ficam salvos.
+      SAVED_KEYS.forEach((k) => localStorage.removeItem(k));
       void persistProfileLocally(null);
       if (guestId) void syncDeviceSessionProfile(guestId, null);
-    } else if (guestId) {
-      void syncDeviceSessionProfile(guestId, { ...profile, guestId });
+    } else {
+      // Recupera o que já estava salvo neste aparelho (ex.: de antes desta
+      // versão) para o aceite não apagar carrinho/pedidos/perfil existentes.
+      const savedCart = readSaved<CartItem[]>(CART_KEY, true, []);
+      if (cart.length === 0 && savedCart.length > 0) setCart(savedCart);
+      const savedOrders = readSaved<Order[]>('dindin_orders', true, []).map(normalizeOrder);
+      if (savedOrders.length > 0) {
+        setGuestOrders((prev) => mergeOrders(prev, savedOrders));
+      }
+      const savedProfile = readSaved<CustomerProfile | null>(
+        'dindin_customer_profile',
+        true,
+        null
+      );
+      if (savedProfile && !profile.name.trim() && !profile.whatsapp.trim()) {
+        setProfile((prev) => ({ ...prev, ...savedProfile }));
+      }
+      // Ao aceitar, resolve a sessão e sincroniza o perfil; os efeitos de
+      // persistência passam a guardar carrinho/pedidos/perfil.
+      void resolveDeviceSession(guestId || getLocalGuestIdSync()).then((session) => {
+        setGuestId(session.guestId);
+        void syncDeviceSessionProfile(session.guestId, { ...profile, guestId: session.guestId });
+      });
     }
     setConsent(choice);
   };
@@ -707,36 +813,52 @@ export function App() {
     );
   }, []);
 
-  // Busca pedidos do próprio dispositivo via API autenticada pelo cookie HttpOnly / assinatura
+  // Produto excluído do cardápio não vira item fantasma bloqueando o checkout:
+  // sai do carrinho com aviso (erro/carregamento do cardápio não apaga nada).
   useEffect(() => {
-    if (!firebaseReady || !guestId) return;
+    if (productsLoading || products.length === 0 || cart.length === 0) return;
+    const removed = cart.filter((item) => !products.some((prod) => prod.id === item.product.id));
+    if (removed.length === 0) return;
+    setCart((prev) => prev.filter((item) => products.some((prod) => prod.id === item.product.id)));
+    showStockNotice(
+      `Item removido do carrinho porque saiu do cardápio: ${removed
+        .map((item) => item.product.name)
+        .join(', ')}.`
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [products, productsLoading]);
+
+  // Busca pedidos do próprio dispositivo via cookie assinado de sessão.
+  // Só com aceite ou quando há pedido nesta sessão (essencial p/ acompanhar).
+  const canFetchMyOrders = saveAllowed || hasOrderSession;
+  useEffect(() => {
+    if (!firebaseReady || !canFetchMyOrders) return;
     let active = true;
-    void fetchMyOrdersFromServer().then((list) => {
-      if (active && list) setGuestOrders(list);
-    });
-    const onFocus = () => {
+    const refresh = () => {
       void fetchMyOrdersFromServer().then((list) => {
-        if (active && list) setGuestOrders(list);
+        // Resposta vazia/parcial do servidor não apaga o histórico da tela.
+        if (active && list) setGuestOrders((prev) => mergeOrders(list, prev));
       });
     };
-    window.addEventListener('focus', onFocus);
+    refresh();
+    window.addEventListener('focus', refresh);
     return () => {
       active = false;
-      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('focus', refresh);
     };
-  }, [guestId]);
+  }, [canFetchMyOrders]);
 
-  const hasActiveGuestOrders = guestOrders.some((o) => !isFinalStatus(o.status));
+  const hasActiveGuestOrders = guestOrders.some((o) => !isFinalGuestOrder(o));
   useEffect(() => {
-    if (!firebaseReady || !guestId) return;
+    if (!firebaseReady || !canFetchMyOrders) return;
     if (!hasActiveGuestOrders && activeTab !== 'orders') return;
     const timer = window.setInterval(() => {
       void fetchMyOrdersFromServer().then((list) => {
-        if (list) setGuestOrders(list);
+        if (list) setGuestOrders((prev) => mergeOrders(list, prev));
       });
     }, 12_000);
     return () => window.clearInterval(timer);
-  }, [guestId, hasActiveGuestOrders, activeTab]);
+  }, [canFetchMyOrders, hasActiveGuestOrders, activeTab]);
 
   const loadStockLogs = async () => {
     if (!firebaseReady || !adminUnlocked) return;
@@ -753,7 +875,13 @@ export function App() {
   useEffect(() => {
     if (!firebaseReady || !adminUnlocked) return;
     let active = true;
-    void syncAdminPushSubscription(guestId);
+    if (guestId) {
+      void syncAdminPushSubscription(guestId);
+    } else {
+      void resolveDeviceSession().then((session) => {
+        if (active) setGuestId(session.guestId);
+      });
+    }
     void fetchStockLogs().then((list) => {
       if (active) setStockLogs(list);
     });
@@ -969,7 +1097,7 @@ export function App() {
     return cart.find((item) => item.product.id === productId)?.quantity || 0;
   };
 
-  const cartProblem = submittingOrder
+  const cartProblem = submittingOrder || productsLoading
     ? ({ ok: true } as const)
     : checkCart(
         cart.map((i) => ({ productId: i.product.id, quantity: i.quantity })),
@@ -978,6 +1106,7 @@ export function App() {
   const subtotal = cart.reduce((acc, item) => acc + item.product.price * item.quantity, 0);
   const totalItems = cart.reduce((acc, item) => acc + item.quantity, 0);
   const effectiveShippingFee = pickupMode ? 0 : deliveryFee;
+  const shippingPending = !pickupMode && !cepCalculated;
   const computedCouponDiscount = useMemo(() => {
     if (!appliedCoupon) return 0;
     let raw = 0;
@@ -1002,24 +1131,31 @@ export function App() {
   const fortalezaToday = getFortalezaTodayInfo().dateStr;
   const maxScheduleDate = addDaysToDateStr(fortalezaToday, 14);
 
+  const clearFieldError = (field: string) =>
+    setFieldErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+
+  // Qualquer edição de CEP/número/endereço/modalidade invalida a cotação
+  // anterior e descarta resposta em andamento (A11/A14).
+  const invalidateQuote = () => {
+    quoteRequestRef.current += 1;
+    setCepCalculated(false);
+    setShippingQuote(null);
+    setDeliveryFee(0);
+    setMapsRouteUrl('');
+    setLoadingCep(false);
+  };
+
   const handleSelectDeliveryMode = (mode: DeliveryMode) => {
+    if (mode === deliveryMode) return;
     setDeliveryMode(mode);
     setCepError('');
     setCheckoutError('');
-    if (mode === 'pickup') {
-      setDeliveryFee(0);
-      if (
-        appliedCoupon &&
-        (appliedCoupon.type === 'free_shipping' ||
-          appliedCoupon.type === 'shipping_percent' ||
-          appliedCoupon.type === 'shipping_fixed')
-      ) {
-        setAppliedCoupon(null);
-        setCouponError('Cupom de frete removido porque você selecionou retirada no local.');
-      }
-      return;
-    }
-
+    invalidateQuote();
     if (mode === 'scheduled') {
       const slots = getAvailableNightSlots(scheduledDate);
       if (slots.length === 0) {
@@ -1030,75 +1166,99 @@ export function App() {
         setScheduledTime(slots[0]);
       }
     }
-
-    if (cepCalculated && shippingQuote) {
-      const nextFee = mode === 'flash' ? shippingQuote.flashFee : shippingQuote.normalFee;
-      setDeliveryFee(nextFee);
-      if (
-        nextFee <= 0 &&
-        appliedCoupon &&
-        (appliedCoupon.type === 'shipping_percent' || appliedCoupon.type === 'shipping_fixed')
-      ) {
-        setAppliedCoupon(null);
-        setCouponError('O frete deste endereço já é grátis na entrega agendada; o cupom exclusivo de frete foi removido.');
-      }
+    if (
+      mode === 'pickup' &&
+      appliedCoupon &&
+      (appliedCoupon.type === 'free_shipping' ||
+        appliedCoupon.type === 'shipping_percent' ||
+        appliedCoupon.type === 'shipping_fixed')
+    ) {
+      setAppliedCoupon(null);
+      couponContextRef.current = '';
+      setCouponError('Cupom de frete removido porque você selecionou retirada no local.');
     }
   };
 
   // Cálculo de Frete (exige número da casa/apto antes de calcular distância no mapa)
   const handleCalculateCep = async () => {
-    if (pickupMode) return;
+    if (pickupMode || loadingCep) return;
     setCepError('');
     const cleanCep = profile.cep.replace(/\D/g, '');
-    if (cleanCep.length !== 8) {
-      setCepError('CEP inválido. Digite os 8 números.');
-      setCepCalculated(false);
+    const errors: Record<string, string> = {};
+    if (cleanCep.length !== 8) errors.cep = 'CEP inválido. Digite os 8 números.';
+    if (!profile.number.trim()) errors.number = 'Informe o número da casa ou apartamento.';
+    if (!profile.street.trim()) errors.street = 'Informe a rua (confira o CEP ou digite).';
+    if (!profile.neighborhood.trim()) errors.neighborhood = 'Informe o bairro.';
+    if (Object.keys(errors).length > 0) {
+      setFieldErrors((prev) => ({ ...prev, ...errors }));
+      setCepError('Confira os campos do endereço destacados abaixo.');
+      invalidateQuote();
       return;
     }
-    if (!profile.number.trim()) {
-      setCepError('Informe o número da casa ou apartamento antes de calcular o frete.');
-      setCepCalculated(false);
-      return;
-    }
+    const mode = deliveryMode === 'scheduled' ? 'scheduled' : 'flash';
+    const snapshot = quoteSnapshotKey({
+      cep: profile.cep,
+      number: profile.number,
+      deliveryMode: mode,
+      street: profile.street,
+      neighborhood: profile.neighborhood,
+      city: profile.city,
+    });
+    const token = ++quoteRequestRef.current;
     setLoadingCep(true);
     try {
       const result = await calculateShippingByCep({
         cep: profile.cep,
         number: profile.number,
-        deliveryMode: deliveryMode === 'scheduled' ? 'scheduled' : 'flash',
+        deliveryMode: mode,
         street: profile.street,
         neighborhood: profile.neighborhood,
         city: profile.city,
       });
+      // Resposta velha (endereço/modalidade mudaram no meio): descarta (A14).
+      const current = profileRef.current;
+      const currentSnapshot = quoteSnapshotKey({
+        cep: current.cep,
+        number: current.number,
+        deliveryMode: deliveryModeRef.current,
+        street: current.street,
+        neighborhood: current.neighborhood,
+        city: current.city,
+      });
+      if (token !== quoteRequestRef.current || currentSnapshot !== snapshot) return;
       setProfile((prev) => ({
         ...prev,
-        street: result.street,
-        neighborhood: result.neighborhood,
-        city: result.city,
+        // Endereço resolvido pelo servidor; campo vazio não apaga o digitado.
+        street: result.street || prev.street,
+        neighborhood: result.neighborhood || prev.neighborhood,
+        city: result.city || prev.city,
         distanceKm: result.distanceKm,
       }));
       setShippingQuote(result);
-      setDeliveryFee(result.fee);
+      setDeliveryFee(feeForMode(result, mode));
       setMapsRouteUrl(result.mapsUrl || '');
       setCepCalculated(true);
-      if (
-        result.fee <= 0 &&
-        appliedCoupon &&
-        (appliedCoupon.type === 'shipping_percent' || appliedCoupon.type === 'shipping_fixed')
-      ) {
-        setAppliedCoupon(null);
-        setCouponError('O frete deste endereço já é grátis; o cupom exclusivo de frete foi removido.');
-      }
     } catch (err: any) {
+      if (token !== quoteRequestRef.current) return;
       setCepError(err.message || 'Erro ao calcular frete.');
       setCepCalculated(false);
       setShippingQuote(null);
       setDeliveryFee(0);
       setMapsRouteUrl('');
     } finally {
-      setLoadingCep(false);
+      if (token === quoteRequestRef.current) setLoadingCep(false);
     }
   };
+
+  const couponContextKey = () =>
+    [
+      subtotal.toFixed(2),
+      effectiveShippingFee.toFixed(2),
+      deliveryMode,
+      whatsappDigits(profile.whatsapp),
+      paymentMethod,
+      cepCalculated ? 'calc' : 'pending',
+    ].join('|');
 
   const handleApplyCoupon = async () => {
     const code = normalizeCouponCode(couponInput);
@@ -1107,6 +1267,7 @@ export function App() {
       setCouponError('Digite o código do cupom.');
       return;
     }
+    if (validatingCoupon) return;
     setValidatingCoupon(true);
     try {
       const validated = await validateCouponOnServer({
@@ -1114,37 +1275,99 @@ export function App() {
         subtotal,
         deliveryFee: effectiveShippingFee,
         paymentMethod,
-        guestId,
         whatsapp: profile.whatsapp,
       });
       setAppliedCoupon(validated);
       setCouponInput(validated.code);
+      couponContextRef.current = couponContextKey();
       showStockNotice(`Cupom ${validated.code} aplicado!`);
     } catch (err) {
       setAppliedCoupon(null);
+      couponContextRef.current = '';
       setCouponError(err instanceof Error ? err.message : 'Cupom inválido.');
     } finally {
       setValidatingCoupon(false);
     }
   };
 
+  // Cupom revalida quando subtotal, modalidade, frete ou WhatsApp mudam.
+  useEffect(() => {
+    if (!appliedCoupon || submittingOrder || cart.length === 0) return;
+    const context = couponContextKey();
+    if (!couponContextRef.current) {
+      couponContextRef.current = context;
+      return;
+    }
+    if (context === couponContextRef.current) return;
+    const isShippingCoupon =
+      appliedCoupon.type === 'free_shipping' ||
+      appliedCoupon.type === 'shipping_percent' ||
+      appliedCoupon.type === 'shipping_fixed';
+    // Cupom de frete espera a nova cotação; revalida assim que ela chegar.
+    if (isShippingCoupon && shippingPending) return;
+    const digits = whatsappDigits(profile.whatsapp);
+    if (digits.length > 0 && digits.length < 11) return; // WhatsApp ainda sendo digitado
+    const token = ++couponTokenRef.current;
+    const timer = window.setTimeout(() => {
+      void validateCouponOnServer({
+        code: appliedCoupon.code,
+        subtotal,
+        deliveryFee: effectiveShippingFee,
+        paymentMethod,
+        whatsapp: profile.whatsapp,
+      })
+        .then((validated) => {
+          if (token !== couponTokenRef.current) return;
+          couponContextRef.current = context;
+          setAppliedCoupon(validated);
+        })
+        .catch((err) => {
+          if (token !== couponTokenRef.current) return;
+          couponContextRef.current = '';
+          setAppliedCoupon(null);
+          setCouponError(
+            err instanceof Error
+              ? `Cupom removido: ${err.message}`
+              : 'Cupom removido porque não vale mais para este pedido.'
+          );
+        });
+    }, 700);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appliedCoupon, subtotal, effectiveShippingFee, deliveryMode, profile.whatsapp, paymentMethod, cepCalculated]);
+
   const handleReorder = (order: Order) => {
+    if (
+      cart.length > 0 &&
+      !window.confirm('Pedir novamente substitui os itens atuais do carrinho. Continuar?')
+    ) {
+      return;
+    }
     const nextCart: CartItem[] = [];
     const unavailableNames: string[] = [];
     for (const line of order.items || []) {
-      const currentProduct = products.find((p) => p.id === line.product?.id);
+      const currentProduct = products.find((prod) => prod.id === line.product?.id);
       if (!currentProduct || !currentProduct.available) {
         unavailableNames.push(line.product?.name || 'Item');
         continue;
       }
-      const avail = unitsAvailable(currentProduct, products);
-      if (avail <= 0) {
-        unavailableNames.push(currentProduct.name);
-        continue;
+      // Adiciona unidade a unidade conferindo o estoque real (inclusive
+      // componentes de combo), sem passar do disponível.
+      let added = 0;
+      const wanted = Math.max(1, Math.floor(line.quantity) || 1);
+      while (added < wanted) {
+        const trial = nextCart.map((i) => ({ productId: i.product.id, quantity: i.quantity }));
+        const idx = trial.findIndex((i) => i.productId === currentProduct.id);
+        if (idx >= 0) trial[idx] = { ...trial[idx], quantity: trial[idx].quantity + 1 };
+        else trial.push({ productId: currentProduct.id, quantity: 1 });
+        if (!checkCart(trial, products).ok) break;
+        const existing = nextCart.find((i) => i.product.id === currentProduct.id);
+        if (existing) existing.quantity += 1;
+        else nextCart.push({ product: currentProduct, quantity: 1 });
+        added += 1;
       }
-      const qty = Math.min(avail, Math.max(1, line.quantity));
-      if (qty < line.quantity) unavailableNames.push(`${currentProduct.name} (máx. ${qty})`);
-      nextCart.push({ product: currentProduct, quantity: qty });
+      if (added === 0) unavailableNames.push(currentProduct.name);
+      else if (added < wanted) unavailableNames.push(`${currentProduct.name} (máx. ${added})`);
     }
     if (nextCart.length === 0) {
       showStockNotice('Os sabores deste pedido estão esgotados no momento.');
@@ -1159,6 +1382,22 @@ export function App() {
     }
   };
 
+  // Fecha um pedido já criado no servidor: limpa carrinho/cupom/troco e
+  // segue para o pagamento ou para a aba de pedidos.
+  const finishPlacedOrder = (order: Order) => {
+    setCart([]);
+    setAppliedCoupon(null);
+    setCouponInput('');
+    couponContextRef.current = '';
+    setChangeFor('');
+    setTotalDivergence(null);
+    if (order.checkoutUrl) {
+      window.location.href = order.checkoutUrl;
+      return;
+    }
+    setActiveTab('orders');
+  };
+
   // Finalizar Pedido (Dinheiro direto | Pix/Cartão via InfinitePay)
   const handleCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1169,14 +1408,44 @@ export function App() {
       setCheckoutError(storeSettings.closedMessage || 'A loja está fechada no momento.');
       return;
     }
-
-    if (!profile.name.trim() || !profile.whatsapp.trim()) {
-      setCheckoutError('Preencha seu nome e número de WhatsApp.');
+    if (productsLoading) {
+      setCheckoutError('Aguarde o cardápio carregar para finalizar.');
       return;
     }
 
-    if (!pickupMode && (!cepCalculated || !profile.number.trim())) {
-      setCheckoutError('Calcule o CEP e informe o número da casa, ou selecione "Vou fazer retirada".');
+    const errors: Record<string, string> = {};
+    if (profile.name.trim().length < 3) errors.name = 'Informe seu nome.';
+    if (!isValidWhatsappBR(profile.whatsapp)) {
+      errors.whatsapp = 'WhatsApp inválido: informe DDD + 9 dígitos (ex.: (83) 99999-9999).';
+    }
+    if (!pickupMode) {
+      if (profile.cep.replace(/\D/g, '').length !== 8) errors.cep = 'CEP inválido. Digite os 8 números.';
+      if (!profile.number.trim()) errors.number = 'Informe o número da casa ou apartamento.';
+      if (!profile.street.trim()) errors.street = 'Informe a rua.';
+      if (!profile.neighborhood.trim()) errors.neighborhood = 'Informe o bairro.';
+      if (!profile.city.trim()) errors.city = 'Informe a cidade.';
+    }
+    let changeForValue: number | null = null;
+    if (paymentMethod === 'cash' && changeFor.trim()) {
+      changeForValue = parseMoneyBR(changeFor);
+      if (changeForValue === null) {
+        errors.changeFor = 'Valor de troco inválido. Use só números (ex.: 50,00).';
+      } else if (!shippingPending && changeForValue < total) {
+        errors.changeFor = `Troco para ${formatBRL(changeForValue)} é menor que o total (${formatBRL(total)}). Informe um valor maior ou deixe vazio.`;
+      }
+    }
+    setFieldErrors(errors);
+    const firstErrorField = Object.keys(errors)[0];
+    if (firstErrorField) {
+      setCheckoutError('Confira os campos destacados abaixo.');
+      document.getElementById(`checkout-${firstErrorField}`)?.focus();
+      return;
+    }
+
+    if (!pickupMode && !cepCalculated) {
+      setCheckoutError(
+        'Calcule o frete (CEP + número) para ver o total final, ou selecione "Retirada".'
+      );
       return;
     }
 
@@ -1196,17 +1465,19 @@ export function App() {
       return;
     }
 
+    const displayedTotal = total;
     submittingRef.current = true;
     setSubmittingOrder(true);
     try {
+      // Sessão essencial para concluir o pedido (cookie assinado no servidor).
       const activeGuestId = guestId || (await resolveDeviceSession()).guestId;
       if (!guestId) setGuestId(activeGuestId);
 
-      const customerData: CustomerProfile & { pickup?: boolean } = pickupMode
+      const customerData: CustomerProfile = pickupMode
         ? {
           ...profile,
           name: profile.name.trim(),
-          whatsapp: profile.whatsapp.trim(),
+          whatsapp: maskWhatsappBR(profile.whatsapp),
           guestId: activeGuestId,
           pickup: true,
           deliveryMode: 'pickup',
@@ -1219,11 +1490,16 @@ export function App() {
         : {
           ...profile,
           name: profile.name.trim(),
-          whatsapp: profile.whatsapp.trim(),
+          whatsapp: maskWhatsappBR(profile.whatsapp),
+          cep: maskCep(profile.cep),
+          street: profile.street.trim(),
+          neighborhood: profile.neighborhood.trim(),
+          city: profile.city.trim(),
           number: profile.number.trim(),
           guestId: activeGuestId,
           pickup: false,
           deliveryMode,
+          distanceKm: shippingQuote?.distanceKm ?? profile.distanceKm,
           ...(deliveryMode === 'scheduled' ? { scheduledDate, scheduledTime } : {}),
         };
 
@@ -1240,7 +1516,10 @@ export function App() {
             items: cart.map((i) => ({ productId: i.product.id, quantity: i.quantity })),
             deliveryFee: pickupMode ? 0 : deliveryFee,
             paymentMethod,
-            changeFor: paymentMethod === 'cash' ? changeFor : undefined,
+            changeFor:
+              paymentMethod === 'cash' && changeForValue !== null
+                ? formatBRL(changeForValue)
+                : undefined,
             couponCode: appliedCoupon?.code,
           });
         } catch (err) {
@@ -1250,26 +1529,27 @@ export function App() {
       }
       if (!placed) throw new Error('Não foi possível registrar o pedido. Tente novamente.');
       const newOrder: Order = placed;
+      setHasOrderSession(true);
 
-      if (consent !== 'declined') {
+      // Perfil só sincroniza para "lembrar de mim" com aceite (A16).
+      if (consent === 'accepted') {
         void syncDeviceSessionProfile(activeGuestId, customerData);
       }
 
       // Fallback no cliente para dinheiro (o servidor também já dispara em /api/place-order)
       if (newOrder.status === 'Pedido Recebido') void notifyOrder(newOrder.id);
-      setGuestOrders((prev) =>
-        prev.some((o) => o.id === newOrder.id) ? prev : [newOrder, ...prev]
-      );
-      setCart([]);
-      setAppliedCoupon(null);
-      setCouponInput('');
+      setGuestOrders((prev) => mergeOrders([newOrder], prev));
 
-      if (newOrder.checkoutUrl) {
-        window.location.href = newOrder.checkoutUrl;
+      // A15: o servidor recalcula frete/preço/cupom. Se o total real divergir
+      // do exibido além de centavos, o pedido já existe — mostramos o valor
+      // real e pedimos confirmação antes de pagar, sem criar outro pedido.
+      if (Number.isFinite(newOrder.total) && Math.abs(newOrder.total - displayedTotal) > 0.01) {
+        setDivergenceError('');
+        setTotalDivergence({ order: newOrder, displayedTotal });
         return;
       }
 
-      setActiveTab('orders');
+      finishPlacedOrder(newOrder);
     } catch (err: any) {
       setCheckoutError(err.message || 'Não foi possível finalizar o pedido. Tente novamente.');
     } finally {
@@ -1278,11 +1558,14 @@ export function App() {
     }
   };
 
-  // Cancelar pedido aguardando pagamento (devolve os itens ao estoque)
+  // Cancelar pedido aguardando pagamento (devolve os itens ao estoque).
+  // A posse é provada pelo cookie de sessão no servidor.
   const handleCancelOrder = async (order: Order) => {
+    if (cancellingOrderId) return;
     if (!window.confirm(`Deseja cancelar o pedido ${order.id}? Você poderá fazer um novo em seguida.`)) {
       return;
     }
+    setCancellingOrderId(order.id);
     try {
       await cancelOrderOnServer(order.id, 'cancel');
       setGuestOrders((prev) =>
@@ -1290,6 +1573,8 @@ export function App() {
       );
     } catch (err) {
       window.alert(err instanceof Error ? err.message : 'Não foi possível cancelar o pedido.');
+    } finally {
+      setCancellingOrderId('');
     }
   };
 
@@ -1339,13 +1624,10 @@ export function App() {
   }, [selectedProductId]);
 
   const filteredProducts = useMemo(() => {
-    const q = searchQuery.toLowerCase();
     return products
       .filter((p) => {
         if (!p.available) return false;
-        const matchesSearch =
-          p.name.toLowerCase().includes(q) || p.description.toLowerCase().includes(q);
-        if (!matchesSearch) return false;
+        if (!matchesSearch(searchQuery, p.name, p.description, p.category)) return false;
         if (shopFilter === 'available') return unitsAvailable(p, products) > 0;
         if (shopFilter === 'Combos') return isCombo(p) || p.category === 'Combos';
         if (shopFilter === 'Gourmet') return !isCombo(p) && p.category !== 'Combos';
@@ -1363,9 +1645,9 @@ export function App() {
     : null;
 
   const ordersToShowInAdmin = firebaseReady ? allOrders : guestOrders;
-  const activeGuestOrders = guestOrders.filter((o) => !isFinalStatus(o.status));
+  const activeGuestOrders = guestOrders.filter((o) => !isFinalGuestOrder(o));
   const finishedGuestOrders = useMemo(
-    () => guestOrders.filter((o) => isFinalStatus(o.status)),
+    () => guestOrders.filter((o) => isFinalGuestOrder(o)),
     [guestOrders]
   );
   const pendingReviewOrders = useMemo(
@@ -1600,13 +1882,28 @@ export function App() {
           {activeTab === 'shop' && (
             <div className="relative animate-fade-in">
               <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 transition-colors" />
+              <label htmlFor="shop-search" className="sr-only">
+                Buscar sabor de dindin
+              </label>
               <input
-                type="text"
+                id="shop-search"
+                type="search"
+                autoComplete="off"
                 placeholder="Buscar sabor de dindin..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full bg-white text-slate-800 placeholder-slate-400 pl-10 pr-4 py-2.5 rounded-full text-sm shadow-inner focus:outline-none focus:ring-2 focus:ring-yellow-300 transition-shadow duration-200"
+                className="w-full bg-white text-slate-800 placeholder-slate-400 pl-10 pr-10 py-2.5 rounded-full text-sm shadow-inner focus:outline-none focus:ring-2 focus:ring-yellow-300 transition-shadow duration-200"
               />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Limpar busca"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-full text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -1636,13 +1933,14 @@ export function App() {
         <div className="bg-gradient-to-r from-amber-100 to-orange-100 border border-orange-200 rounded-3xl p-3.5 sm:p-4 flex items-center justify-between gap-3 shadow-sm hover:shadow-md transition-shadow duration-300">
           <div className="min-w-0 flex-1">
             <span className="inline-block bg-orange-500 text-white text-[10px] font-bold uppercase px-2.5 py-0.5 rounded-full mb-1">
-              Entrega Rápida
+              Entrega agendada · à noite
             </span>
             <h2 className="font-bold text-slate-800 text-xs sm:text-base leading-snug break-words">
-              Frete GRÁTIS até 1 km de Muçumago, João Pessoa/PB
+              Frete GRÁTIS até 1 km na entrega agendada (Muçumago, João Pessoa/PB)
             </h2>
             <p className="text-[11px] sm:text-xs text-slate-600 mt-0.5 leading-snug">
-              Acima de 1 km, apenas R$ 2,00 por km adicional.
+              Agendada acima de 1 km: R$ 2,00 por km adicional. Entrega Flash de moto (qualquer
+              hora) sempre cobra: taxa da agendada + R$ 5,00 (mínimo de R$ 5,00).
             </p>
           </div>
           <div
@@ -1793,10 +2091,34 @@ export function App() {
           <p className="text-center text-sm text-slate-500 py-6">Carregando cardápio...</p>
         )}
         {productsError && (
-          <p className="text-center text-sm text-rose-600 py-6">{productsError}</p>
+          <div className="text-center py-6 space-y-3">
+            <p className="text-sm text-rose-600">{productsError}</p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="bg-rose-500 text-white font-semibold px-5 py-2 rounded-full text-xs"
+            >
+              Tentar de novo
+            </button>
+          </div>
         )}
         {!productsLoading && !productsError && filteredProducts.length === 0 && (
-          <p className="text-center text-sm text-slate-500 py-6">Nenhum dindin encontrado.</p>
+          <div className="text-center py-6 space-y-3">
+            <p className="text-sm text-slate-500">
+              {searchQuery
+                ? `Nenhum dindin encontrado para "${searchQuery}".`
+                : 'Nenhum dindin encontrado.'}
+            </p>
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="bg-rose-500 text-white font-semibold px-5 py-2 rounded-full text-xs"
+              >
+                Limpar busca
+              </button>
+            )}
+          </div>
         )}
 
         {/* Grid de Produtos */}
@@ -1830,7 +2152,7 @@ export function App() {
                     )}
                     {!soldOut && stock <= 5 && (
                       <span className="absolute bottom-2.5 left-2.5 bg-amber-500 text-white text-[10px] font-bold px-2.5 py-0.5 rounded-full shadow">
-                        Últimas {stock}
+                        {lowStockLabel(stock)}
                       </span>
                     )}
                     {product.badge && (
@@ -1940,11 +2262,20 @@ export function App() {
                     <span className="text-xs font-semibold text-rose-500">
                       R$ {(item.product.price * item.quantity).toFixed(2).replace('.', ',')}
                     </span>
-                    {!submittingOrder && item.quantity > stockOf(item.product.id) && (
+                    {!submittingOrder && !productsLoading && item.quantity > stockOf(item.product.id) && (
                       <span className="block text-xs text-rose-600 font-semibold mt-0.5">
                         {stockOf(item.product.id) <= 0
                           ? OUT_OF_STOCK_MSG
-                          : `Restam apenas ${stockOf(item.product.id)} em estoque.`}
+                          : `Restam apenas ${stockOf(item.product.id)} em estoque.`}{' '}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCart((prev) => prev.filter((i) => i.product.id !== item.product.id))
+                          }
+                          className="underline font-bold"
+                        >
+                          Remover
+                        </button>
                       </span>
                     )}
                   </div>
@@ -1983,22 +2314,59 @@ export function App() {
               </h3>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <input
-                  type="text"
-                  required
-                  placeholder="Seu Nome Completo"
-                  value={profile.name}
-                  onChange={(e) => setProfile({ ...profile, name: e.target.value })}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-rose-400"
-                />
-                <input
-                  type="tel"
-                  required
-                  placeholder="WhatsApp (83) 99999-9999"
-                  value={profile.whatsapp}
-                  onChange={(e) => setProfile({ ...profile, whatsapp: e.target.value })}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-rose-400"
-                />
+                <div>
+                  <label htmlFor="checkout-name" className="sr-only">
+                    Seu nome completo
+                  </label>
+                  <input
+                    id="checkout-name"
+                    type="text"
+                    required
+                    autoComplete="name"
+                    placeholder="Seu Nome Completo"
+                    value={profile.name}
+                    aria-invalid={Boolean(fieldErrors.name)}
+                    onChange={(e) => {
+                      clearFieldError('name');
+                      setProfile({ ...profile, name: e.target.value });
+                    }}
+                    className={`w-full bg-slate-50 border rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-rose-400 ${
+                      fieldErrors.name ? 'border-rose-400' : 'border-slate-200'
+                    }`}
+                  />
+                  {fieldErrors.name && (
+                    <p role="alert" className="text-[11px] text-rose-600 font-semibold mt-1">
+                      {fieldErrors.name}
+                    </p>
+                  )}
+                </div>
+                <div>
+                  <label htmlFor="checkout-whatsapp" className="sr-only">
+                    WhatsApp com DDD
+                  </label>
+                  <input
+                    id="checkout-whatsapp"
+                    type="tel"
+                    required
+                    inputMode="tel"
+                    autoComplete="tel"
+                    placeholder="WhatsApp (83) 99999-9999"
+                    value={maskWhatsappBR(profile.whatsapp)}
+                    aria-invalid={Boolean(fieldErrors.whatsapp)}
+                    onChange={(e) => {
+                      clearFieldError('whatsapp');
+                      setProfile({ ...profile, whatsapp: maskWhatsappBR(e.target.value) });
+                    }}
+                    className={`w-full bg-slate-50 border rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-rose-400 ${
+                      fieldErrors.whatsapp ? 'border-rose-400' : 'border-slate-200'
+                    }`}
+                  />
+                  {fieldErrors.whatsapp && (
+                    <p role="alert" className="text-[11px] text-rose-600 font-semibold mt-1">
+                      {fieldErrors.whatsapp}
+                    </p>
+                  )}
+                </div>
               </div>
 
               {/* Opção de modalidade: Flash (Moto), Agendada (Noite) ou Retirada */}
@@ -2007,6 +2375,7 @@ export function App() {
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <button
                     type="button"
+                    disabled={loadingCep}
                     onClick={() => handleSelectDeliveryMode('flash')}
                     className={`py-2.5 px-3 rounded-2xl border text-left transition-all flex sm:flex-col items-center sm:items-start justify-between gap-1 ${
                       deliveryMode === 'flash'
@@ -2019,12 +2388,13 @@ export function App() {
                       <span>Entrega Flash (Moto)</span>
                     </span>
                     <span className="text-[10px] leading-tight opacity-85">
-                      Qualquer hora · entrega imediata
+                      Qualquer hora · a partir de R$ 5,00 (taxa da agendada + R$ 5,00)
                     </span>
                   </button>
 
                   <button
                     type="button"
+                    disabled={loadingCep}
                     onClick={() => handleSelectDeliveryMode('scheduled')}
                     className={`py-2.5 px-3 rounded-2xl border text-left transition-all flex sm:flex-col items-center sm:items-start justify-between gap-1 ${
                       deliveryMode === 'scheduled'
@@ -2037,12 +2407,13 @@ export function App() {
                       <span>Entrega Agendada</span>
                     </span>
                     <span className="text-[10px] leading-tight opacity-85">
-                      Noite a partir das 19h · taxa normal
+                      Noite a partir das 19h · grátis até 1 km, depois R$ 2,00/km
                     </span>
                   </button>
 
                   <button
                     type="button"
+                    disabled={loadingCep}
                     onClick={() => handleSelectDeliveryMode('pickup')}
                     className={`py-2.5 px-3 rounded-2xl border text-left transition-all flex sm:flex-col items-center sm:items-start justify-between gap-1 ${
                       deliveryMode === 'pickup'
@@ -2055,7 +2426,7 @@ export function App() {
                       <span>Retirada</span>
                     </span>
                     <span className="text-[10px] leading-tight opacity-85">
-                      Bosque Tropical · frete grátis
+                      Bosque Tropical · sem taxa de entrega
                     </span>
                   </button>
                 </div>
@@ -2065,12 +2436,12 @@ export function App() {
                 <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3 space-y-1">
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-bold text-emerald-800">
-                      Retirada no local — Frete zerado
+                      Retirada no local — sem taxa de entrega
                     </span>
-                    <span className="font-extrabold text-emerald-700">FRETE GRÁTIS</span>
+                    <span className="font-extrabold text-emerald-700">SEM TAXA</span>
                   </div>
                   <p className="text-xs text-emerald-700">
-                    Cond. Bosque Tropical, Muçumago, João Pessoa/PB. Apenas nome e número são obrigatórios.
+                    Cond. Bosque Tropical, Muçumago, João Pessoa/PB. Apenas nome e WhatsApp são obrigatórios.
                   </p>
                 </div>
               ) : (
@@ -2127,96 +2498,213 @@ export function App() {
                     </div>
                   )}
 
-                  {/* CEP + Número (obrigatório antes do cálculo no mapa) */}
+                  {/* CEP + número + endereço editável (pré-preenchido pelo CEP) */}
                   <div className="space-y-2">
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      <input
-                        type="text"
-                        required={!pickupMode}
-                        maxLength={9}
-                        placeholder="CEP (ex: 58064-000)"
-                        value={profile.cep}
-                        onChange={(e) => {
-                          const nextCep = e.target.value;
-                          const digits = nextCep.replace(/\D/g, '');
-                          setProfile((prev) => ({ ...prev, cep: nextCep }));
-                          if (nextCep !== profile.cep) {
-                            setCepCalculated(false);
-                            setShippingQuote(null);
-                            setDeliveryFee(0);
-                            setMapsRouteUrl('');
+                      <div className="sm:col-span-2">
+                        <label htmlFor="checkout-cep" className="sr-only">
+                          CEP
+                        </label>
+                        <input
+                          id="checkout-cep"
+                          type="text"
+                          required={!pickupMode}
+                          inputMode="numeric"
+                          autoComplete="postal-code"
+                          disabled={loadingCep}
+                          maxLength={9}
+                          placeholder="CEP (ex: 58064-000)"
+                          value={maskCep(profile.cep)}
+                          aria-invalid={Boolean(fieldErrors.cep)}
+                          onChange={(e) => {
+                            const nextCep = maskCep(e.target.value);
+                            const digits = nextCep.replace(/\D/g, '');
+                            clearFieldError('cep');
+                            setProfile((prev) => ({ ...prev, cep: nextCep }));
+                            invalidateQuote();
                             setCepError('');
-                          }
-                          if (digits.length === 8) {
-                            void lookupAddressByCep(digits).then((addr) => {
-                              if (addr) {
+                            if (digits.length === 8) {
+                              void lookupAddressByCep(digits).then((addr) => {
+                                if (!addr) return;
                                 setProfile((prev) =>
                                   prev.cep.replace(/\D/g, '') === digits
                                     ? {
                                         ...prev,
-                                        street: addr.street,
-                                        neighborhood: addr.neighborhood,
-                                        city: addr.city,
+                                        // Pré-preenche sem apagar o que a pessoa digitou
+                                        // quando o CEP é genérico (rua/bairro vazios).
+                                        street: addr.street || prev.street,
+                                        neighborhood: addr.neighborhood || prev.neighborhood,
+                                        city: addr.city || prev.city,
                                       }
                                     : prev
                                 );
-                              }
-                            });
-                          }
-                        }}
-                        className="sm:col-span-2 bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-rose-400"
-                      />
+                              });
+                            }
+                          }}
+                          className={`w-full bg-slate-50 border rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-rose-400 disabled:opacity-60 ${
+                            fieldErrors.cep ? 'border-rose-400' : 'border-slate-200'
+                          }`}
+                        />
+                        {fieldErrors.cep && (
+                          <p role="alert" className="text-[11px] text-rose-600 font-semibold mt-1">
+                            {fieldErrors.cep}
+                          </p>
+                        )}
+                      </div>
+                      <div>
+                        <label htmlFor="checkout-number" className="sr-only">
+                          Número da casa ou apartamento
+                        </label>
+                        <input
+                          id="checkout-number"
+                          type="text"
+                          required={!pickupMode}
+                          autoComplete="off"
+                          disabled={loadingCep}
+                          placeholder="Número Casa/Apto *"
+                          value={profile.number}
+                          aria-invalid={Boolean(fieldErrors.number)}
+                          onChange={(e) => {
+                            clearFieldError('number');
+                            setProfile((prev) => ({ ...prev, number: e.target.value }));
+                            invalidateQuote();
+                            setCepError('');
+                          }}
+                          className={`w-full bg-slate-50 border rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-rose-400 disabled:opacity-60 ${
+                            fieldErrors.number ? 'border-rose-400' : 'border-slate-200'
+                          }`}
+                        />
+                        {fieldErrors.number && (
+                          <p role="alert" className="text-[11px] text-rose-600 font-semibold mt-1">
+                            {fieldErrors.number}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label htmlFor="checkout-street" className="sr-only">
+                        Rua
+                      </label>
                       <input
+                        id="checkout-street"
                         type="text"
                         required={!pickupMode}
-                        placeholder="Número Casa/Apto *"
-                        value={profile.number}
+                        autoComplete="street-address"
+                        disabled={loadingCep}
+                        placeholder="Rua *"
+                        value={profile.street}
+                        aria-invalid={Boolean(fieldErrors.street)}
                         onChange={(e) => {
-                          const nextNum = e.target.value;
-                          setProfile((prev) => ({ ...prev, number: nextNum }));
-                          if (nextNum !== profile.number) {
-                            setCepCalculated(false);
-                            setShippingQuote(null);
-                            setDeliveryFee(0);
-                            setMapsRouteUrl('');
-                            setCepError('');
-                          }
+                          clearFieldError('street');
+                          setProfile((prev) => ({ ...prev, street: e.target.value }));
+                          invalidateQuote();
                         }}
-                        className="bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-rose-400"
+                        className={`w-full bg-slate-50 border rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-rose-400 disabled:opacity-60 ${
+                          fieldErrors.street ? 'border-rose-400' : 'border-slate-200'
+                        }`}
                       />
+                      {fieldErrors.street && (
+                        <p role="alert" className="text-[11px] text-rose-600 font-semibold mt-1">
+                          {fieldErrors.street}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <label htmlFor="checkout-neighborhood" className="sr-only">
+                          Bairro
+                        </label>
+                        <input
+                          id="checkout-neighborhood"
+                          type="text"
+                          required={!pickupMode}
+                          autoComplete="address-level3"
+                          disabled={loadingCep}
+                          placeholder="Bairro *"
+                          value={profile.neighborhood}
+                          aria-invalid={Boolean(fieldErrors.neighborhood)}
+                          onChange={(e) => {
+                            clearFieldError('neighborhood');
+                            setProfile((prev) => ({ ...prev, neighborhood: e.target.value }));
+                            invalidateQuote();
+                          }}
+                          className={`w-full bg-slate-50 border rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-rose-400 disabled:opacity-60 ${
+                            fieldErrors.neighborhood ? 'border-rose-400' : 'border-slate-200'
+                          }`}
+                        />
+                        {fieldErrors.neighborhood && (
+                          <p role="alert" className="text-[11px] text-rose-600 font-semibold mt-1">
+                            {fieldErrors.neighborhood}
+                          </p>
+                        )}
+                      </div>
+                      <div>
+                        <label htmlFor="checkout-city" className="sr-only">
+                          Cidade
+                        </label>
+                        <input
+                          id="checkout-city"
+                          type="text"
+                          required={!pickupMode}
+                          autoComplete="address-level2"
+                          disabled={loadingCep}
+                          placeholder="Cidade - UF *"
+                          value={profile.city}
+                          aria-invalid={Boolean(fieldErrors.city)}
+                          onChange={(e) => {
+                            clearFieldError('city');
+                            setProfile((prev) => ({ ...prev, city: e.target.value }));
+                            invalidateQuote();
+                          }}
+                          className={`w-full bg-slate-50 border rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-rose-400 disabled:opacity-60 ${
+                            fieldErrors.city ? 'border-rose-400' : 'border-slate-200'
+                          }`}
+                        />
+                        {fieldErrors.city && (
+                          <p role="alert" className="text-[11px] text-rose-600 font-semibold mt-1">
+                            {fieldErrors.city}
+                          </p>
+                        )}
+                      </div>
                     </div>
 
                     <div className="flex gap-2">
+                      <label htmlFor="checkout-complement" className="sr-only">
+                        Ponto de referência ou bloco (opcional)
+                      </label>
                       <input
+                        id="checkout-complement"
                         type="text"
+                        autoComplete="off"
                         placeholder="Ponto de referência / Bloco (opcional)"
                         value={profile.complement}
                         onChange={(e) => setProfile({ ...profile, complement: e.target.value })}
-                        className="flex-1 bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-xs focus:outline-none focus:border-rose-400"
+                        className="flex-1 min-w-0 bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-xs focus:outline-none focus:border-rose-400"
                       />
                       <button
                         type="button"
-                        onClick={handleCalculateCep}
-                        disabled={loadingCep || !profile.number.trim() || profile.cep.replace(/\D/g, '').length !== 8}
+                        onClick={() => void handleCalculateCep()}
+                        disabled={loadingCep}
                         className="bg-slate-800 hover:bg-slate-900 disabled:opacity-50 text-white font-semibold px-4 py-2.5 rounded-2xl text-xs transition-colors shrink-0"
                       >
                         {loadingCep ? 'Calculando...' : 'Calcular Frete'}
                       </button>
                     </div>
-                    {!profile.number.trim() && (
+                    {!cepCalculated && (
                       <p className="text-[11px] text-slate-500">
-                        Informe o CEP e o número da casa ou apartamento para liberar o cálculo do frete.
-                      </p>
-                    )}
-                    {profile.street && !cepCalculated && (
-                      <p className="text-[11px] text-slate-500">
-                        Endereço encontrado: {profile.street}
-                        {profile.neighborhood ? `, ${profile.neighborhood}` : ''} - {profile.city}
+                        Confira rua e bairro (preenchidos pelo CEP) e toque em Calcular Frete para
+                        ver a taxa e o total final.
                       </p>
                     )}
                   </div>
 
-                  {cepError && <p className="text-xs text-rose-500 font-medium">{cepError}</p>}
+                  {cepError && (
+                    <p role="alert" className="text-xs text-rose-500 font-medium">
+                      {cepError}
+                    </p>
+                  )}
 
                   {cepCalculated && (
                     <div
@@ -2232,7 +2720,7 @@ export function App() {
                             deliveryMode === 'flash' ? 'text-amber-900' : 'text-emerald-800'
                           }`}
                         >
-                          Distância: {profile.distanceKm} km (moto)
+                          Distância: {formatKm(shippingQuote?.distanceKm ?? profile.distanceKm)} (moto)
                           {shippingQuote?.durationMin ? ` · ~${shippingQuote.durationMin} min` : ''}
                         </span>
                         <span
@@ -2240,13 +2728,13 @@ export function App() {
                             deliveryMode === 'flash' ? 'text-amber-900' : 'text-emerald-700'
                           }`}
                         >
-                          {deliveryFee === 0
+                          {deliveryMode === 'scheduled' && deliveryFee === 0
                             ? 'FRETE GRÁTIS'
-                            : `Taxa: R$ ${deliveryFee.toFixed(2).replace('.', ',')}`}
+                            : `Taxa: ${formatBRL(deliveryFee)}`}
                         </span>
                       </div>
                       <p
-                        className={`text-xs ${
+                        className={`text-xs selectable-text ${
                           deliveryMode === 'flash' ? 'text-amber-800' : 'text-emerald-700'
                         }`}
                       >
@@ -2260,8 +2748,8 @@ export function App() {
                           <span className="font-normal opacity-85">
                             Na entrega agendada (noite, a partir das 19h) sai{' '}
                             {shippingQuote.normalFee === 0
-                              ? 'grátis'
-                              : `R$ ${shippingQuote.normalFee.toFixed(2).replace('.', ',')}`}
+                              ? 'grátis (até 1 km)'
+                              : formatBRL(shippingQuote.normalFee)}
                             .
                           </span>
                         </p>
@@ -2269,7 +2757,7 @@ export function App() {
 
                       {deliveryMode === 'scheduled' && (
                         <p className="pt-1 border-t border-emerald-200/80 text-[11px] font-semibold text-emerald-800">
-                          📅 Entrega agendada (taxa normal) para{' '}
+                          📅 Entrega agendada para{' '}
                           {scheduledDate.split('-').reverse().join('/')} às {scheduledTime}.
                         </p>
                       )}
@@ -2338,13 +2826,32 @@ export function App() {
               </div>
 
               {paymentMethod === 'cash' && (
-                <input
-                  type="text"
-                  placeholder="Precisa de troco para quanto? (Ex: R$ 50,00)"
-                  value={changeFor}
-                  onChange={(e) => setChangeFor(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-sm"
-                />
+                <div>
+                  <label htmlFor="checkout-changeFor" className="sr-only">
+                    Precisa de troco para quanto?
+                  </label>
+                  <input
+                    id="checkout-changeFor"
+                    type="text"
+                    inputMode="decimal"
+                    autoComplete="off"
+                    placeholder="Precisa de troco para quanto? (Ex: R$ 50,00)"
+                    value={changeFor}
+                    aria-invalid={Boolean(fieldErrors.changeFor)}
+                    onChange={(e) => {
+                      clearFieldError('changeFor');
+                      setChangeFor(e.target.value);
+                    }}
+                    className={`w-full bg-slate-50 border rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-rose-400 ${
+                      fieldErrors.changeFor ? 'border-rose-400' : 'border-slate-200'
+                    }`}
+                  />
+                  {fieldErrors.changeFor && (
+                    <p role="alert" className="text-[11px] text-rose-600 font-semibold mt-1">
+                      {fieldErrors.changeFor}
+                    </p>
+                  )}
+                </div>
               )}
 
               {(paymentMethod === 'pix' || paymentMethod === 'credit_card') && (
@@ -2377,6 +2884,7 @@ export function App() {
                       setAppliedCoupon(null);
                       setCouponInput('');
                       setCouponError('');
+                      couponContextRef.current = '';
                     }}
                     className="text-xs font-bold text-rose-600 hover:underline"
                   >
@@ -2397,15 +2905,28 @@ export function App() {
                 </div>
               ) : (
                 <div className="flex gap-2">
+                  <label htmlFor="checkout-coupon" className="sr-only">
+                    Código do cupom
+                  </label>
                   <input
+                    id="checkout-coupon"
                     type="text"
+                    autoComplete="off"
+                    autoCapitalize="characters"
                     placeholder="Digite o código (ex: DINDIN10)"
                     value={couponInput}
                     onChange={(e) => {
                       setCouponError('');
                       setCouponInput(normalizeCouponCode(e.target.value));
                     }}
-                    className="flex-1 bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2 text-sm uppercase focus:outline-none focus:border-rose-400"
+                    onKeyDown={(e) => {
+                      // Enter aqui aplica o cupom; nunca finaliza o pedido (A13).
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleApplyCoupon();
+                      }
+                    }}
+                    className="flex-1 min-w-0 bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2 text-sm uppercase focus:outline-none focus:border-rose-400"
                   />
                   <button
                     type="button"
@@ -2417,56 +2938,82 @@ export function App() {
                   </button>
                 </div>
               )}
-              {couponError && <p className="text-xs text-rose-600 font-semibold">{couponError}</p>}
+              {couponError && (
+                <p role="alert" className="text-xs text-rose-600 font-semibold">
+                  {couponError}
+                </p>
+              )}
+              {appliedCoupon && shippingPending && (
+                <p className="text-[11px] text-slate-500">
+                  Cupom aplicado; o desconto final é conferido após calcular o frete.
+                </p>
+              )}
             </div>
 
             {!submittingOrder && cartProblem.ok === false && (
-              <p className="text-xs text-rose-600 font-semibold text-center">{cartProblem.message}</p>
+              <p role="alert" className="text-xs text-rose-600 font-semibold text-center">
+                {cartProblem.message}
+              </p>
             )}
             {checkoutError && (
-              <p className="text-xs text-rose-600 font-semibold text-center">{checkoutError}</p>
+              <p role="alert" className="text-xs text-rose-600 font-semibold text-center">
+                {checkoutError}
+              </p>
             )}
 
             {/* Resumo Final */}
             <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-2">
               <div className="flex justify-between text-xs text-slate-500">
-                <span>Subtotal ({totalItems} itens)</span>
-                <span>R$ {subtotal.toFixed(2).replace('.', ',')}</span>
+                <span>
+                  Subtotal ({totalItems} {totalItems === 1 ? 'item' : 'itens'})
+                </span>
+                <span>{formatBRL(subtotal)}</span>
               </div>
-              <div className="flex justify-between text-xs text-slate-500">
+              <div className="flex justify-between gap-3 text-xs text-slate-500">
                 <span>
                   {pickupMode
                     ? 'Modalidade: Retirada no local'
-                    : deliveryMode === 'scheduled'
-                      ? `Entrega Agendada (${profile.distanceKm} km · ${scheduledDate.split('-').reverse().join('/')} ${scheduledTime})`
-                      : `Entrega Flash Moto (${profile.distanceKm} km)`}
+                    : shippingPending
+                      ? deliveryMode === 'scheduled'
+                        ? `Entrega Agendada (${scheduledDate.split('-').reverse().join('/')} ${scheduledTime})`
+                        : 'Entrega Flash Moto'
+                      : deliveryMode === 'scheduled'
+                        ? `Entrega Agendada (${formatKm(shippingQuote?.distanceKm ?? profile.distanceKm)} · ${scheduledDate.split('-').reverse().join('/')} ${scheduledTime})`
+                        : `Entrega Flash Moto (${formatKm(shippingQuote?.distanceKm ?? profile.distanceKm)})`}
                 </span>
-                <span>
+                <span className="shrink-0 font-semibold">
                   {pickupMode
                     ? 'Grátis'
-                    : appliedCoupon?.type === 'free_shipping'
-                      ? 'Grátis (cupom)'
-                      : effectiveShippingFee === 0
-                        ? 'Grátis'
-                        : `R$ ${effectiveShippingFee.toFixed(2).replace('.', ',')}`}
+                    : shippingPending
+                      ? 'a calcular'
+                      : appliedCoupon?.type === 'free_shipping'
+                        ? 'Grátis (cupom)'
+                        : deliveryMode === 'scheduled' && effectiveShippingFee === 0
+                          ? 'Grátis'
+                          : formatBRL(effectiveShippingFee)}
                 </span>
               </div>
-              {computedCouponDiscount > 0 && (
+              {computedCouponDiscount > 0 && appliedCoupon?.type !== 'free_shipping' && (
                 <div className="flex justify-between text-xs text-emerald-700 font-semibold">
                   <span>
                     {appliedCoupon?.type === 'shipping_percent' ||
-                    appliedCoupon?.type === 'shipping_fixed' ||
-                    appliedCoupon?.type === 'free_shipping'
+                    appliedCoupon?.type === 'shipping_fixed'
                       ? `Desconto no frete (${appliedCoupon?.code})`
                       : `Desconto (${appliedCoupon?.code})`}
                   </span>
-                  <span>- R$ {computedCouponDiscount.toFixed(2).replace('.', ',')}</span>
+                  <span>- {formatBRL(computedCouponDiscount)}</span>
                 </div>
               )}
               <div className="flex justify-between font-extrabold text-base text-slate-800 pt-2 border-t border-slate-100">
-                <span>Total a Pagar</span>
-                <span className="text-rose-600">R$ {total.toFixed(2).replace('.', ',')}</span>
+                <span>{shippingPending ? 'Total parcial (sem frete)' : 'Total a Pagar'}</span>
+                <span className="text-rose-600 selectable-text">{formatBRL(total)}</span>
               </div>
+              {shippingPending && (
+                <p className="text-[11px] text-slate-500">
+                  O frete ainda não foi calculado: toque em Calcular Frete para ver o total final
+                  antes de finalizar.
+                </p>
+              )}
 
               <button
                 type="submit"
@@ -2478,9 +3025,11 @@ export function App() {
                     ? 'Loja fechada no momento'
                     : submittingOrder
                       ? 'Gerando pagamento...'
-                      : paymentMethod === 'cash'
-                        ? 'Finalizar Pedido'
-                        : 'Ir para Pagamento InfinitePay'}
+                      : shippingPending
+                        ? 'Calcule o frete para finalizar'
+                        : paymentMethod === 'cash'
+                          ? 'Finalizar Pedido'
+                          : 'Ir para Pagamento InfinitePay'}
                 </span>
                 <ChevronRight className="w-4 h-4" />
               </button>
@@ -2532,11 +3081,21 @@ export function App() {
           </div>
         ) : (
           activeGuestOrders.map((order) => {
-            const steps: OrderStatus[] =
-              order.status === 'Pronto para Retirada'
-                ? ['Pedido Recebido', 'Pronto para Retirada', 'Entregue']
-                : ['Pedido Recebido', 'Separado para Entrega', 'Saiu para Entrega', 'Entregue'];
-            const currentStepIndex = steps.indexOf(order.status);
+            const isPickupOrder =
+              order.deliveryMode === 'pickup' ||
+              order.customer?.pickup === true ||
+              order.customer?.number === 'Retirada' ||
+              order.status === 'Pronto para Retirada';
+            const steps: OrderStatus[] = isPickupOrder
+              ? ['Pedido Recebido', 'Pronto para Retirada', 'Entregue']
+              : ['Pedido Recebido', 'Separado para Entrega', 'Saiu para Entrega', 'Entregue'];
+            const rawStepIndex = steps.indexOf(order.status);
+            const currentStepIndex =
+              rawStepIndex >= 0
+                ? rawStepIndex
+                : order.status === 'Separado para Entrega'
+                  ? 1
+                  : 0;
             const isWaitingPayment = order.status === 'Aguardando Pagamento';
             const isExpired = order.status === 'Expirado';
             const remainingMs = order.expiresAt ? Math.max(0, order.expiresAt - now) : 0;
@@ -2548,9 +3107,11 @@ export function App() {
               >
                 <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                   <div>
-                    <span className="font-extrabold text-sm text-slate-800">{order.id}</span>
+                    <span className="font-extrabold text-sm text-slate-800 selectable-text">
+                      {order.id}
+                    </span>
                     <p className="text-xs text-slate-400">
-                      Hoje às {order.createdAt}
+                      {formatOrderWhen(order)}
                       {order.deliveryMode === 'scheduled' && order.scheduledDate
                         ? ` · 📅 Agendada ${order.scheduledDate.split('-').reverse().join('/')} ${order.scheduledTime || ''}`
                         : order.deliveryMode === 'flash'
@@ -2595,11 +3156,12 @@ export function App() {
                       )}
                       <button
                         type="button"
-                        onClick={() => handleCancelOrder(order)}
-                        className="bg-white border border-rose-200 text-rose-600 hover:bg-rose-50 font-semibold py-2.5 px-4 rounded-full text-xs flex items-center justify-center gap-1"
+                        disabled={cancellingOrderId === order.id}
+                        onClick={() => void handleCancelOrder(order)}
+                        className="bg-white border border-rose-200 text-rose-600 hover:bg-rose-50 disabled:opacity-50 font-semibold py-2.5 px-4 rounded-full text-xs flex items-center justify-center gap-1"
                       >
                         <XCircle className="w-3.5 h-3.5" />
-                        <span>Cancelar Pedido</span>
+                        <span>{cancellingOrderId === order.id ? 'Cancelando...' : 'Cancelar Pedido'}</span>
                       </button>
                     </div>
                   </div>
@@ -2656,7 +3218,7 @@ export function App() {
                 )}
 
                 {/* Itens do Pedido */}
-                <div className="bg-slate-50 rounded-2xl p-3 space-y-1 text-xs">
+                <div className="bg-slate-50 rounded-2xl p-3 space-y-1 text-xs selectable-text">
                   {order.items.map((item) => (
                     <div key={item.product.id} className="flex justify-between">
                       <span>
@@ -2710,17 +3272,10 @@ export function App() {
                 >
                   <div className="flex items-center justify-between">
                     <div>
-                      <span className="font-extrabold text-sm text-slate-800">{order.id}</span>
-                      <p className="text-xs text-slate-400">
-                        {order.createdAtTimestamp
-                          ? new Date(order.createdAtTimestamp).toLocaleString('pt-BR', {
-                            day: '2-digit',
-                            month: '2-digit',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })
-                          : order.createdAt}
-                      </p>
+                      <span className="font-extrabold text-sm text-slate-800 selectable-text">
+                        {order.id}
+                      </span>
+                      <p className="text-xs text-slate-400">{formatOrderWhen(order)}</p>
                     </div>
                     <span
                       className={`font-bold text-xs px-3 py-1 rounded-full ${order.status === 'Entregue'
@@ -2917,7 +3472,7 @@ export function App() {
                 </span>
               ) : modalStock <= 5 ? (
                 <span className="pointer-events-none absolute bottom-3 left-3 z-10 bg-amber-500 text-white text-xs font-bold px-3 py-1 rounded-full shadow">
-                  Últimas {modalStock} unidades
+                  {lowStockLabel(modalStock)}
                 </span>
               ) : null}
             </div>
@@ -3126,24 +3681,116 @@ export function App() {
   {/* Aviso de cookies */ }
   {
     consent === null && (
-      <div className="fixed safe-cookie-bottom inset-x-3 z-40 max-w-md mx-auto bg-white/95 backdrop-blur-md rounded-3xl shadow-2xl border border-slate-200 p-4 space-y-3 animate-sheet-up">
-        <p className="text-xs text-slate-600 leading-relaxed">
-          🍪 Posso lembrar de você neste aparelho? Se aceitar, guardo seu nome, endereço e o tema
-          escolhido para agilizar os próximos pedidos.
+      <div
+        role="region"
+        aria-label="Preferências de cookies"
+        className="fixed safe-cookie-bottom inset-x-3 z-40 max-w-md mx-auto bg-white/95 dark:bg-slate-800/95 backdrop-blur-md rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-700 p-4 space-y-3 animate-sheet-up"
+      >
+        <p className="text-xs text-slate-600 dark:text-slate-200 leading-relaxed">
+          🍪 Posso lembrar de você neste aparelho? Se <strong>aceitar</strong>, guardo seu nome,
+          WhatsApp, endereço, carrinho e pedidos para agilizar os próximos pedidos. Se tocar em{' '}
+          <strong>Agora não</strong>, nada disso fica salvo neste aparelho (o tema escolhido
+          continua valendo) — só uso o essencial para concluir e acompanhar o pedido que você
+          fizer.
         </p>
         <div className="flex gap-2">
           <button
+            type="button"
             onClick={() => handleConsent('declined')}
-            className="flex-1 bg-slate-100 text-slate-600 font-semibold py-2.5 rounded-full text-xs"
+            className="flex-1 bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-100 font-semibold py-2.5 rounded-full text-xs"
           >
             Agora não
           </button>
           <button
+            type="button"
             onClick={() => handleConsent('accepted')}
             className="flex-1 bg-rose-500 text-white font-bold py-2.5 rounded-full text-xs"
           >
             Aceitar
           </button>
+        </div>
+      </div>
+    )
+  }
+
+  {/* Total recalculado pelo servidor divergiu do exibido (A15) */}
+  {
+    totalDivergence && (
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="total-divergence-title"
+        className="fixed inset-0 z-[70] safe-modal-overlay bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in"
+      >
+        <div className="bg-white dark:bg-slate-800 rounded-3xl max-w-sm w-full p-5 space-y-4 shadow-2xl border border-slate-200 dark:border-slate-700 animate-sheet-up">
+          <div className="space-y-1.5">
+            <h3
+              id="total-divergence-title"
+              className="font-extrabold text-base text-slate-800 dark:text-slate-100 flex items-center gap-2"
+            >
+              <AlertTriangle className="w-5 h-5 text-amber-500 shrink-0" />
+              O total foi recalculado
+            </h3>
+            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed selectable-text">
+              Seu pedido <strong>{totalDivergence.order.id}</strong> já foi registrado, mas o
+              valor final ficou diferente do que estava na tela (o frete/preço é conferido no
+              servidor ao fechar). Na tela estava{' '}
+              <strong>{formatBRL(totalDivergence.displayedTotal)}</strong> e o total real do
+              pedido é <strong>{formatBRL(totalDivergence.order.total)}</strong>
+              {typeof totalDivergence.order.deliveryFee === 'number'
+                ? ` (frete de ${formatBRL(totalDivergence.order.deliveryFee)})`
+                : ''}
+              .
+            </p>
+            {divergenceError && (
+              <p role="alert" className="text-xs text-rose-600 font-semibold">
+                {divergenceError}
+              </p>
+            )}
+          </div>
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={() => finishPlacedOrder(totalDivergence.order)}
+              className="w-full bg-gradient-to-r from-rose-500 to-orange-500 hover:opacity-95 text-white font-bold py-3 rounded-full shadow-lg shadow-rose-200 text-sm"
+            >
+              {totalDivergence.order.checkoutUrl
+                ? `Continuar para pagamento de ${formatBRL(totalDivergence.order.total)}`
+                : `Entendi, ver pedido de ${formatBRL(totalDivergence.order.total)}`}
+            </button>
+            <button
+              type="button"
+              disabled={cancellingOrderId === totalDivergence.order.id}
+              onClick={() => {
+                const order = totalDivergence.order;
+                setCancellingOrderId(order.id);
+                setDivergenceError('');
+                void cancelOrderOnServer(order.id, 'cancel')
+                  .then(() => {
+                    setGuestOrders((prev) =>
+                      prev.map((o) => (o.id === order.id ? { ...o, status: 'Cancelado' } : o))
+                    );
+                    setTotalDivergence(null);
+                    showStockNotice(
+                      'Pedido cancelado. Seu carrinho continua como estava para você revisar.'
+                    );
+                  })
+                  .catch((err) =>
+                    setDivergenceError(
+                      err instanceof Error
+                        ? `Não foi possível cancelar: ${err.message} O pedido continua registrado pelo valor real acima.`
+                        : 'Não foi possível cancelar agora. O pedido continua registrado pelo valor real acima.'
+                    )
+                  )
+                  .finally(() => setCancellingOrderId(''));
+              }}
+              className="w-full bg-white dark:bg-slate-700 border border-rose-200 dark:border-slate-600 text-rose-600 dark:text-rose-300 font-semibold py-2.5 rounded-full text-xs disabled:opacity-50"
+            >
+              {cancellingOrderId === totalDivergence.order.id
+                ? 'Cancelando...'
+                : 'Cancelar este pedido'}
+            </button>
+          </div>
         </div>
       </div>
     )

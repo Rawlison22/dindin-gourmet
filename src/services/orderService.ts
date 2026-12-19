@@ -11,7 +11,6 @@ import {
 import { auth, db } from '../firebase';
 import type { CouponType, CustomerProfile, DeliveryMode, Order, OrderStatus } from '../types';
 import { normalizeOrder } from '../orderStatus';
-import { collectDeviceInfo } from './deviceSessionService';
 
 const ORDERS_COLLECTION = 'orders';
 
@@ -71,13 +70,13 @@ export function subscribeAllOrders(
 
 export async function fetchMyOrdersFromServer(): Promise<Order[] | null> {
   try {
+    // Identidade só pelo cookie assinado de sessão (o servidor deriva o
+    // guestId dele); nenhum fingerprint é enviado para ler pedidos (A16/C3).
     const res = await fetch('/api/device-session', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'my-orders',
-        deviceInfo: collectDeviceInfo(),
-      }),
+      body: JSON.stringify({ action: 'my-orders' }),
     });
     if (!res.ok) return null;
     const data = (await res.json().catch(() => null)) as { orders?: Order[] } | null;
@@ -100,7 +99,12 @@ async function postJson<T>(path: string, body: unknown, withAdminToken = false):
   if (withAdminToken && auth?.currentUser) {
     headers.Authorization = `Bearer ${await auth.currentUser.getIdToken()}`;
   }
-  const res = await fetch(path, { method: 'POST', headers, body: JSON.stringify(body) });
+  const res = await fetch(path, {
+    method: 'POST',
+    credentials: 'same-origin', // cookie de posse p/ cancelar e cupom 1/cliente
+    headers,
+    body: JSON.stringify(body),
+  });
   const data = (await res.json().catch(() => ({}))) as T & { error?: string; code?: string };
   if (!res.ok) {
     const err = new OrderError(data.error || 'Não foi possível concluir. Tente novamente.');
@@ -136,9 +140,9 @@ export async function validateCouponOnServer(params: {
   subtotal: number;
   deliveryFee: number;
   paymentMethod: Order['paymentMethod'];
-  guestId?: string;
   whatsapp?: string;
 }): Promise<ValidatedCouponResult> {
+  // Sem guestId no corpo: o servidor deriva a identidade do cookie assinado.
   const data = await postJson<{ coupon: ValidatedCouponResult }>('/api/place-order', {
     action: 'validate-coupon',
     ...params,
@@ -149,7 +153,10 @@ export async function validateCouponOnServer(params: {
 // Cria o pedido, debita o estoque e (Pix/cartão) devolve o link de pagamento
 export async function placeOrderOnServer(payload: PlaceOrderPayload): Promise<Order> {
   const data = await postJson<{ order: Order }>('/api/place-order', payload);
-  return data.order;
+  const order = data.order;
+  // Total recalculado pelo servidor é a fonte da verdade (A15); normaliza
+  // para número para a comparação com o total exibido nunca falhar por tipo.
+  return { ...order, total: Number(order.total) };
 }
 
 export async function cancelOrderOnServer(
@@ -160,5 +167,5 @@ export async function cancelOrderOnServer(
 }
 
 export async function sweepExpiredOnServer(): Promise<void> {
-  await fetch('/api/sweep-expired', { method: 'POST' }).catch(() => {});
+  await fetch('/api/sweep-expired', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
 }

@@ -8,6 +8,7 @@ import {
   Download,
   Film,
   ImagePlus,
+  MessageSquareWarning,
   Minus,
   Pencil,
   Plus,
@@ -29,7 +30,14 @@ import {
   processMediaFile,
   storageReady,
 } from '../services/mediaService';
-import { adjustStock, deleteProduct, saveProduct, seedProducts } from '../services/productService';
+import { auth } from '../firebase';
+import {
+  adjustStock,
+  deleteProduct,
+  saveProduct,
+  seedProducts,
+  subscribeProductCosts,
+} from '../services/productService';
 import { checkLowStockPush, isPushSupported, sendProductHighlightPush, sendRestockPush } from '../services/pushService';
 import { recordManualStockLog } from '../services/stockLogService';
 import { saveStoreSettings } from '../services/storeSettingsService';
@@ -168,7 +176,104 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   adminMessage,
   setAdminMessage,
 }) => {
-  const [adminSection, setAdminSection] = useState<'orders' | 'products' | 'coupons' | 'accounting'>('orders');
+  const [adminSection, setAdminSection] = useState<
+    'orders' | 'products' | 'coupons' | 'accounting' | 'moderation'
+  >('orders');
+
+  // Custos de produção (coleção privada product_costs — A7). Só o admin lê;
+  // sem as regras novas publicadas, costsLoaded fica false e salvar produto
+  // não apaga o custo legado.
+  const [productCosts, setProductCosts] = useState<Record<string, number>>({});
+  const [costsLoaded, setCostsLoaded] = useState(false);
+  useEffect(
+    () =>
+      subscribeProductCosts(
+        (costs) => {
+          setProductCosts(costs);
+          setCostsLoaded(true);
+        },
+        () => setCostsLoaded(false)
+      ),
+    []
+  );
+  const productsWithCost = useMemo(
+    () =>
+      products.map((p) =>
+        typeof productCosts[p.id] === 'number' ? { ...p, costPrice: productCosts[p.id] } : p
+      ),
+    [products, productCosts]
+  );
+
+  // Moderação de avaliações/feedbacks (A8/A10): itens novos nascem pendentes
+  interface ModerationItem {
+    id: string;
+    orderId?: string;
+    name: string;
+    rating: number;
+    comment?: string;
+    description?: string;
+    issues?: string[];
+    items?: { productName: string; quantity: number; componentsSummary?: string }[];
+    attachmentPreview?: string;
+    status: 'pending' | 'approved' | 'hidden';
+    createdAt: string;
+  }
+  const [moderationKind, setModerationKind] = useState<'reviews' | 'feedbacks'>('reviews');
+  const [moderationItems, setModerationItems] = useState<ModerationItem[]>([]);
+  const [moderationLoading, setModerationLoading] = useState(false);
+
+  const loadModeration = async (kind: 'reviews' | 'feedbacks') => {
+    setModerationLoading(true);
+    try {
+      const token = auth?.currentUser ? await auth.currentUser.getIdToken() : '';
+      const res = await fetch('/api/feedback', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ action: 'admin-list', kind }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && Array.isArray(data?.items)) {
+        setModerationItems(data.items as ModerationItem[]);
+      } else {
+        setAdminMessage('Não foi possível carregar a moderação.');
+      }
+    } catch {
+      setAdminMessage('Não foi possível carregar a moderação.');
+    } finally {
+      setModerationLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (adminSection === 'moderation') void loadModeration(moderationKind);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adminSection, moderationKind]);
+
+  const handleModerate = async (item: ModerationItem, decision: 'approve' | 'hide') => {
+    try {
+      const token = auth?.currentUser ? await auth.currentUser.getIdToken() : '';
+      const res = await fetch('/api/feedback', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ action: 'moderate', kind: moderationKind, id: item.id, decision }),
+      });
+      if (!res.ok) throw new Error('moderate_failed');
+      setModerationItems((prev) =>
+        prev.map((it) =>
+          it.id === item.id ? { ...it, status: decision === 'approve' ? 'approved' : 'hidden' } : it
+        )
+      );
+      setAdminMessage(decision === 'approve' ? 'Item publicado!' : 'Item ocultado.');
+    } catch {
+      setAdminMessage('Não foi possível moderar o item.');
+    }
+  };
   const [showAdminFinished, setShowAdminFinished] = useState(false);
 
   // Alerta sonoro de novo pedido
@@ -427,7 +532,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         name: trimmedName,
         description: productDraft.description.trim(),
         price: normalizedPrice,
-        costPrice: normalizedCost,
+        // undefined = manter custo atual (custos ainda não carregaram);
+        // null = limpar de propósito no formulário
+        costPrice:
+          normalizedCost !== undefined
+            ? normalizedCost
+            : productDraft.id && costsLoaded
+              ? null
+              : undefined,
         category: productDraft.isCombo ? 'Combos' : 'Gourmet',
         image: productDraft.image.trim() || DEFAULT_IMAGE,
         media: productDraft.media,
@@ -734,15 +846,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       );
       resetCouponForm();
       setAdminMessage(isEdit ? `Cupom ${code} atualizado!` : `Cupom ${code} salvo!`);
-    } catch {
-      setAdminMessage('Não foi possível salvar o cupom. Confira as regras do Firestore.');
+    } catch (err) {
+      setAdminMessage(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Não foi possível salvar o cupom. Confira as regras do Firestore.'
+      );
     } finally {
       setSavingCoupon(false);
     }
   };
 
   // Resumo da contagem de dindins e contabilidade financeira
-  const simpleProducts = products.filter((p) => !isCombo(p));
+  const simpleProducts = productsWithCost.filter((p) => !isCombo(p));
   const totalDindinsInStock = simpleProducts.reduce((acc, p) => acc + Math.max(0, p.stock ?? 0), 0);
   const inStockFlavorsCount = simpleProducts.filter((p) => p.available && (p.stock ?? 0) > 0).length;
   const outOfStockFlavorsCount = simpleProducts.filter((p) => !p.available || (p.stock ?? 0) <= 0).length;
@@ -806,7 +922,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       } else {
         let inferredCost = 0;
         for (const item of o.items || []) {
-          const prod = products.find((p) => p.id === item.product?.id);
+          const prod = productsWithCost.find((p) => p.id === item.product?.id);
           const unitCost = Number(item.product?.costPrice ?? prod?.costPrice ?? 0);
           inferredCost += unitCost * Number(item.quantity || 0);
         }
@@ -833,7 +949,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       cardTotal,
       cashTotal,
     };
-  }, [ordersToShowInAdmin, periodCutoff, products]);
+  }, [ordersToShowInAdmin, periodCutoff, productsWithCost]);
 
   const periodLogs = useMemo(
     () =>
@@ -909,6 +1025,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <h3 className="font-bold text-sm">
               {order.id} — {order.customer.name}
             </h3>
+            {order.needsAdminAttention && (
+              <p className="text-xs font-bold text-red-700 bg-red-50 border border-red-200 rounded-xl px-2 py-1 mt-1">
+                ⚠️ Precisa de atenção: pagamento/estoque divergente
+                {order.attentionReason ? ` (${order.attentionReason})` : ''}. Confira antes de
+                entregar ou estornar.
+              </p>
+            )}
+            {order.cashConfirmationPending && order.status === 'Aguardando Pagamento' && (
+              <p className="text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-2 py-1 mt-1">
+                💵 Pedido em dinheiro aguardando confirmação — toque em “Pedido Recebido” para
+                confirmar (senão expira e o estoque volta).
+              </p>
+            )}
             <p className="text-xs text-slate-500 flex flex-wrap items-center gap-1.5 mt-0.5">
               <span>WhatsApp: {order.customer.whatsapp}</span>
               {waUrl && (
@@ -921,7 +1050,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   Chamar no WhatsApp
                 </a>
               )}
-              <span className="text-slate-400">· Sessão: {order.customer.guestId}</span>
             </p>
             <p className="text-xs text-slate-600 mt-1">
               📍 {order.customer.street}, {order.customer.number} ({order.customer.neighborhood}) —{' '}
@@ -1067,6 +1195,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <ClipboardList className="w-3.5 h-3.5" />
             <span>Contabilidade</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setAdminSection('moderation')}
+            className={`px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 ${
+              adminSection === 'moderation' ? 'bg-emerald-500 text-white' : 'bg-white/10'
+            }`}
+          >
+            <MessageSquareWarning className="w-3.5 h-3.5" />
+            <span>Moderação</span>
+          </button>
         </div>
 
         {/* Controle rápido: Loja Aberta / Fechada */}
@@ -1200,7 +1338,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </button>
           )}
 
-          {products.map((p) => (
+          {productsWithCost.map((p) => (
             <div
               key={p.id}
               className="bg-white rounded-3xl p-3 shadow-sm border border-slate-100 flex items-center gap-3"
@@ -1303,6 +1441,130 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </button>
           )}
           {showAdminFinished && adminFinishedOrders.map(renderAdminOrder)}
+        </div>
+      )}
+
+      {adminSection === 'moderation' && (
+        <div className="space-y-3 animate-tab-enter">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setModerationKind('reviews')}
+              className={`px-3 py-1.5 rounded-full text-xs font-semibold ${
+                moderationKind === 'reviews'
+                  ? 'bg-emerald-500 text-white'
+                  : 'bg-white text-slate-600 border border-slate-200'
+              }`}
+            >
+              Avaliações
+            </button>
+            <button
+              type="button"
+              onClick={() => setModerationKind('feedbacks')}
+              className={`px-3 py-1.5 rounded-full text-xs font-semibold ${
+                moderationKind === 'feedbacks'
+                  ? 'bg-emerald-500 text-white'
+                  : 'bg-white text-slate-600 border border-slate-200'
+              }`}
+            >
+              Feedbacks / relatos
+            </button>
+            <button
+              type="button"
+              onClick={() => void loadModeration(moderationKind)}
+              disabled={moderationLoading}
+              className="px-3 py-1.5 rounded-full text-xs font-semibold bg-white text-slate-600 border border-slate-200 inline-flex items-center gap-1 disabled:opacity-50"
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Atualizar
+            </button>
+          </div>
+          <p className="text-xs text-slate-500">
+            Avaliações e relatos novos ficam <strong>pendentes</strong> e só aparecem no site
+            depois de aprovados aqui. Ocultar remove da vitrine sem apagar.
+          </p>
+          {moderationLoading ? (
+            <p className="text-center text-sm text-slate-500 py-6">Carregando…</p>
+          ) : moderationItems.length === 0 ? (
+            <p className="text-center text-sm text-slate-500 py-6">Nenhum item por aqui ainda.</p>
+          ) : (
+            moderationItems.map((item) => (
+              <div
+                key={item.id}
+                className="bg-white rounded-3xl p-3.5 shadow-sm border border-slate-100 space-y-2"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-bold text-sm text-slate-800">{item.name}</span>
+                  <span className="text-xs text-slate-500">
+                    {moderationKind === 'reviews'
+                      ? `${'★'.repeat(Math.max(1, Math.min(5, item.rating)))} (${item.rating}/5)`
+                      : `Nota ${item.rating}/10`}
+                  </span>
+                  <span
+                    className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                      item.status === 'pending'
+                        ? 'bg-amber-100 text-amber-700'
+                        : item.status === 'approved'
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : 'bg-rose-100 text-rose-700'
+                    }`}
+                  >
+                    {item.status === 'pending'
+                      ? 'Pendente'
+                      : item.status === 'approved'
+                        ? 'Publicado'
+                        : 'Oculto'}
+                  </span>
+                  <span className="text-[11px] text-slate-400 ml-auto">{item.createdAt}</span>
+                </div>
+                {item.orderId && (
+                  <p className="text-[11px] text-slate-400">Pedido {item.orderId}</p>
+                )}
+                {item.items && item.items.length > 0 && (
+                  <p className="text-xs text-slate-500">
+                    {item.items
+                      .map(
+                        (it) =>
+                          `${it.quantity}x ${it.productName}${it.componentsSummary ? ` (${it.componentsSummary})` : ''}`
+                      )
+                      .join(' · ')}
+                  </p>
+                )}
+                {item.issues && item.issues.length > 0 && (
+                  <p className="text-xs text-slate-500">{item.issues.join(' · ')}</p>
+                )}
+                <p className="text-sm text-slate-700 whitespace-pre-wrap break-words">
+                  {item.comment || item.description || '(sem texto)'}
+                </p>
+                {item.attachmentPreview && (
+                  <img
+                    src={item.attachmentPreview}
+                    alt="Anexo do relato"
+                    className="max-h-48 rounded-2xl border border-slate-100"
+                  />
+                )}
+                <div className="flex gap-2">
+                  {item.status !== 'approved' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleModerate(item, 'approve')}
+                      className="px-3 py-1.5 rounded-full text-xs font-bold bg-emerald-500 text-white"
+                    >
+                      Aprovar e publicar
+                    </button>
+                  )}
+                  {item.status !== 'hidden' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleModerate(item, 'hide')}
+                      className="px-3 py-1.5 rounded-full text-xs font-bold bg-rose-50 text-rose-600 border border-rose-100"
+                    >
+                      Ocultar
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))
+          )}
         </div>
       )}
 

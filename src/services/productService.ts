@@ -4,8 +4,10 @@ import {
   deleteDoc,
   deleteField,
   doc,
+  getDoc,
   increment,
   onSnapshot,
+  setDoc,
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
@@ -14,25 +16,65 @@ import { db } from '../firebase';
 import { INITIAL_PRODUCTS } from '../data/mockProducts';
 import type { Product, ProductComponent } from '../types';
 
-export type ProductInput = Omit<Product, 'id' | 'badge' | 'stock'> & {
+// Correção A7: o custo (costPrice) NÃO fica mais no documento público do
+// produto (leitura pública no Firestore expunha custo/margem a qualquer um).
+// Ele vai para a coleção privada `product_costs` (só admin lê/escreve nas
+// regras — ver firestore.rules; as regras precisam ser PUBLICADAS no Firebase).
+//
+// Compatibilidade durante a transição:
+// - Leitura pública: costPrice legado que ainda estiver no documento é
+//   removido do objeto entregue ao app (não vaza para a vitrine).
+// - Escrita: tenta gravar em product_costs e apagar o campo legado do
+//   produto. Se product_costs ainda não estiver liberada nas regras
+//   publicadas, cai para o comportamento antigo (costPrice no produto) para
+//   não perder o dado — nesse caso o vazamento continua até publicar as
+//   regras e editar o produto de novo.
+// - O painel admin lê os custos via subscribeProductCosts (só funciona
+//   logado como admin; sem permissão, retorna vazio).
+
+const COSTS_COLLECTION = 'product_costs';
+
+export type ProductInput = Omit<Product, 'id' | 'badge' | 'stock' | 'costPrice'> & {
   id?: string;
   badge?: string;
-  costPrice?: number;
+  // undefined = manter o custo atual (e migrar o legado); null = limpar
+  costPrice?: number | null;
   stock: number;
   components?: ProductComponent[];
   previousStock?: number; // estoque que o admin via ao abrir o formulário (para ajustar sem sobrescrever vendas)
 };
 
-function toData(input: Omit<ProductInput, 'id' | 'previousStock'>) {
-  const { badge, costPrice, ...rest } = input;
+function validCost(costPrice: unknown): costPrice is number {
+  return typeof costPrice === 'number' && Number.isFinite(costPrice) && costPrice >= 0;
+}
+
+// Documento público do produto: nunca inclui costPrice.
+function toPublicData(input: Omit<ProductInput, 'id' | 'previousStock'>) {
+  const { badge, costPrice: _costPrice, ...rest } = input;
   const data: Record<string, unknown> = { ...rest };
   if (badge) data.badge = badge; // o Firestore não aceita "undefined"
-  if (typeof costPrice === 'number' && Number.isFinite(costPrice) && costPrice >= 0) {
-    data.costPrice = costPrice;
-  }
   if (!input.components?.length) delete data.components;
   if (!input.media?.length) delete data.media;
   return data;
+}
+
+// Grava/remove o custo na coleção privada. Retorna false se não conseguiu
+// (ex.: regras novas ainda não publicadas) para o chamador usar o fallback.
+async function writeCost(productId: string, costPrice: number | null): Promise<boolean> {
+  if (!db) return false;
+  try {
+    if (validCost(costPrice)) {
+      await setDoc(doc(db, COSTS_COLLECTION, productId), {
+        costPrice,
+        updatedAt: Date.now(),
+      });
+    } else {
+      await deleteDoc(doc(db, COSTS_COLLECTION, productId));
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function subscribeProducts(
@@ -46,7 +88,10 @@ export function subscribeProducts(
   return onSnapshot(
     collection(db, 'products'),
     (snap) => {
-      const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Product, 'id'>) }));
+      const list = snap.docs.map((d) => {
+        const { costPrice: _legacyCost, ...rest } = d.data() as Omit<Product, 'id'>;
+        return { id: d.id, ...rest };
+      });
       list.sort(
         (a, b) => (a.category ?? '').localeCompare(b.category ?? '', 'pt-BR') || a.name.localeCompare(b.name, 'pt-BR')
       );
@@ -56,23 +101,74 @@ export function subscribeProducts(
   );
 }
 
+// Custos por produto — somente admin (regras). Sem permissão, entrega {}.
+export function subscribeProductCosts(
+  onData: (costs: Record<string, number>) => void,
+  onError?: () => void
+): Unsubscribe {
+  if (!db) {
+    onData({});
+    return () => {};
+  }
+  return onSnapshot(
+    collection(db, COSTS_COLLECTION),
+    (snap) => {
+      const costs: Record<string, number> = {};
+      for (const d of snap.docs) {
+        const value = d.data()?.costPrice;
+        if (validCost(value)) costs[d.id] = value;
+      }
+      onData(costs);
+    },
+    () => {
+      onData({});
+      onError?.();
+    }
+  );
+}
+
 export async function saveProduct(input: ProductInput): Promise<void> {
   if (!db) throw new Error('Firebase não configurado');
   const { id, previousStock, ...rest } = input;
   if (!id) {
-    await addDoc(collection(db, 'products'), toData(rest));
+    const ref = await addDoc(collection(db, 'products'), toPublicData(rest));
+    const costSaved = await writeCost(ref.id, rest.costPrice ?? null);
+    if (!costSaved && validCost(rest.costPrice)) {
+      // Fallback transitório (regras novas não publicadas): não perde o custo
+      await updateDoc(ref, { costPrice: rest.costPrice }).catch(() => {});
+    }
     return;
   }
   // produto existente: o estoque é ajustado pela DIFERENÇA, assim uma venda que aconteceu
   // enquanto o formulário estava aberto não é apagada
   const { stock, badge, costPrice, components, media, ...fields } = rest;
   const delta = stock - (previousStock ?? stock);
+  // undefined = manter o custo atual: lê o privado e o legado para migrar sem
+  // perder dado (ex.: formulário aberto antes de os custos carregarem).
+  let effectiveCost: number | null = costPrice ?? null;
+  if (costPrice === undefined) {
+    const [productSnap, costSnap] = await Promise.all([
+      getDoc(doc(db, 'products', id)).catch(() => null),
+      getDoc(doc(db, COSTS_COLLECTION, id)).catch(() => null),
+    ]);
+    const privateCost = costSnap?.exists() ? costSnap.data()?.costPrice : undefined;
+    const legacyCost = productSnap?.exists() ? productSnap.data()?.costPrice : undefined;
+    effectiveCost = validCost(privateCost)
+      ? privateCost
+      : validCost(legacyCost)
+        ? legacyCost
+        : null;
+  }
+  // Custo primeiro na coleção privada; só apaga o campo legado do documento
+  // público depois que a gravação privada deu certo.
+  const costSaved = await writeCost(id, effectiveCost);
   await updateDoc(doc(db, 'products', id), {
     ...fields,
     badge: badge ? badge : deleteField(),
-    costPrice:
-      typeof costPrice === 'number' && Number.isFinite(costPrice) && costPrice >= 0
-        ? costPrice
+    costPrice: costSaved
+      ? deleteField()
+      : validCost(effectiveCost)
+        ? effectiveCost
         : deleteField(),
     components: components?.length ? components : deleteField(),
     media: media?.length ? media : deleteField(),
@@ -89,13 +185,20 @@ export async function adjustStock(id: string, delta: number): Promise<void> {
 export async function deleteProduct(id: string): Promise<void> {
   if (!db) throw new Error('Firebase não configurado');
   await deleteDoc(doc(db, 'products', id));
+  await deleteDoc(doc(db, COSTS_COLLECTION, id)).catch(() => {});
 }
 
 export async function seedProducts(): Promise<void> {
   if (!db) throw new Error('Firebase não configurado');
   const batch = writeBatch(db);
   for (const { id, ...rest } of INITIAL_PRODUCTS) {
-    batch.set(doc(db, 'products', id), toData({ ...rest, stock: rest.stock ?? 0 }));
+    batch.set(doc(db, 'products', id), toPublicData({ ...rest, stock: rest.stock ?? 0 }));
+    if (validCost(rest.costPrice)) {
+      batch.set(doc(db, COSTS_COLLECTION, id), {
+        costPrice: rest.costPrice,
+        updatedAt: Date.now(),
+      });
+    }
   }
   await batch.commit();
 }

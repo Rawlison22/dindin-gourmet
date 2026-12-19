@@ -31,6 +31,11 @@ export function comboIncludes(product: Product, all: Product[]): string {
     .join(', ');
 }
 
+// "Última 1 unidade" / "Últimas 3 unidades" (concordância)
+export function lowStockLabel(stock: number): string {
+  return stock === 1 ? 'Última 1 unidade' : `Últimas ${stock} unidades`;
+}
+
 export type CartCheck = { ok: true } | { ok: false; message: string };
 
 // Confere o carrinho inteiro: combos viram os dindins que os compõem e tudo é somado

@@ -34,6 +34,7 @@ export async function notifyOrder(
   try {
     const res = await fetch('/api/notify-order', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       keepalive: true,
       body: JSON.stringify({

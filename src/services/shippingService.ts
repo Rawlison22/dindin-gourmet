@@ -11,6 +11,142 @@ const FREE_RADIUS_KM = 1;
 const EXTRA_FEE_PER_KM = 2;
 const FLASH_EXTRA_BASE = 5;
 
+// ---------- Utilidades puras do checkout (testáveis, sem dependências) ----------
+
+// Regra do dono: frete grátis até 1 km SOMENTE na entrega agendada; a Flash
+// sempre cobra (taxa da agendada + base, com mínimo de R$ 5,00).
+export const SHIPPING_RULES = {
+  freeRadiusKm: FREE_RADIUS_KM,
+  extraFeePerKm: EXTRA_FEE_PER_KM,
+  flashExtraBase: FLASH_EXTRA_BASE,
+} as const;
+
+export function feeForMode(
+  quote: Pick<ShippingResult, 'normalFee' | 'flashFee'>,
+  mode: DeliveryMode
+): number {
+  if (mode === 'pickup') return 0;
+  return mode === 'flash' ? quote.flashFee : quote.normalFee;
+}
+
+// Snapshot da cotação: se CEP/número/modalidade/endereço mudarem durante o
+// cálculo, a resposta antiga é descartada (A14).
+export interface QuoteSnapshotInput {
+  cep: string;
+  number: string;
+  deliveryMode: DeliveryMode;
+  street?: string;
+  neighborhood?: string;
+  city?: string;
+}
+
+export function quoteSnapshotKey(input: QuoteSnapshotInput): string {
+  const norm = (v?: string) => (v ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+  return [
+    input.cep.replace(/\D/g, ''),
+    norm(input.number),
+    input.deliveryMode,
+    norm(input.street),
+    norm(input.neighborhood),
+    norm(input.city),
+  ].join('|');
+}
+
+// Busca sem acento e com vários termos: "maracuja ninho" acha "Maracujá com Ninho".
+export function normalizeSearchText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+export function matchesSearch(query: string, ...fields: (string | undefined)[]): boolean {
+  const terms = normalizeSearchText(query).split(/\s+/).filter(Boolean);
+  if (terms.length === 0) return true;
+  const haystack = normalizeSearchText(fields.filter(Boolean).join(' '));
+  return terms.every((term) => haystack.includes(term));
+}
+
+// WhatsApp brasileiro: DDD válido + 9 dígitos começando com 9 (celular).
+const VALID_DDDS = new Set([
+  11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 24, 27, 28, 31, 32, 33, 34, 35, 37, 38,
+  41, 42, 43, 44, 45, 46, 47, 48, 49, 51, 53, 54, 55, 61, 62, 63, 64, 65, 66, 67, 68,
+  69, 71, 73, 74, 75, 77, 79, 81, 82, 83, 84, 85, 86, 87, 88, 89, 91, 92, 93, 94, 95,
+  96, 97, 98, 99,
+]);
+
+export function whatsappDigits(raw: string): string {
+  let digits = (raw ?? '').replace(/\D/g, '');
+  // Remove o código do país quando a pessoa cola o número completo (+55 ...)
+  if ((digits.length === 12 || digits.length === 13) && digits.startsWith('55')) {
+    digits = digits.slice(2);
+  }
+  return digits.slice(0, 11);
+}
+
+export function isValidWhatsappBR(raw: string): boolean {
+  const digits = whatsappDigits(raw);
+  if (digits.length !== 11) return false;
+  if (!VALID_DDDS.has(Number(digits.slice(0, 2)))) return false;
+  return digits[2] === '9';
+}
+
+export function maskWhatsappBR(raw: string): string {
+  const d = whatsappDigits(raw);
+  if (d.length === 0) return '';
+  if (d.length <= 2) return `(${d}`;
+  if (d.length <= 7) return `(${d.slice(0, 2)}) ${d.slice(2)}`;
+  return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
+}
+
+export function maskCep(raw: string): string {
+  const d = (raw ?? '').replace(/\D/g, '').slice(0, 8);
+  return d.length > 5 ? `${d.slice(0, 5)}-${d.slice(5)}` : d;
+}
+
+// Troco: aceita "50", "50,00", "R$ 50,00" e "1.000,00" (milhar com ponto).
+// Retorna null para texto que não é um valor monetário válido.
+export function parseMoneyBR(raw: string): number | null {
+  const text = (raw ?? '').trim().replace(/^R\$\s*/i, '');
+  if (!text) return null;
+  if (!/^[\d.,]+$/.test(text)) return null;
+  let normalized: string;
+  if (text.includes(',')) {
+    // Vírgula é o decimal; pontos são separadores de milhar.
+    if (!/^\d{1,3}(\.\d{3})*,\d{1,2}$/.test(text) && !/^\d+,\d{1,2}$/.test(text)) return null;
+    normalized = text.replace(/\./g, '').replace(',', '.');
+  } else if (/^\d{1,3}(\.\d{3})+$/.test(text)) {
+    normalized = text.replace(/\./g, '');
+  } else if (/^\d+(\.\d{1,2})?$/.test(text)) {
+    normalized = text;
+  } else {
+    return null;
+  }
+  const value = Number(normalized);
+  return Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+export function formatBRL(value: number): string {
+  return `R$ ${value.toFixed(2).replace('.', ',')}`;
+}
+
+export function formatKm(distanceKm: number): string {
+  const rounded = Math.round(distanceKm * 10) / 10;
+  return `${String(rounded).replace('.', ',')} km`;
+}
+
+// fetch com timeout: o fallback de frete não pode ficar pendurado para sempre.
+async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 8000): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export const NIGHT_DELIVERY_SLOTS = ['19:00', '19:30', '20:00', '20:30', '21:00', '21:30', '22:00'] as const;
 
 export interface ShippingResult {
@@ -67,7 +203,7 @@ export async function lookupAddressByCep(
   const cleanCep = rawCep.replace(/\D/g, '');
   if (cleanCep.length !== 8) return null;
   try {
-    const res = await fetch(`https://viacep.com.br/ws/${cleanCep}/json/`);
+    const res = await fetchWithTimeout(`https://viacep.com.br/ws/${cleanCep}/json/`, {}, 6000);
     if (!res.ok) return null;
     const data = await res.json();
     if (data?.erro) return null;
@@ -130,8 +266,9 @@ export async function calculateShippingByCep(input: string | ShippingInput): Pro
 
   // Usa o cálculo oficial do servidor (Google Maps TWO_WHEELER/DRIVE + TRAFFIC_AWARE + cache curto)
   try {
-    const res = await fetch('/api/place-order', {
+    const res = await fetchWithTimeout('/api/place-order', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         action: 'calculate-shipping',
@@ -142,7 +279,7 @@ export async function calculateShippingByCep(input: string | ShippingInput): Pro
         neighborhood: opts.neighborhood,
         city: opts.city,
       }),
-    });
+    }, 20000);
     const contentType = res.headers.get('content-type') || '';
     if (contentType.includes('application/json')) {
       const data = await res.json();
@@ -169,20 +306,24 @@ export async function calculateShippingByCep(input: string | ShippingInput): Pro
       }
     }
   } catch (err) {
-    if (err instanceof Error && !err.message.includes('Failed to fetch')) {
+    const isNetworkError =
+      err instanceof Error &&
+      (err.message.includes('Failed to fetch') || err.name === 'AbortError');
+    if (!isNetworkError) {
       throw err;
     }
   }
 
   // Fallback cliente caso o servidor local (vite dev sem /api) não responda
-  const viaCepRes = await fetch(`https://viacep.com.br/ws/${cleanCep}/json/`);
+  const viaCepRes = await fetchWithTimeout(`https://viacep.com.br/ws/${cleanCep}/json/`, {}, 8000);
   const viaCepData = await viaCepRes.json();
   if (viaCepData.erro) {
     throw new Error('CEP não encontrado.');
   }
 
-  const street = String(viaCepData.logradouro || '').trim();
-  const neighborhood = String(viaCepData.bairro || '').trim();
+  const street = String(viaCepData.logradouro || '').trim() || (opts.street ?? '').trim();
+  const neighborhood =
+    String(viaCepData.bairro || '').trim() || (opts.neighborhood ?? '').trim();
   const localidade = String(viaCepData.localidade || 'João Pessoa').trim();
   const uf = String(viaCepData.uf || 'PB').trim();
   const city = `${localidade} - ${uf}`;
@@ -223,8 +364,10 @@ export async function calculateShippingByCep(input: string | ShippingInput): Pro
 
   for (const q of queries) {
     try {
-      const phoRes = await fetch(
-        `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&lat=${ORIGIN_COORDS.lat}&lon=${ORIGIN_COORDS.lon}&limit=5`
+      const phoRes = await fetchWithTimeout(
+        `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&lat=${ORIGIN_COORDS.lat}&lon=${ORIGIN_COORDS.lon}&limit=5`,
+        {},
+        8000
       );
       if (phoRes.ok) {
         const pho = await phoRes.json();
@@ -252,8 +395,10 @@ export async function calculateShippingByCep(input: string | ShippingInput): Pro
   let distanceKm: number;
   let durationMin: number | null = null;
   try {
-    const routeRes = await fetch(
-      `https://router.project-osrm.org/route/v1/driving/${ORIGIN_COORDS.lon},${ORIGIN_COORDS.lat};${destLon},${destLat}?overview=false`
+    const routeRes = await fetchWithTimeout(
+      `https://router.project-osrm.org/route/v1/driving/${ORIGIN_COORDS.lon},${ORIGIN_COORDS.lat};${destLon},${destLat}?overview=false`,
+      {},
+      8000
     );
     const routeData = await routeRes.json();
     if (routeData.routes && routeData.routes.length > 0) {

@@ -15,7 +15,14 @@ service cloud.firestore {
         && d.name is string && d.name.size() > 0 && d.name.size() <= 80
         && d.description is string && d.description.size() <= 300
         && d.price is number && d.price >= 0 && d.price <= 1000
-        && (!('costPrice' in d) || (d.costPrice is number && d.costPrice >= 0 && d.costPrice <= 1000))
+        // A7: custo não pode mais ser GRAVADO no documento público (vai para
+        // product_costs). Só tolera o valor legado inalterado, para ajuste de
+        // estoque de produto ainda não migrado não quebrar; apagar o campo
+        // (migração) é permitido. Depois de migrar todos os produtos, remover
+        // 'costPrice' da lista acima.
+        && (!('costPrice' in d)
+            || (resource != null && 'costPrice' in resource.data
+                && d.costPrice == resource.data.costPrice))
         && d.category in ['Gourmet', 'Caseiro', 'Combos', 'Adicionais']
         && d.image is string && d.image.size() <= 1000000
         && d.available is bool
@@ -42,10 +49,43 @@ service cloud.firestore {
       ];
     }
 
+    function validSettings(d) {
+      return d.keys().hasOnly(['open', 'closedMessage', 'updatedAt'])
+        && d.open is bool
+        && d.closedMessage is string && d.closedMessage.size() <= 500
+        && (!('updatedAt' in d) || d.updatedAt is number);
+    }
+
+    function validCoupon(d) {
+      return d.keys().hasOnly([
+          'type', 'value', 'minSubtotal', 'maxUses', 'onePerCustomer',
+          'usedCount', 'active', 'expiresAt', 'createdAtTimestamp'
+        ])
+        && d.type in ['percent', 'fixed', 'free_shipping', 'shipping_percent', 'shipping_fixed']
+        && d.value is number && d.value >= 0 && d.value <= 100000
+        && d.active is bool
+        && d.onePerCustomer is bool
+        && (!('minSubtotal' in d) || (d.minSubtotal is number && d.minSubtotal >= 0))
+        && (!('maxUses' in d) || (d.maxUses is number && d.maxUses >= 0))
+        && (!('usedCount' in d) || (d.usedCount is number && d.usedCount >= 0))
+        && (!('expiresAt' in d) || d.expiresAt is number)
+        && (!('createdAtTimestamp' in d) || d.createdAtTimestamp is number);
+    }
+
     match /products/{productId} {
       allow read: if true;
       allow create, update: if isAdmin() && validProduct(request.resource.data);
       allow delete: if isAdmin();
+    }
+
+    // Custo de produção (A7): privado, só admin. Servidor usa Admin SDK.
+    match /product_costs/{productId} {
+      allow read, delete: if isAdmin();
+      allow create, update: if isAdmin()
+        && request.resource.data.keys().hasOnly(['costPrice', 'updatedAt'])
+        && request.resource.data.costPrice is number
+        && request.resource.data.costPrice >= 0
+        && request.resource.data.costPrice <= 1000;
     }
 
     match /orders/{orderId} {
@@ -62,23 +102,51 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    // Configurações públicas da loja (aberta/fechada e aviso)
+    // Configurações públicas da loja (aberta/fechada e aviso) — só campos conhecidos
     match /settings/{docId} {
       allow read: if true;
-      allow write: if isAdmin();
+      allow write: if isAdmin() && validSettings(request.resource.data);
     }
 
     // Cupons de desconto (admin gerencia; cliente valida via /api/place-order)
     match /coupons/{code} {
-      allow read, write: if isAdmin();
+      allow read: if isAdmin();
+      allow create, update: if isAdmin() && validCoupon(request.resource.data);
+      allow delete: if isAdmin();
+
+      // Usos "1 por cliente" (servidor grava via Admin SDK; admin migra ao renomear)
+      match /usages/{usageId} {
+        allow read, write: if isAdmin();
+      }
     }
 
-    // Usado só pelo backend (Admin SDK) – bloqueado no cliente
+    // Só backend (Admin SDK) — bloqueado no cliente (inclui stock_logs, via API)
     match /alert_limits/{doc} {
       allow read, write: if false;
     }
+    match /rate_limits/{doc} {
+      allow read, write: if false;
+    }
+    match /device_sessions/{doc} {
+      allow read, write: if false;
+    }
+    match /push_subscriptions/{doc} {
+      allow read, write: if false;
+    }
+    match /feedbacks/{doc} {
+      allow read, write: if false;
+      match /votes/{voteId} {
+        allow read, write: if false;
+      }
+    }
+    match /reviews/{doc} {
+      allow read, write: if false;
+    }
+    match /meta/{doc} {
+      allow read, write: if false;
+    }
 
-    // Bloqueia o resto (push_subscriptions, feedbacks, device_sessions, etc., que usam Admin SDK)
+    // Bloqueia o resto
     match /{document=**} {
       allow read, write: if false;
     }

@@ -12,6 +12,9 @@ const MAX_TRAFFIC_EXTRA_MIN = 15;
 const TRAFFIC_RATE_PER_EXTRA_MIN = 0.35; // máximo +R$ 5,25 no pico
 const MAX_TRAFFIC_RATIO = 1.35;
 const MAX_REGION_DISTANCE_KM = 150;
+// Teto de entrega: acima disso o pedido é recusado com erro claro (sem clamp
+// silencioso de frete). Quem estiver fora pode escolher retirada.
+export const MAX_DELIVERY_DISTANCE_KM = 30;
 
 // Cache curto (5 min) por CEP + número para economizar chamadas da API do Maps
 const CACHE_TTL_MS = 5 * 60 * 1000;
@@ -40,12 +43,22 @@ function getFortalezaTodayInfo(now = Date.now()) {
   return { dateStr, minutesOfDay };
 }
 
+// Data de calendário real (rejeita 2026-02-31, que Date.parse normalizaria).
+export function isValidCalendarDate(dateStr) {
+  if (typeof dateStr !== 'string') return false;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
+  if (!m) return false;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
+
 export function validateScheduledWindow(dateStr, timeStr, now = Date.now()) {
   const cleanDate = typeof dateStr === 'string' ? dateStr.trim() : '';
   const cleanTime = typeof timeStr === 'string' ? timeStr.trim() : '';
 
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
-    return { ok: false, error: 'Escolha a data para a entrega agendada.' };
+  if (!isValidCalendarDate(cleanDate)) {
+    return { ok: false, error: 'Escolha uma data válida para a entrega agendada.' };
   }
   if (!NIGHT_DELIVERY_SLOTS.includes(cleanTime)) {
     return { ok: false, error: 'Escolha um horário noturno a partir das 19:00 para entrega agendada.' };
@@ -477,7 +490,9 @@ async function drivingRouteFallback(originPoint, destLat, destLon) {
   };
 }
 
-function buildPricing({ distanceKm, durationSec, staticDurationSec, travelModeUsed }, deliveryMode) {
+// Regra de frete (pura, testável): grátis até 1 km SÓ na entrega agendada;
+// Flash sempre cobra (base de R$ 5 + distância excedente + trânsito).
+export function shippingPricing(distanceKm, deliveryMode, { durationSec = null, staticDurationSec = null, travelModeUsed = null } = {}) {
   const normalExtraKm = Math.max(0, distanceKm - FREE_RADIUS_KM);
   const normalFee =
     distanceKm <= FREE_RADIUS_KM ? 0 : Number((normalExtraKm * EXTRA_FEE_PER_KM).toFixed(2));
@@ -517,6 +532,10 @@ function buildPricing({ distanceKm, durationSec, staticDurationSec, travelModeUs
   };
 }
 
+function buildPricing(route, deliveryMode) {
+  return shippingPricing(route.distanceKm, deliveryMode, route);
+}
+
 function getCachedShipping(cacheKey) {
   const entry = shippingCache.get(cacheKey);
   if (!entry) return null;
@@ -533,6 +552,14 @@ function setCachedShipping(cacheKey, value) {
     if (oldestKey) shippingCache.delete(oldestKey);
   }
   shippingCache.set(cacheKey, { value, expiresAt: Date.now() + CACHE_TTL_MS });
+}
+
+function outOfAreaResult() {
+  return {
+    ok: false,
+    error: 'out_of_area',
+    message: `Entregamos até ${MAX_DELIVERY_DISTANCE_KM} km da loja. Para esse endereço, escolha retirada no local.`,
+  };
 }
 
 export async function calculateShippingOnServer(input) {
@@ -557,9 +584,17 @@ export async function calculateShippingOnServer(input) {
     };
   }
 
-  const cacheKey = `${cleanCep}:${houseNumber.toLowerCase()}`;
+  const declaredStreet = String(opts.street || '').trim().slice(0, 160);
+  const declaredNeighborhood = String(opts.neighborhood || '').trim().slice(0, 100);
+  const cacheKey = [
+    cleanCep,
+    houseNumber.toLowerCase(),
+    declaredStreet.toLowerCase(),
+    declaredNeighborhood.toLowerCase(),
+  ].join(':');
   const cachedRoute = getCachedShipping(cacheKey);
   if (cachedRoute) {
+    if (cachedRoute.route.distanceKm > MAX_DELIVERY_DISTANCE_KM) return outOfAreaResult();
     const pricing = buildPricing(cachedRoute.route, deliveryMode);
     return {
       ...cachedRoute.base,
@@ -576,7 +611,9 @@ export async function calculateShippingOnServer(input) {
       message: 'CEP não encontrado. Confira e tente novamente.',
     };
   }
-  if (cepData?.unavailable && !opts.street && !opts.neighborhood) {
+  if (cepData?.unavailable || !cepData?.localidade) {
+    // Sem resolver o CEP no servidor não dá para confiar no endereço
+    // declarado pelo cliente (bypass de frete A1): pede para tentar de novo.
     return {
       ok: false,
       unavailable: true,
@@ -585,9 +622,13 @@ export async function calculateShippingOnServer(input) {
     };
   }
 
-  const street = cepData.street || String(opts.street || '').trim();
-  const neighborhood = cepData.neighborhood || String(opts.neighborhood || '').trim();
-  const localidade = cepData.localidade || 'João Pessoa';
+  // Rua/bairro/cidade oficiais vêm do CEP resolvido no servidor e sobrescrevem
+  // o que o cliente declarou. Só quando o CEP é genérico (sem rua/bairro na
+  // base) usamos o texto do cliente — e é esse mesmo texto que é geocodificado
+  // com restrição do CEP, então frete e endereço gravado continuam casando.
+  const street = cepData.street || declaredStreet;
+  const neighborhood = cepData.neighborhood || declaredNeighborhood;
+  const localidade = cepData.localidade;
   const uf = cepData.uf || 'PB';
   const cepFmt = formatCep(cleanCep);
   const cityLabel = `${localidade} - ${uf}`;
@@ -601,15 +642,10 @@ export async function calculateShippingOnServer(input) {
   let resolvedOrigin = ORIGIN_COORDS;
   let finalDestCoords = null;
 
-  if (cleanCep === ORIGIN_CEP) {
-    routeMetrics = {
-      distanceKm: 0,
-      durationSec: 180,
-      staticDurationSec: 180,
-      travelModeUsed: 'ORIGIN',
-    };
-    finalDestCoords = ORIGIN_COORDS;
-  } else {
+  // Sem atalho para CEP igual ao da loja: a distância é sempre calculada pelo
+  // endereço real (rua + número), senão CEP da loja + endereço distante no
+  // texto virava frete grátis (A1).
+  {
     resolvedOrigin = await getOriginPoint();
 
     // 1. Tenta Google Geocoding (ROOFTOP/RANGE_INTERPOLATED sem nome do bairro para não puxar pro centro do conjunto)
@@ -661,11 +697,25 @@ export async function calculateShippingOnServer(input) {
     : exactGoogleQuery;
   const mapsUrl = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(originForUrl)}&destination=${encodeURIComponent(destForUrl)}&travelmode=driving`;
 
+  if (!Number.isFinite(routeMetrics?.distanceKm)) {
+    return {
+      ok: false,
+      unavailable: true,
+      error: 'geocode_failed',
+      message:
+        'Não foi possível localizar a distância exata para este endereço no mapa. Confira o CEP e o número ou selecione retirada.',
+    };
+  }
+  if (routeMetrics.distanceKm > MAX_DELIVERY_DISTANCE_KM) {
+    setCachedShipping(cacheKey, { base: { ok: false }, route: routeMetrics });
+    return outOfAreaResult();
+  }
+
   const base = {
     ok: true,
     cep: cleanCep,
-    street: street || (cleanCep === ORIGIN_CEP ? 'Rua Rosa Mística' : ''),
-    neighborhood: neighborhood || (cleanCep === ORIGIN_CEP ? 'Muçumago' : ''),
+    street,
+    neighborhood,
     city: cityLabel,
     number: houseNumber,
     mapsUrl,
