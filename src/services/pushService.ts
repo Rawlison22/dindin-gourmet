@@ -50,23 +50,35 @@ async function getOrCreateBrowserSubscription(): Promise<PushSubscription | null
   return sub;
 }
 
-async function saveSubscriptionOnServer(guestId: string, sub: PushSubscription): Promise<boolean> {
-  const res = await fetch('/api/push', {
+// A assinatura é vinculada pelo servidor à sessão do cookie assinado;
+// guestId não é mais enviado no corpo (correção A9). Os parâmetros guestId
+// das funções públicas são mantidos só por compatibilidade com o App.
+async function postSubscribe(sub: PushSubscription): Promise<Response> {
+  return fetch('/api/push', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       action: 'subscribe',
-      guestId,
       subscription: sub.toJSON(),
     }),
   });
+}
+
+async function saveSubscriptionOnServer(sub: PushSubscription): Promise<boolean> {
+  let res = await postSubscribe(sub);
+  if (res.status === 401) {
+    // Sem cookie de sessão ainda: pede ao servidor para emitir e tenta de novo
+    await fetch('/api/device-session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    }).catch(() => null);
+    res = await postSubscribe(sub);
+  }
   return res.ok;
 }
 
-async function saveAdminSubscriptionOnServer(
-  sub: PushSubscription,
-  guestId?: string
-): Promise<boolean> {
+async function saveAdminSubscriptionOnServer(sub: PushSubscription): Promise<boolean> {
   const token = auth?.currentUser ? await auth.currentUser.getIdToken() : '';
   if (!token) return false;
   const res = await fetch('/api/push', {
@@ -77,7 +89,6 @@ async function saveAdminSubscriptionOnServer(
     },
     body: JSON.stringify({
       action: 'subscribe-admin',
-      ...(guestId ? { guestId } : {}),
       subscription: sub.toJSON(),
     }),
   });
@@ -85,7 +96,7 @@ async function saveAdminSubscriptionOnServer(
 }
 
 export async function enablePushForGuest(
-  guestId: string
+  _guestId?: string
 ): Promise<'granted' | 'denied' | 'unsupported' | 'error'> {
   if (!isPushSupported()) return 'unsupported';
 
@@ -96,7 +107,7 @@ export async function enablePushForGuest(
     const sub = await getOrCreateBrowserSubscription();
     if (!sub) return 'error';
 
-    const saved = await saveSubscriptionOnServer(guestId, sub);
+    const saved = await saveSubscriptionOnServer(sub);
     if (!saved) {
       console.warn('[push] Servidor não salvou a assinatura push.');
       return 'error';
@@ -110,7 +121,7 @@ export async function enablePushForGuest(
 }
 
 export async function enablePushForAdmin(
-  guestId?: string
+  _guestId?: string
 ): Promise<'granted' | 'denied' | 'unsupported' | 'error'> {
   if (!isPushSupported()) return 'unsupported';
 
@@ -121,7 +132,7 @@ export async function enablePushForAdmin(
     const sub = await getOrCreateBrowserSubscription();
     if (!sub) return 'error';
 
-    const saved = await saveAdminSubscriptionOnServer(sub, guestId);
+    const saved = await saveAdminSubscriptionOnServer(sub);
     if (!saved) {
       console.warn('[push] Servidor não salvou a assinatura push do administrador.');
       return 'error';
@@ -135,24 +146,24 @@ export async function enablePushForAdmin(
 }
 
 // Re-sincroniza silenciosamente se o cliente já deu permissão antes
-export async function syncExistingPushSubscription(guestId: string): Promise<void> {
+export async function syncExistingPushSubscription(_guestId?: string): Promise<void> {
   if (!isPushSupported() || Notification.permission !== 'granted') return;
   try {
     const sub = await getOrCreateBrowserSubscription();
     if (!sub) return;
-    await saveSubscriptionOnServer(guestId, sub);
+    await saveSubscriptionOnServer(sub);
   } catch {
     // silencioso
   }
 }
 
 // Re-sincroniza silenciosamente a assinatura do administrador quando logado e com permissão
-export async function syncAdminPushSubscription(guestId?: string): Promise<void> {
+export async function syncAdminPushSubscription(_guestId?: string): Promise<void> {
   if (!isPushSupported() || Notification.permission !== 'granted') return;
   try {
     const sub = await getOrCreateBrowserSubscription();
     if (!sub) return;
-    await saveAdminSubscriptionOnServer(sub, guestId);
+    await saveAdminSubscriptionOnServer(sub);
   } catch {
     // silencioso
   }

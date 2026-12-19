@@ -1,11 +1,23 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
+
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.uid == 'XhbQOTSNscaDSYZFGeWPs9t8gMv2';
+    }
+
     match /products/{allPaths=**} {
-      allow read: if true;
-      allow write: if request.auth != null
-                   && request.auth.uid == 'XhbQOTSNscaDSYZFGeWPs9t8gMv2'
-                   && request.resource.size <= 40 * 1024 * 1024;
+      // Leitura pública só do arquivo (vitrine); listagem do bucket é do admin
+      allow get: if true;
+      allow list: if isAdmin();
+      // Upload só do admin, apenas imagem/vídeo. Teto de 40 MB mantido porque
+      // é o limite atual de vídeo do painel (mediaService.MAX_VIDEO_BYTES);
+      // baixar o teto quebraria upload de vídeo existente.
+      allow write: if isAdmin()
+                   && request.resource.size <= 40 * 1024 * 1024
+                   && (request.resource.contentType.matches('image/.*')
+                       || request.resource.contentType.matches('video/.*'));
     }
 
     match /{allPaths=**} {

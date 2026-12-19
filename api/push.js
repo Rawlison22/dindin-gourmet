@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import { getDb, readBody, clean, isOrderId, verifyAdmin } from './_lib.js';
+import { getVerifiedGuestId } from './_session.js';
 import {
+  isAllowedPushEndpoint,
   sendOrderStatusPush,
   sendRestockPush,
   sendProductHighlightPush,
@@ -8,6 +10,10 @@ import {
   sendPromoPush,
   sendReviewReminderPushes,
 } from './_push.js';
+
+// Correção A9: assinatura push só é vinculada ao guestId VERIFICADO do cookie
+// assinado (guestId do corpo é ignorado), o endpoint precisa ser https de um
+// serviço de push conhecido e há limite de assinaturas por sessão.
 
 const ALLOWED_STATUSES = new Set([
   'Pedido Recebido',
@@ -18,17 +24,87 @@ const ALLOWED_STATUSES = new Set([
   'Cancelado',
 ]);
 
+const MAX_SUBSCRIPTIONS_PER_GUEST = 5;
+
 function normalizeSubscription(sub) {
   if (!sub || typeof sub.endpoint !== 'string' || !sub.keys?.p256dh || !sub.keys?.auth) {
     return null;
   }
-  return {
-    endpoint: sub.endpoint,
-    keys: {
-      p256dh: String(sub.keys.p256dh),
-      auth: String(sub.keys.auth),
+  const endpoint = sub.endpoint.trim();
+  if (!isAllowedPushEndpoint(endpoint)) return null;
+  const p256dh = String(sub.keys.p256dh);
+  const auth = String(sub.keys.auth);
+  // Chaves Web Push são base64url curtas; qualquer coisa fora disso é lixo/abuso.
+  if (!/^[A-Za-z0-9_-]{40,200}$/.test(p256dh) || !/^[A-Za-z0-9_-]{10,100}$/.test(auth)) {
+    return null;
+  }
+  return { endpoint, keys: { p256dh, auth } };
+}
+
+function getClientIp(req) {
+  const xff = req.headers['x-forwarded-for'];
+  const raw =
+    (Array.isArray(xff) ? xff[0] : typeof xff === 'string' ? xff.split(',')[0] : '') ||
+    (typeof req.headers['x-real-ip'] === 'string' ? req.headers['x-real-ip'] : '') ||
+    req.socket?.remoteAddress ||
+    '';
+  return raw.trim().replace(/^::ffff:/, '');
+}
+
+// Rate limit básico por IP (janela fixa de 1h). Falha aberta em erro interno.
+async function checkRateLimit(db, req, bucket, limitPerHour) {
+  const ip = getClientIp(req) || 'sem-ip';
+  const windowStart = Math.floor(Date.now() / 3600000) * 3600000;
+  const docId = crypto
+    .createHash('sha256')
+    .update(`${bucket}:${ip}:${windowStart}`)
+    .digest('hex');
+  const ref = db.collection('rate_limits').doc(docId);
+  try {
+    return await db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      const count = Number(snap.data()?.count || 0);
+      if (count >= limitPerHour) return false;
+      tx.set(
+        ref,
+        { bucket, count: count + 1, windowStart, expireAt: new Date(windowStart + 2 * 3600000) },
+        { merge: true }
+      );
+      return true;
+    });
+  } catch (err) {
+    console.error('rate limit push', err);
+    return true;
+  }
+}
+
+// Salva a assinatura respeitando o teto por sessão: ao passar do limite, as
+// assinaturas mais antigas da mesma sessão são removidas.
+async function saveSubscription(db, { guestId, subscription, isAdmin = false }) {
+  const col = db.collection('push_subscriptions');
+  const docId = subscriptionDocId(subscription.endpoint);
+  const now = Date.now();
+
+  if (guestId) {
+    const existing = await col.where('guestId', '==', guestId).get();
+    const others = existing.docs
+      .filter((d) => d.id !== docId)
+      .sort((a, b) => Number(a.data()?.updatedAt || 0) - Number(b.data()?.updatedAt || 0));
+    const excess = others.length - (MAX_SUBSCRIPTIONS_PER_GUEST - 1);
+    if (excess > 0) {
+      await Promise.all(others.slice(0, excess).map((d) => d.ref.delete().catch(() => {})));
+    }
+  }
+
+  await col.doc(docId).set(
+    {
+      ...(guestId ? { guestId } : {}),
+      ...(isAdmin ? { isAdmin: true, adminUpdatedAt: now } : {}),
+      subscription,
+      updatedAt: now,
     },
-  };
+    { merge: true }
+  );
 }
 
 function subscriptionDocId(endpoint) {
@@ -51,27 +127,24 @@ export default async function handler(req, res) {
     const body = readBody(req);
     const action = clean(body.action, 24);
 
-    // 1. Cliente salva/atualiza a assinatura push do aparelho (merge para não apagar flag isAdmin caso seja o aparelho do admin)
+    // 1. Cliente salva/atualiza a assinatura push do aparelho. O vínculo é com
+    // a sessão verificada do cookie — guestId do corpo é ignorado (A9).
     if (action === 'subscribe') {
-      const guestId = clean(body.guestId, 40);
+      const guestId = getVerifiedGuestId(req);
+      if (!guestId) {
+        return res
+          .status(401)
+          .json({ error: 'Sessão não identificada. Recarregue a página e tente novamente.' });
+      }
       const subscription = normalizeSubscription(body.subscription);
-      if (!guestId || !subscription) {
+      if (!subscription) {
         return res.status(400).json({ error: 'Assinatura push inválida.' });
       }
-
-      const docId = subscriptionDocId(subscription.endpoint);
-      await getDb()
-        .collection('push_subscriptions')
-        .doc(docId)
-        .set(
-          {
-            guestId,
-            subscription,
-            updatedAt: Date.now(),
-          },
-          { merge: true }
-        );
-
+      const db = getDb();
+      if (!(await checkRateLimit(db, req, 'push-subscribe', 120))) {
+        return res.status(429).json({ error: 'Muitas requisições. Tente novamente em instantes.' });
+      }
+      await saveSubscription(db, { guestId, subscription });
       return res.status(200).json({ ok: true });
     }
 
@@ -85,22 +158,9 @@ export default async function handler(req, res) {
         return res.status(400).json({ error: 'Assinatura push inválida.' });
       }
 
-      const guestId = clean(body.guestId, 40);
-      const docId = subscriptionDocId(subscription.endpoint);
-      const now = Date.now();
-      await getDb()
-        .collection('push_subscriptions')
-        .doc(docId)
-        .set(
-          {
-            ...(guestId ? { guestId } : {}),
-            isAdmin: true,
-            subscription,
-            adminUpdatedAt: now,
-            updatedAt: now,
-          },
-          { merge: true }
-        );
+      // guestId só do cookie verificado (corpo é ignorado também aqui)
+      const guestId = getVerifiedGuestId(req);
+      await saveSubscription(getDb(), { guestId, subscription, isAdmin: true });
 
       return res.status(200).json({ ok: true });
     }
@@ -111,7 +171,7 @@ export default async function handler(req, res) {
       if (!isAdmin) return res.status(403).json({ error: 'Acesso negado.' });
 
       const endpoint = typeof body.endpoint === 'string' ? body.endpoint.trim() : '';
-      if (!endpoint) {
+      if (!isAllowedPushEndpoint(endpoint)) {
         return res.status(400).json({ error: 'Endpoint inválido.' });
       }
 

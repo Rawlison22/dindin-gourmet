@@ -17,6 +17,33 @@ function ensureVapid() {
 
 const PUSH_BATCH_SIZE = 20;
 
+// Hosts de serviços de push conhecidos (Web Push). Qualquer outro destino é
+// recusado: o servidor nunca faz requisição para URL arbitrária escolhida
+// pelo cliente (correção A9 — SSRF / assinatura falsa).
+const ALLOWED_PUSH_HOSTS = new Set([
+  'fcm.googleapis.com', // Chrome/Android (FCM)
+  'updates.push.services.mozilla.com', // Firefox
+  'web.push.apple.com', // Safari/iOS
+]);
+
+export function isAllowedPushEndpoint(endpoint) {
+  if (typeof endpoint !== 'string' || endpoint.length === 0 || endpoint.length > 2048) {
+    return false;
+  }
+  let url;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'https:') return false;
+  if (url.username || url.password) return false;
+  const host = url.hostname.toLowerCase();
+  if (ALLOWED_PUSH_HOSTS.has(host)) return true;
+  // Edge/Windows: subdomínios de notify.windows.com (ex.: wns2-*.notify.windows.com)
+  return host.endsWith('.notify.windows.com');
+}
+
 // Envia em lotes paralelos (importante para avisos enviados a todos os clientes).
 // ttl (segundos): quanto tempo o aviso ainda vale se o aparelho estiver desligado/sem internet.
 async function deliverPushToDocs(docs, payloadObj, { ttl } = {}) {
@@ -30,6 +57,12 @@ async function deliverPushToDocs(docs, payloadObj, { ttl } = {}) {
       batch.map(async (docSnap) => {
         const sub = docSnap.data()?.subscription;
         if (!sub?.endpoint) return false;
+        // Assinatura legada/forjada com destino fora dos serviços de push
+        // conhecidos: nunca requisitar; remove o documento.
+        if (!isAllowedPushEndpoint(sub.endpoint)) {
+          await docSnap.ref.delete().catch(() => {});
+          return false;
+        }
         try {
           await sendNotification(sub, payload, options);
           return true;
@@ -63,7 +96,9 @@ const isSimpleFlavor = (p) =>
 
 // Aparelhos dos clientes (tudo que não é aparelho de administrador, podendo excluir quem acabou de comprar)
 async function getClientSubscriptionDocs(db, { excludeGuestId = '' } = {}) {
-  const snap = await db.collection('push_subscriptions').get();
+  // Teto de leitura do broadcast: protege custo/tempo mesmo se houver
+  // assinaturas falsas acumuladas de antes da correção A9.
+  const snap = await db.collection('push_subscriptions').limit(2000).get();
   return snap.docs.filter((d) => {
     const data = d.data() || {};
     if (data.isAdmin === true) return false;
@@ -247,8 +282,7 @@ export async function sendAdminReviewPush({ orderId, name, rating, comment, item
 export async function sendRestockPush(flavors) {
   if (!ensureVapid()) return { ok: false, reason: 'vapid_nao_configurado' };
 
-  const snap = await getDb().collection('push_subscriptions').get();
-  const clients = snap.docs.filter((d) => d.data()?.isAdmin !== true);
+  const clients = await getClientSubscriptionDocs(getDb());
 
   const names = flavors.map((f) => f.replace(/^dindin\s+(gourmet\s+)?(de\s+)?/i, ''));
   const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} e ${names.at(-1)}` : names[0];
@@ -307,6 +341,7 @@ export async function sendProductHighlightPush({ name, kind, isCombo = false }) 
 
 const LOW_STOCK_TITLES = ['Está acabando!', 'Corra, está acabando!', 'Últimas unidades!'];
 const NEAR_END_LIMIT = 10; // até aqui o aviso diz "poucas unidades"
+const LOW_STOCK_COOLDOWN_MS = 15 * 60 * 1000; // no máximo 1 broadcast a cada 15 min
 
 // Chamado SEMPRE que um sabor perde unidades (compra ou saída manual do estoque).
 // Lê o estoque atual dos sabores informados e avisa apenas OUTROS clientes (nunca o comprador do próprio pedido).
@@ -371,6 +406,22 @@ export async function sendLowStockPush({ productIds = [], excludeGuestId = '' } 
 
   const clients = await getClientSubscriptionDocs(db, { excludeGuestId });
   if (clients.length === 0) return { ok: true, sent: 0 };
+
+  // Cooldown global: sem isso, cada venda disparava um broadcast novo
+  // ("poucas unidades" a todos, sem freio — médio da auditoria).
+  const metaRef = db.collection('meta').doc('low_stock_push');
+  const now = Date.now();
+  const claimed = await db
+    .runTransaction(async (tx) => {
+      const snap = await tx.get(metaRef);
+      const lastSentAt = Number(snap.data()?.lastSentAt || 0);
+      if (now - lastSentAt < LOW_STOCK_COOLDOWN_MS) return false;
+      tx.set(metaRef, { lastSentAt: now }, { merge: true });
+      return true;
+    })
+    .catch(() => true); // se o controle falhar, não bloqueia o aviso
+  if (!claimed) return { ok: true, sent: 0, skipped: 'cooldown' };
+
   const sent = await deliverPushToDocs(
     clients,
     { title, body, url: '/', tag: 'low-stock' },
@@ -611,6 +662,7 @@ export async function sendPromoPush({ force = false } = {}) {
 const REVIEW_FIRST_DELAY_MS = 5 * 60 * 1000; // 5 min após entrega para começar a cobrar
 const REVIEW_MIN_GAP_MS = 20 * 60 * 1000;
 const REVIEW_MAX_EXTRA_GAP_MS = 45 * 60 * 1000; // intervalo aleatório entre 20 min e 65 min
+const REVIEW_MAX_ATTEMPTS = 10; // teto de lembretes por pedido (antes era sem fim)
 
 const REVIEW_REMINDER_TITLES = [
   'Já provou seu dindin? ⭐',
@@ -665,6 +717,7 @@ export async function sendReviewReminderPushes({ force = false } = {}) {
     const orderId = order.id || docSnap.id;
     const guestId = order.customer?.guestId;
     if (!guestId || order.reviewed === true) continue;
+    if (Number(order.reviewReminderCount || 0) >= REVIEW_MAX_ATTEMPTS) continue;
 
     const baseDeliveredAt = Number(order.deliveredAt || order.createdAtTimestamp || 0);
     const nextAt = Number(order.reviewReminderNextAt || (baseDeliveredAt + REVIEW_FIRST_DELAY_MS));
@@ -707,6 +760,35 @@ export async function sendReviewReminderPushes({ force = false } = {}) {
       .replace(/\{sabores\}/g, flavorsText)
       .replace(/\{pedido\}/g, target.orderId);
 
+    // Claim atômico antes de enviar: execuções concorrentes do agendador não
+    // duplicam o lembrete (só quem empurra o próximo horário envia).
+    const nextDelay = REVIEW_MIN_GAP_MS + Math.floor(Math.random() * REVIEW_MAX_EXTRA_GAP_MS);
+    const claimed = await db
+      .runTransaction(async (tx) => {
+        const snap = await tx.get(target.ref);
+        if (!snap.exists) return false;
+        const data = snap.data() || {};
+        if (data.reviewed === true) return false;
+        if (Number(data.reviewReminderCount || 0) >= REVIEW_MAX_ATTEMPTS) return false;
+        const nextAt = Number(
+          data.reviewReminderNextAt ||
+            Number(data.deliveredAt || data.createdAtTimestamp || 0) + REVIEW_FIRST_DELAY_MS
+        );
+        if (!force && now < nextAt) return false;
+        tx.set(
+          target.ref,
+          {
+            reviewReminderNextAt: now + nextDelay,
+            reviewReminderCount: Number(data.reviewReminderCount || 0) + 1,
+            lastReviewReminderTemplate: template,
+          },
+          { merge: true }
+        );
+        return true;
+      })
+      .catch(() => false);
+    if (!claimed) continue;
+
     const sent = await deliverPushToDocs(
       subsSnap.docs,
       {
@@ -721,17 +803,6 @@ export async function sendReviewReminderPushes({ force = false } = {}) {
     if (sent > 0) {
       totalSent += sent;
       notifiedGuests += 1;
-      const nextDelay = REVIEW_MIN_GAP_MS + Math.floor(Math.random() * REVIEW_MAX_EXTRA_GAP_MS);
-      await target.ref
-        .set(
-          {
-            reviewReminderNextAt: now + nextDelay,
-            reviewReminderCount: Number(target.reviewReminderCount || 0) + 1,
-            lastReviewReminderTemplate: template,
-          },
-          { merge: true }
-        )
-        .catch(() => {});
     }
   }
 

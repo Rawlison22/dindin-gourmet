@@ -24,7 +24,12 @@ export function ProductMediaCarousel({ items, alt, dimmed = false }: ProductMedi
   const syncActiveVideo = (activeIdx: number) => {
     const el = scrollerRef.current;
     if (!el) return;
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const canPlay =
+      !reducedMotion &&
       typeof document !== 'undefined' &&
       document.visibilityState === 'visible' &&
       (typeof document.hasFocus !== 'function' || document.hasFocus());
@@ -124,7 +129,7 @@ export function ProductMediaCarousel({ items, alt, dimmed = false }: ProductMedi
         onKeyDown={handleKeyDown}
         tabIndex={0}
         aria-label={`Fotos e vídeos de ${alt}`}
-        className="flex h-full w-full snap-x snap-mandatory overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden focus:outline-none"
+        className="flex h-full w-full snap-x snap-mandatory overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-rose-400"
       >
         {items.map((media, i) => (
           <div
@@ -155,6 +160,8 @@ export function ProductMediaCarousel({ items, alt, dimmed = false }: ProductMedi
               <img
                 src={media.url}
                 alt={many ? `${alt} (foto ${i + 1} de ${items.length})` : alt}
+                loading={i === 0 ? 'eager' : 'lazy'}
+                decoding="async"
                 draggable={false}
                 className={`h-full w-full object-cover ${dimmed ? 'grayscale opacity-60' : ''}`}
               />

@@ -1,5 +1,11 @@
 import type { CustomerProfile } from '../types';
 
+// Sessão do cliente (correções C2/C3): a identidade é o cookie HttpOnly
+// assinado emitido pelo servidor (/api/device-session). O guestId guardado
+// localmente é só um rótulo para a UI — nunca é enviado como prova, e não
+// coletamos mais fingerprint detalhado do aparelho (WebGL/tela/cores etc.).
+// IDs legados (formato fraco CLI- + 6 caracteres) são descartados.
+
 const GUEST_KEY = 'dindin_guest_id';
 const PROFILE_KEY = 'dindin_customer_profile';
 const IDB_NAME = 'dindin_device_db';
@@ -7,14 +13,22 @@ const IDB_STORE = 'kv';
 const CACHE_NAME = 'dindin-device-v1';
 const CACHE_GUEST_PATH = '/__dindin_device_gid__';
 const ONE_YEAR_SEC = 60 * 60 * 24 * 365;
-const GUEST_ID_RE = /^CLI-[A-Z0-9]{4,16}$/;
+// Formato forte emitido pelo servidor: CLI- + 32 hex maiúsculos (128 bits)
+const GUEST_ID_RE = /^CLI-[0-9A-F]{32}$/;
 
 function isValidGuestId(v: unknown): v is string {
   return typeof v === 'string' && GUEST_ID_RE.test(v.trim());
 }
 
+// Fallback apenas para uso offline/sem API: gera ID forte local, mas ele NÃO
+// é prova de identidade (sem cookie assinado o servidor ignora).
 function generateLocalGuestId(): string {
-  return 'CLI-' + Math.random().toString(36).substring(2, 8).toUpperCase().padEnd(6, '0');
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0'))
+    .join('')
+    .toUpperCase();
+  return `CLI-${hex}`;
 }
 
 function readCookie(name: string): string {
@@ -128,41 +142,10 @@ async function cacheSetGuestId(guestId: string): Promise<void> {
   }
 }
 
-function getWebGLSignature(): string {
-  if (typeof document === 'undefined') return '';
-  try {
-    const canvas = document.createElement('canvas');
-    const gl =
-      (canvas.getContext('webgl') as WebGLRenderingContext | null) ||
-      (canvas.getContext('experimental-webgl') as WebGLRenderingContext | null);
-    if (!gl) return '';
-    const ext = gl.getExtension('WEBGL_debug_renderer_info');
-    const vendor = ext
-      ? String(gl.getParameter(ext.UNMASKED_VENDOR_WEBGL) || '')
-      : String(gl.getParameter(gl.VENDOR) || '');
-    const renderer = ext
-      ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '')
-      : String(gl.getParameter(gl.RENDERER) || '');
-    gl.getExtension('WEBGL_lose_context')?.loseContext();
-    return `${vendor}~${renderer}`.slice(0, 160);
-  } catch {
-    return '';
-  }
-}
-
-export function collectDeviceInfo() {
-  if (typeof window === 'undefined') return {};
-  return {
-    platform: navigator.platform || '',
-    screen: typeof screen !== 'undefined' ? `${screen.width}x${screen.height}` : '',
-    pixelRatio: window.devicePixelRatio || 1,
-    colorDepth: typeof screen !== 'undefined' ? screen.colorDepth || 0 : 0,
-    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || '',
-    language: navigator.language || '',
-    cores: navigator.hardwareConcurrency || 0,
-    touchPoints: navigator.maxTouchPoints || 0,
-    webgl: getWebGLSignature(),
-  };
+// Mantido por compatibilidade (orderService ainda envia deviceInfo), mas não
+// coletamos mais fingerprint: retorna vazio de propósito (privacidade, C3).
+export function collectDeviceInfo(): Record<string, never> {
+  return {};
 }
 
 export function getLocalGuestIdSync(): string {
@@ -170,6 +153,8 @@ export function getLocalGuestIdSync(): string {
   try {
     const ls = localStorage.getItem(GUEST_KEY);
     if (isValidGuestId(ls)) return ls.trim();
+    // ID legado/fraco salvo: descarta para não ser usado como identidade
+    if (ls) localStorage.removeItem(GUEST_KEY);
   } catch {
     // ignore
   }
@@ -227,30 +212,21 @@ export interface ResolvedDeviceSession {
 
 let inFlightResolve: Promise<ResolvedDeviceSession> | null = null;
 
-export async function resolveDeviceSession(knownGuestId?: string): Promise<ResolvedDeviceSession> {
+// O parâmetro é mantido por compatibilidade com o App, mas NÃO é enviado ao
+// servidor como prova: quem manda é o cookie assinado (ou uma sessão nova).
+export async function resolveDeviceSession(
+  _knownGuestId?: string
+): Promise<ResolvedDeviceSession> {
   if (inFlightResolve) return inFlightResolve;
 
   inFlightResolve = (async () => {
-    let candidate = isValidGuestId(knownGuestId) ? knownGuestId : getLocalGuestIdSync();
-    if (!candidate) {
-      const [fromIdb, fromCache] = await Promise.all([
-        idbGet<string>(GUEST_KEY),
-        cacheGetGuestId(),
-      ]);
-      if (isValidGuestId(fromIdb)) candidate = fromIdb.trim();
-      else if (isValidGuestId(fromCache)) candidate = fromCache;
-    }
-
     const savedProfile = await idbGet<CustomerProfile>(PROFILE_KEY);
 
     try {
       const res = await fetch('/api/device-session', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          guestId: candidate || undefined,
-          deviceInfo: collectDeviceInfo(),
-        }),
+        body: JSON.stringify({}),
       });
       if (res.ok) {
         const data = (await res.json()) as { guestId?: string; profile?: CustomerProfile | null };
@@ -266,7 +242,16 @@ export async function resolveDeviceSession(knownGuestId?: string): Promise<Resol
       // fallback local caso esteja offline ou sem API
     }
 
-    const fallbackId = candidate || generateLocalGuestId();
+    let fallbackId = getLocalGuestIdSync();
+    if (!fallbackId) {
+      const [fromIdb, fromCache] = await Promise.all([
+        idbGet<string>(GUEST_KEY),
+        cacheGetGuestId(),
+      ]);
+      if (isValidGuestId(fromIdb)) fallbackId = fromIdb.trim();
+      else if (isValidGuestId(fromCache)) fallbackId = fromCache;
+    }
+    if (!fallbackId) fallbackId = generateLocalGuestId();
     await persistGuestIdLocally(fallbackId);
     return {
       guestId: fallbackId,
@@ -279,21 +264,18 @@ export async function resolveDeviceSession(knownGuestId?: string): Promise<Resol
   return inFlightResolve;
 }
 
+// Sincroniza o perfil com a sessão do cookie assinado. O guestId do parâmetro
+// é mantido só por compatibilidade de assinatura — não vai no corpo.
 export async function syncDeviceSessionProfile(
-  guestId: string,
+  _guestId: string,
   profile: CustomerProfile | null
 ): Promise<void> {
-  if (!isValidGuestId(guestId)) return;
   await persistProfileLocally(profile);
   try {
     await fetch('/api/device-session', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        guestId,
-        deviceInfo: collectDeviceInfo(),
-        ...(profile ? { profile } : { clearProfile: true }),
-      }),
+      body: JSON.stringify(profile ? { profile } : { clearProfile: true }),
     });
   } catch {
     // silencioso

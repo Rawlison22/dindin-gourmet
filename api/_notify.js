@@ -1,7 +1,16 @@
 import { sendAdminNewOrderPush, sendOrderStatusPush } from './_push.js';
 
-// Cada canal sai UMA vez por pedido (claim) e só depois de o pedido estar realmente confirmado:
-// dinheiro, ou pagamento online conferido na InfinitePay (payment_check).
+// Cada canal sai UMA vez por pedido (claim) e só depois de o pedido estar
+// realmente confirmado: dinheiro (aguardando confirmação da loja ou já
+// recebido), ou pagamento online conferido na InfinitePay (payment_check).
+//
+// Retornos relevantes para quem chama:
+// - { ok:false, transient:true, reason:'payment_check_unavailable' }: não deu
+//   para conferir o pagamento (rede/timeout/HTTP). Webhook deve responder
+//   não-2xx para a InfinitePay reenviar; NUNCA tratar como "não pago".
+// - skipped inclui 'pagamento_nao_confirmado' quando a InfinitePay respondeu
+//   explicitamente que não está pago (ou faltam os identificadores).
+// - outcome: 'confirmed' | 'needs_attention' | 'amount_mismatch' | ...
 export async function processOrder(deps, orderId, { transactionNsu = '', slug = '' } = {}) {
   let order = await deps.getOrder(orderId);
   if (!order) return { ok: false, reason: 'not_found', sent: [], failed: [], skipped: [] };
@@ -9,29 +18,84 @@ export async function processOrder(deps, orderId, { transactionNsu = '', slug = 
   const sent = [];
   const failed = [];
   const skipped = [];
+  let outcome = null;
+
+  const isTerminal = ['Cancelado', 'Expirado'].includes(order.status);
+  const hasPaymentIds = Boolean(transactionNsu) && Boolean(slug);
+
+  // Pedido encerrado sem nada para conferir: não avisa ninguém (A19).
+  // Com identificadores de pagamento, pode ser pagamento tardio: confere.
+  if (isTerminal && !order.needsAdminAttention && (order.paymentMethod === 'cash' || !hasPaymentIds)) {
+    return { ok: true, sent, failed, skipped: ['pedido_encerrado'] };
+  }
 
   if (order.paymentMethod !== 'cash' && !order.paidVerified) {
-    const paid =
-      Boolean(transactionNsu) &&
-      Boolean(slug) &&
-      (await deps.paymentCheck({ orderId, transactionNsu, slug }));
-
-    if (!paid) {
+    if (!hasPaymentIds) {
+      return { ok: true, sent, failed, skipped: ['pagamento_nao_confirmado'] };
+    }
+    const check = await deps.paymentCheck({ orderId, transactionNsu, slug });
+    // Compatibilidade com deps antigos que retornavam boolean.
+    const status =
+      typeof check === 'boolean' ? (check ? 'paid' : 'unpaid') : check?.status;
+    if (status === 'error' || !status) {
+      return {
+        ok: false,
+        transient: true,
+        reason: 'payment_check_unavailable',
+        sent,
+        failed,
+        skipped,
+      };
+    }
+    if (status !== 'paid') {
       return { ok: true, sent, failed, skipped: ['pagamento_nao_confirmado'] };
     }
 
-    const patch = { paidVerified: true, paidAt: new Date().toISOString() };
-    if (['Aguardando Pagamento', 'Expirado', 'Cancelado'].includes(order.status)) {
-      patch.status = 'Pedido Recebido';
-      if (order.status !== 'Aguardando Pagamento') {
-        patch.paidAfterExpiry = true;
-        const r = await deps.reclaimStock(orderId);
-        if (r?.shortage) patch.stockShortage = true;
+    // Transição em transação relendo o estado: não ressuscita cancelado,
+    // re-debita estoque/reconsome cupom se expirou, ou marca
+    // needsAdminAttention se faltar estoque / valor divergir (A5/A6).
+    if (typeof deps.confirmPaidOrder === 'function') {
+      const result = await deps.confirmPaidOrder(orderId, {
+        paidAmountCents: typeof check === 'object' ? check.paidAmountCents ?? null : null,
+      });
+      outcome = result?.outcome || null;
+      if (result?.order) order = result.order;
+      if (outcome === 'not_found') {
+        return { ok: false, reason: 'not_found', sent, failed, skipped };
       }
+    } else {
+      // Fallback legado (não usado pelo makeDeps atual).
+      const patch = { paidVerified: true, paidAt: new Date().toISOString() };
+      if (['Aguardando Pagamento', 'Expirado'].includes(order.status)) {
+        patch.status = 'Pedido Recebido';
+        if (order.status !== 'Aguardando Pagamento') {
+          patch.paidAfterExpiry = true;
+          const r = await deps.reclaimStock(orderId);
+          if (r?.shortage) patch.stockShortage = true;
+        }
+      }
+      await deps.updateOrder(orderId, patch);
+      order = { ...order, ...patch };
+      outcome = 'confirmed';
     }
+  }
 
-    await deps.updateOrder(orderId, patch);
-    order = { ...order, ...patch };
+  const needsAttention = Boolean(order.needsAdminAttention);
+  const awaitingCashConfirmation =
+    order.paymentMethod === 'cash' && order.status === 'Aguardando Pagamento';
+  const shouldAlertAdmin =
+    [
+      'Pedido Recebido',
+      'Separado para Entrega',
+      'Saiu para Entrega',
+      'Pronto para Retirada',
+      'Entregue',
+    ].includes(order.status) ||
+    awaitingCashConfirmation ||
+    needsAttention;
+
+  if (!shouldAlertAdmin) {
+    return { ok: true, outcome, sent, failed, skipped: [...skipped, 'sem_aviso'] };
   }
 
   // Push de confirmação inicial para o cliente (1x por pedido)
@@ -39,8 +103,9 @@ export async function processOrder(deps, orderId, { transactionNsu = '', slug = 
     await sendOrderStatusPush(orderId, 'Pedido Recebido').catch(() => {});
   }
 
-  // Push exclusivo para o Administrador quando o pedido é recebido ou pago (1x por pedido)
-  if (order.status === 'Pedido Recebido' && (await deps.claim(orderId, 'admin_push'))) {
+  // Push exclusivo para o Administrador (1x por pedido): pedido novo em
+  // dinheiro aguardando confirmação, pagamento confirmado ou atenção.
+  if (await deps.claim(orderId, 'admin_push')) {
     const adminPushRes = await sendAdminNewOrderPush(order, {
       event: order.paymentMethod === 'cash' ? 'created' : 'paid',
     }).catch((err) => {
@@ -54,12 +119,24 @@ export async function processOrder(deps, orderId, { transactionNsu = '', slug = 
     }
   }
 
-  const withinRateLimit = await deps.allowAlert();
+  // Cota global de alertas só é consumida quando um e-mail/Telegram vai
+  // realmente sair (claim obtido), e no máximo 1x por chamada (A19).
+  let quotaChecked = false;
+  let withinRateLimit = false;
+  const consumeQuotaOnce = async () => {
+    if (!quotaChecked) {
+      quotaChecked = true;
+      const consume = deps.consumeAlertQuota || deps.allowAlert;
+      withinRateLimit =
+        typeof consume === 'function' ? await consume.call(deps).catch(() => false) : true;
+    }
+    return withinRateLimit;
+  };
 
   // 1) E-mail para a loja
   if (typeof deps.sendEmail === 'function') {
     if (await deps.claim(orderId, 'email')) {
-      if (!withinRateLimit) {
+      if (!(await consumeQuotaOnce())) {
         await deps.release(orderId, 'email');
         if (!skipped.includes('limite_por_hora')) skipped.push('limite_por_hora');
       } else {
@@ -69,11 +146,13 @@ export async function processOrder(deps, orderId, { transactionNsu = '', slug = 
             sent.push('email');
           } else {
             await deps.release(orderId, 'email');
-            failed.push(`email:${mailResult?.error || 'falhou'}`);
+            console.error('processOrder email falhou:', mailResult?.error || 'falhou');
+            failed.push('email:falhou'); // sem detalhe SMTP na resposta (A19)
           }
         } catch (err) {
           await deps.release(orderId, 'email');
-          failed.push(`email:${err instanceof Error ? err.message : 'erro'}`);
+          console.error('processOrder email erro:', err);
+          failed.push('email:falhou');
         }
       }
     }
@@ -82,7 +161,7 @@ export async function processOrder(deps, orderId, { transactionNsu = '', slug = 
   // 2) Telegram para a loja (se configurado)
   if (typeof deps.sendTelegram === 'function') {
     if (await deps.claim(orderId, 'telegram')) {
-      if (!withinRateLimit) {
+      if (!(await consumeQuotaOnce())) {
         await deps.release(orderId, 'telegram');
         if (!skipped.includes('limite_por_hora')) skipped.push('limite_por_hora');
       } else {
@@ -94,15 +173,17 @@ export async function processOrder(deps, orderId, { transactionNsu = '', slug = 
             // Não está configurado: mantém claimed para não tentar de novo
           } else {
             await deps.release(orderId, 'telegram');
-            failed.push(`telegram:${tgResult?.error || 'falhou'}`);
+            console.error('processOrder telegram falhou:', tgResult?.error || 'falhou');
+            failed.push('telegram:falhou');
           }
         } catch (err) {
           await deps.release(orderId, 'telegram');
-          failed.push(`telegram:${err instanceof Error ? err.message : 'erro'}`);
+          console.error('processOrder telegram erro:', err);
+          failed.push('telegram:falhou');
         }
       }
     }
   }
 
-  return { ok: true, sent, failed, skipped };
+  return { ok: true, outcome, needsAdminAttention: needsAttention, sent, failed, skipped };
 }
