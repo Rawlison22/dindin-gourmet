@@ -209,6 +209,32 @@ select {
   100% { transform: scale(1); opacity: 1; }
 }
 
+@keyframes motoRide {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) rotate(-0.8deg);
+  }
+  50% {
+    transform: translate3d(1.5px, -2px, 0) rotate(0.8deg);
+  }
+}
+
+@keyframes roadStreak {
+  0% {
+    transform: translate3d(26px, 0, 0);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.95;
+  }
+  80% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translate3d(-44px, 0, 0);
+    opacity: 0;
+  }
+}
+
 .animate-fade-in {
   animation: fadeInSoft 200ms ease-out both;
 }
@@ -238,6 +264,22 @@ select {
   animation: badgePop 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+.animate-moto-ride {
+  animation: motoRide 0.65s ease-in-out infinite;
+}
+
+.animate-road-dash-1 {
+  animation: roadStreak 0.9s linear infinite;
+}
+
+.animate-road-dash-2 {
+  animation: roadStreak 0.9s linear infinite 0.3s;
+}
+
+.animate-road-dash-3 {
+  animation: roadStreak 0.9s linear infinite 0.6s;
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
@@ -248,7 +290,11 @@ select {
   .animate-card-enter,
   .animate-toast-slide,
   .animate-float-gentle,
-  .animate-pop-badge {
+  .animate-pop-badge,
+  .animate-moto-ride,
+  .animate-road-dash-1,
+  .animate-road-dash-2,
+  .animate-road-dash-3 {
     animation: none !important;
   }
 }

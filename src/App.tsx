@@ -8,7 +8,6 @@ import {
   Trash2,
   Clock,
   CheckCircle2,
-  Truck,
   Package,
   CreditCard,
   QrCode,
@@ -1646,7 +1645,60 @@ export function App() {
               Acima de 1 km, apenas R$ 2,00 por km adicional.
             </p>
           </div>
-          <Truck className="w-8 h-8 sm:w-10 sm:h-10 text-orange-500 shrink-0 animate-float-gentle" />
+          <div
+            className="relative w-14 h-12 sm:w-16 sm:h-13 shrink-0 overflow-hidden flex flex-col items-center justify-end"
+            aria-hidden="true"
+          >
+            {/* Moto de entregador com bauzinho em movimento */}
+            <svg
+              viewBox="0 0 64 46"
+              fill="none"
+              className="w-12 h-9 sm:w-14 sm:h-10 text-orange-600 animate-moto-ride"
+            >
+              {/* Traços rápidos de vento atrás */}
+              <line x1="2" y1="14" x2="10" y2="14" stroke="currentColor" strokeWidth="2" strokeLinecap="round" opacity="0.5" />
+              <line x1="4" y1="20" x2="11" y2="20" stroke="currentColor" strokeWidth="2" strokeLinecap="round" opacity="0.35" />
+
+              {/* Baú térmico de entregas */}
+              <rect x="11" y="13" width="14" height="12" rx="3" fill="currentColor" />
+              <path d="M14 17.5h8" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" />
+
+              {/* Entregador com capacete */}
+              <circle cx="34" cy="9.5" r="4.8" fill="currentColor" />
+              <path d="M35.5 8.2h3.2a1.5 1.5 0 0 1 0 3h-3.2" fill="#fff" opacity="0.9" />
+              <path
+                d="M27.5 23.5l3.5-8.5c.8-1.6 2.5-2.2 4.2-1.5l3 1.3 4.3 2.7"
+                stroke="currentColor"
+                strokeWidth="3.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+
+              {/* Chassi e guidão da moto */}
+              <path
+                d="M18 31h18l6-11h4M23 25h11l4 6M42 20l5 12"
+                stroke="currentColor"
+                strokeWidth="2.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              {/* Banco */}
+              <path d="M24 23.5h8" stroke="currentColor" strokeWidth="3.4" strokeLinecap="round" />
+
+              {/* Rodas */}
+              <circle cx="17.5" cy="33" r="6.5" stroke="currentColor" strokeWidth="3" fill="#fff7ed" />
+              <circle cx="17.5" cy="33" r="2" fill="currentColor" />
+              <circle cx="47.5" cy="33" r="6.5" stroke="currentColor" strokeWidth="3" fill="#fff7ed" />
+              <circle cx="47.5" cy="33" r="2" fill="currentColor" />
+            </svg>
+
+            {/* Traços de estrada deslizando embaixo da moto */}
+            <div className="relative w-full h-1.5 -mt-0.5 overflow-hidden">
+              <span className="absolute top-0 left-1/2 w-4 h-0.5 rounded-full bg-orange-500/80 animate-road-dash-1" />
+              <span className="absolute top-1 left-1/2 w-3 h-0.5 rounded-full bg-orange-400/70 animate-road-dash-2" />
+              <span className="absolute top-0 left-1/2 w-5 h-0.5 rounded-full bg-orange-500/60 animate-road-dash-3" />
+            </div>
+          </div>
         </div>
 
         {renderPushBanner()}
@@ -2828,7 +2880,7 @@ export function App() {
             className="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full overflow-hidden shadow-2xl max-h-[90dvh] flex flex-col animate-sheet-up"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="relative h-56 sm:h-64 bg-slate-100 shrink-0">
+            <div className="relative h-64 sm:h-72 bg-slate-100 shrink-0">
               <ProductMediaCarousel
                 items={[
                   { type: 'image', url: selectedProduct.image },

@@ -115,7 +115,6 @@ export function ProductMediaCarousel({ items, alt, dimmed = false }: ProductMedi
   };
 
   const many = items.length > 1;
-  const onVideo = items[index]?.type === 'video';
 
   return (
     <div ref={containerRef} className="relative h-full w-full">
@@ -136,9 +135,8 @@ export function ProductMediaCarousel({ items, alt, dimmed = false }: ProductMedi
               <video
                 data-slide-index={i}
                 src={media.url}
-                controls
-                controlsList="nodownload noplaybackrate"
                 disablePictureInPicture
+                disableRemotePlayback
                 muted
                 autoPlay={i === index}
                 loop
@@ -151,7 +149,7 @@ export function ProductMediaCarousel({ items, alt, dimmed = false }: ProductMedi
                     v.volume = 0;
                   }
                 }}
-                className="h-full w-full bg-black object-contain"
+                className={`h-full w-full object-cover pointer-events-none select-none ${dimmed ? 'grayscale opacity-60' : ''}`}
               />
             ) : (
               <img
@@ -187,11 +185,7 @@ export function ProductMediaCarousel({ items, alt, dimmed = false }: ProductMedi
               <ChevronRight className="h-5 w-5" />
             </button>
           )}
-          <div
-            className={`pointer-events-none absolute inset-x-0 flex justify-center gap-1.5 ${
-              onVideo ? 'bottom-12' : 'bottom-2.5'
-            }`}
-          >
+          <div className="pointer-events-none absolute inset-x-0 bottom-2.5 flex justify-center gap-1.5">
             {items.map((_, i) => (
               <button
                 key={i}
