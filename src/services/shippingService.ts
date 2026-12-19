@@ -2,8 +2,6 @@
 import type { DeliveryMode } from '../types';
 
 const ORIGIN_CEP = '58066126';
-const ORIGIN_LABEL =
-  'Condomínio Bosque Tropical, Rua Rosa Mística, 33, Muçumago, João Pessoa - PB, 58066-126, Brasil';
 const ORIGIN_COORDS = {
   lat: -7.2150118,
   lon: -34.8373835,
@@ -188,10 +186,11 @@ export async function calculateShippingByCep(input: string | ShippingInput): Pro
   const localidade = String(viaCepData.localidade || 'João Pessoa').trim();
   const uf = String(viaCepData.uf || 'PB').trim();
   const city = `${localidade} - ${uf}`;
-  const destLabel = [street, houseNumber, neighborhood, localidade, uf, cleanCep, 'Brasil']
+  const cepFmt = `${cleanCep.slice(0, 5)}-${cleanCep.slice(5)}`;
+  const streetQuery = [street ? `${street}, ${houseNumber}` : '', localidade, uf, cepFmt, 'Brasil']
     .filter(Boolean)
     .join(', ');
-  const mapsUrl = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(ORIGIN_LABEL)}&destination=${encodeURIComponent(destLabel)}&travelmode=driving`;
+  const mapsUrl = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(`${ORIGIN_COORDS.lat},${ORIGIN_COORDS.lon}`)}&destination=${encodeURIComponent(streetQuery)}&travelmode=driving`;
 
   if (cleanCep === ORIGIN_CEP) {
     const flashFee = FLASH_EXTRA_BASE;
@@ -213,10 +212,10 @@ export async function calculateShippingByCep(input: string | ShippingInput): Pro
   }
 
   const queries = [
-    [street, houseNumber, neighborhood, localidade, uf, 'Brasil'].filter(Boolean).join(', '),
-    [street, houseNumber, localidade, uf, 'Brasil'].filter(Boolean).join(', '),
-    [street, localidade, uf, 'Brasil'].filter(Boolean).join(', '),
-    [neighborhood, localidade, uf, 'Brasil'].filter(Boolean).join(', '),
+    street ? `${street}, ${houseNumber}, ${localidade}, ${uf}, ${cepFmt}, Brasil` : '',
+    street ? `${street}, ${houseNumber}, ${neighborhood}, ${localidade}, ${uf}, Brasil` : '',
+    street ? `${street}, ${localidade}, ${uf}, Brasil` : '',
+    neighborhood ? `${neighborhood}, ${localidade}, ${uf}, Brasil` : '',
   ].filter(Boolean);
 
   let destLat: number | null = null;
@@ -278,6 +277,8 @@ export async function calculateShippingByCep(input: string | ShippingInput): Pro
     distanceKm <= FREE_RADIUS_KM ? 0 : Number((extraKm * EXTRA_FEE_PER_KM).toFixed(2));
   const flashFee = Number((normalFee + FLASH_EXTRA_BASE).toFixed(2));
 
+  const resolvedMapsUrl = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(`${ORIGIN_COORDS.lat},${ORIGIN_COORDS.lon}`)}&destination=${encodeURIComponent(`${destLat},${destLon}`)}&travelmode=driving`;
+
   return {
     street,
     neighborhood,
@@ -291,6 +292,6 @@ export async function calculateShippingByCep(input: string | ShippingInput): Pro
     durationMin,
     trafficRatio: 1,
     isPeakTraffic: false,
-    mapsUrl,
+    mapsUrl: resolvedMapsUrl,
   };
 }

@@ -1,7 +1,6 @@
 // Cálculo e conferência de frete no servidor a partir do Condomínio Bosque Tropical, Rua Rosa Mística, 33
 const ORIGIN_CEP = '58066126';
-const ORIGIN_LABEL =
-  'Condomínio Bosque Tropical, Rua Rosa Mística, 33, Muçumago, João Pessoa - PB, 58066-126, Brasil';
+const ORIGIN_ADDRESS = 'Rua Rosa Mística, 33, Muçumagro, João Pessoa - PB, 58066-126, Brasil';
 const ORIGIN_COORDS = { lat: -7.2150118, lon: -34.8373835 };
 
 const FREE_RADIUS_KM = 1;
@@ -14,12 +13,16 @@ const TRAFFIC_RATE_PER_EXTRA_MIN = 0.35; // máximo +R$ 5,25 no pico
 const MAX_TRAFFIC_RATIO = 1.35;
 const MAX_REGION_DISTANCE_KM = 150;
 
-// Cache curto (5 min) por modo + CEP + número para economizar chamadas da API do Maps
+// Cache curto (5 min) por CEP + número para economizar chamadas da API do Maps
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const CACHE_MAX_ENTRIES = 300;
 const shippingCache = new Map();
+let cachedOriginCoords = null;
 
 export const NIGHT_DELIVERY_SLOTS = ['19:00', '19:30', '20:00', '20:30', '21:00', '21:30', '22:00'];
+
+const formatCep = (digits) =>
+  digits.length === 8 ? `${digits.slice(0, 5)}-${digits.slice(5)}` : digits;
 
 function getFortalezaTodayInfo(now = Date.now()) {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -53,7 +56,6 @@ export function validateScheduledWindow(dateStr, timeStr, now = Date.now()) {
     return { ok: false, error: 'A data da entrega agendada não pode estar no passado.' };
   }
 
-  // Limite de 14 dias à frente
   const todayMs = Date.parse(`${todayStr}T00:00:00Z`);
   const targetMs = Date.parse(`${cleanDate}T00:00:00Z`);
   if (!Number.isFinite(targetMs) || targetMs - todayMs > 14 * 24 * 60 * 60 * 1000) {
@@ -139,9 +141,88 @@ async function lookupCep(cleanCep) {
   return { unavailable: true };
 }
 
-async function tryGoogleRoutesApi(destAddress, travelMode) {
+function scoreGoogleGeocodeResult(result) {
+  const loc = result?.geometry?.location;
+  if (!loc || !isWithinRegion(Number(loc.lat), Number(loc.lng))) return -1;
+  const locType = result?.geometry?.location_type || '';
+  const types = Array.isArray(result?.types) ? result.types : [];
+  let score = 0;
+  if (locType === 'ROOFTOP') score += 50;
+  else if (locType === 'RANGE_INTERPOLATED') score += 40;
+  else if (locType === 'GEOMETRIC_CENTER') score += 25;
+  else if (locType === 'APPROXIMATE') score += 5;
+
+  if (types.includes('street_address') || types.includes('premise') || types.includes('subpremise')) {
+    score += 30;
+  } else if (types.includes('route')) {
+    score += 20;
+  } else if (types.includes('postal_code')) {
+    score += 10;
+  }
+  if (!result.partial_match) score += 10;
+  return score;
+}
+
+async function geocodeWithGoogleMaps(queryText, postalCodeDigits = '') {
   const apiKey = (process.env.GOOGLE_MAPS_API_KEY || '').trim();
-  if (!apiKey || !destAddress) return null;
+  if (!apiKey || !queryText) return null;
+  try {
+    const components = postalCodeDigits
+      ? `&components=${encodeURIComponent(`country:BR|postal_code:${formatCep(postalCodeDigits)}`)}`
+      : '&components=country:BR';
+    const url =
+      `https://maps.googleapis.com/maps/api/geocode/json` +
+      `?address=${encodeURIComponent(queryText)}` +
+      `${components}&region=br&language=pt-BR&key=${encodeURIComponent(apiKey)}`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(4500) });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    if (data?.status && data.status !== 'OK' && data.status !== 'ZERO_RESULTS') {
+      console.warn('[shipping][google-geocode]', data.status, data.error_message || '');
+      return null;
+    }
+    const results = Array.isArray(data?.results) ? data.results : [];
+    let best = null;
+    let bestScore = -1;
+    for (const r of results) {
+      const s = scoreGoogleGeocodeResult(r);
+      if (s > bestScore) {
+        bestScore = s;
+        best = r;
+      }
+    }
+    if (!best || bestScore < 20) return null; // exige nível de rua/número/CEP (recusa centro genérico de bairro)
+    return {
+      lat: Number(best.geometry.location.lat),
+      lon: Number(best.geometry.location.lng),
+      formattedAddress: best.formatted_address || '',
+      precise: bestScore >= 60,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function getOriginPoint() {
+  if (cachedOriginCoords) return cachedOriginCoords;
+  const fromGoogle = await geocodeWithGoogleMaps(ORIGIN_ADDRESS, ORIGIN_CEP);
+  if (fromGoogle) {
+    cachedOriginCoords = { lat: fromGoogle.lat, lon: fromGoogle.lon };
+    return cachedOriginCoords;
+  }
+  return ORIGIN_COORDS;
+}
+
+function buildWaypoint(point) {
+  if (point && Number.isFinite(point.lat) && Number.isFinite(point.lon)) {
+    return { location: { latLng: { latitude: point.lat, longitude: point.lon } } };
+  }
+  return { address: String(point || '') };
+}
+
+async function tryGoogleRoutesApi(originPoint, destPoint, travelMode) {
+  const apiKey = (process.env.GOOGLE_MAPS_API_KEY || '').trim();
+  if (!apiKey || !destPoint) return null;
 
   try {
     const res = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
@@ -149,11 +230,12 @@ async function tryGoogleRoutesApi(destAddress, travelMode) {
       headers: {
         'Content-Type': 'application/json',
         'X-Goog-Api-Key': apiKey,
-        'X-Goog-FieldMask': 'routes.distanceMeters,routes.duration,routes.staticDuration',
+        'X-Goog-FieldMask':
+          'routes.distanceMeters,routes.duration,routes.staticDuration,routes.legs.endLocation,geocodingResults',
       },
       body: JSON.stringify({
-        origin: { address: ORIGIN_LABEL },
-        destination: { address: destAddress },
+        origin: buildWaypoint(originPoint),
+        destination: buildWaypoint(destPoint),
         travelMode,
         routingPreference: 'TRAFFIC_AWARE',
         languageCode: 'pt-BR',
@@ -169,6 +251,23 @@ async function tryGoogleRoutesApi(destAddress, travelMode) {
     const data = await res.json().catch(() => null);
     const route = data?.routes?.[0];
     if (!route || !Number.isFinite(route.distanceMeters)) return null;
+
+    // Se a geocodificação interna da Routes API caiu num conjunto/bairro genérico ao enviar texto, descarta para tentar coordenada exata da rua
+    const destGeo = data?.geocodingResults?.destination;
+    const destTypes = Array.isArray(destGeo?.type) ? destGeo.type : [];
+    const isWaypointAddress = typeof destPoint === 'string';
+    if (
+      isWaypointAddress &&
+      destTypes.length > 0 &&
+      !destTypes.some((t) =>
+        ['street_address', 'premise', 'subpremise', 'route', 'intersection', 'postal_code'].includes(t)
+      )
+    ) {
+      console.warn('[shipping][google-routes] destino genérico:', destTypes.join(','));
+      return null;
+    }
+
+    const endLatLng = route?.legs?.[0]?.endLocation?.latLng;
     const durationSec = parseGoogleDurationSeconds(route.duration);
     const staticDurationSec = parseGoogleDurationSeconds(route.staticDuration) ?? durationSec;
     return {
@@ -176,6 +275,10 @@ async function tryGoogleRoutesApi(destAddress, travelMode) {
       durationSec,
       staticDurationSec,
       travelModeUsed: travelMode,
+      destCoords:
+        Number.isFinite(endLatLng?.latitude) && Number.isFinite(endLatLng?.longitude)
+          ? { lat: Number(endLatLng.latitude), lon: Number(endLatLng.longitude) }
+          : null,
     };
   } catch (err) {
     console.warn(`[shipping][google-routes:${travelMode}] erro:`, err instanceof Error ? err.message : err);
@@ -183,15 +286,20 @@ async function tryGoogleRoutesApi(destAddress, travelMode) {
   }
 }
 
-async function tryGoogleDistanceMatrix(destAddress) {
+async function tryGoogleDistanceMatrix(originPoint, destPoint) {
   const apiKey = (process.env.GOOGLE_MAPS_API_KEY || '').trim();
-  if (!apiKey || !destAddress) return null;
+  if (!apiKey || !destPoint) return null;
+
+  const originStr =
+    typeof originPoint === 'object' ? `${originPoint.lat},${originPoint.lon}` : String(originPoint);
+  const destStr =
+    typeof destPoint === 'object' ? `${destPoint.lat},${destPoint.lon}` : String(destPoint);
 
   try {
     const url =
       `https://maps.googleapis.com/maps/api/distancematrix/json` +
-      `?origins=${encodeURIComponent(ORIGIN_LABEL)}` +
-      `&destinations=${encodeURIComponent(destAddress)}` +
+      `?origins=${encodeURIComponent(originStr)}` +
+      `&destinations=${encodeURIComponent(destStr)}` +
       `&mode=driving&departure_time=now&traffic_model=best_guess` +
       `&language=pt-BR&region=br&key=${encodeURIComponent(apiKey)}`;
     const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
@@ -221,42 +329,20 @@ async function tryGoogleDistanceMatrix(destAddress) {
   return null;
 }
 
-async function tryGoogleMapsRoute(destAddress) {
+async function tryGoogleMapsRouteWithPoint(originPoint, destPoint) {
   const apiKey = (process.env.GOOGLE_MAPS_API_KEY || '').trim();
-  if (!apiKey || !destAddress) return null;
+  if (!apiKey || !destPoint) return null;
 
-  // Preferência para moto (TWO_WHEELER) na rota com trânsito ao vivo, com fallback automático para DRIVE
-  const moto = await tryGoogleRoutesApi(destAddress, 'TWO_WHEELER');
+  const moto = await tryGoogleRoutesApi(originPoint, destPoint, 'TWO_WHEELER');
   if (moto) return moto;
 
-  const carRoutes = await tryGoogleRoutesApi(destAddress, 'DRIVE');
+  const carRoutes = await tryGoogleRoutesApi(originPoint, destPoint, 'DRIVE');
   if (carRoutes) return carRoutes;
 
-  return tryGoogleDistanceMatrix(destAddress);
+  return tryGoogleDistanceMatrix(originPoint, destPoint);
 }
 
-async function geocodeWithGoogleMaps(queryText) {
-  const apiKey = (process.env.GOOGLE_MAPS_API_KEY || '').trim();
-  if (!apiKey || !queryText) return null;
-  try {
-    const url =
-      `https://maps.googleapis.com/maps/api/geocode/json` +
-      `?address=${encodeURIComponent(queryText)}` +
-      `&region=br&language=pt-BR&key=${encodeURIComponent(apiKey)}`;
-    const res = await fetch(url, { signal: AbortSignal.timeout(4500) });
-    if (!res.ok) return null;
-    const data = await res.json().catch(() => null);
-    const loc = data?.results?.[0]?.geometry?.location;
-    if (loc && isWithinRegion(Number(loc.lat), Number(loc.lng))) {
-      return { lat: Number(loc.lat), lon: Number(loc.lng) };
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
-async function geocodeWithPhoton(queryText, targetCity = '') {
+async function geocodeWithPhoton(queryText, targetCity = '', expectedStreet = '') {
   try {
     const url =
       `https://photon.komoot.io/api/?q=${encodeURIComponent(queryText)}` +
@@ -266,6 +352,7 @@ async function geocodeWithPhoton(queryText, targetCity = '') {
     const data = await res.json().catch(() => null);
     const features = Array.isArray(data?.features) ? data.features : [];
     const normalizedCity = targetCity.toLowerCase();
+    const streetToken = expectedStreet.toLowerCase().replace(/^(rua|avenida|av\.?|travessa|alameda)\s+/i, '').trim();
 
     const valid = features.filter((f) => {
       const coords = f?.geometry?.coordinates;
@@ -276,14 +363,21 @@ async function geocodeWithPhoton(queryText, targetCity = '') {
     });
 
     if (valid.length === 0) return null;
+    const streetMatch = streetToken
+      ? valid.find((f) => {
+          const props = f?.properties || {};
+          const name = `${props.name || ''} ${props.street || ''}`.toLowerCase();
+          return name.includes(streetToken);
+        })
+      : null;
     const cityMatch = normalizedCity
       ? valid.find((f) => {
           const props = f?.properties || {};
           const hay = `${props.city || ''} ${props.county || ''} ${props.state || ''}`.toLowerCase();
           return hay.includes(normalizedCity) || hay.includes('paraíba');
         })
-      : valid[0];
-    const picked = cityMatch || valid[0];
+      : null;
+    const picked = streetMatch || cityMatch || valid[0];
     return {
       lon: Number(picked.geometry.coordinates[0]),
       lat: Number(picked.geometry.coordinates[1]),
@@ -318,15 +412,17 @@ async function geocodeWithNominatim(queryText) {
   return null;
 }
 
-async function resolveDestCoords({ street, number, neighborhood, localidade, uf }) {
+async function resolveDestCoords({ street, number, neighborhood, localidade, uf, cep }) {
+  const cepFmt = formatCep(cep);
   const candidates = [];
   if (street && number) {
-    candidates.push([street, number, neighborhood, localidade, uf, 'Brasil'].filter(Boolean).join(', '));
-    candidates.push([street, number, localidade, uf, 'Brasil'].filter(Boolean).join(', '));
+    // Prioriza rua + número + cidade + CEP sem o nome do bairro (evita que bairros como "Valentina de Figueiredo" puxem pro centro do conjunto)
+    candidates.push([`${street}, ${number}`, localidade, uf, cepFmt, 'Brasil'].filter(Boolean).join(', '));
+    candidates.push([`${street}, ${number}`, neighborhood, localidade, uf, cepFmt, 'Brasil'].filter(Boolean).join(', '));
   }
   if (street) {
+    candidates.push([street, localidade, uf, cepFmt, 'Brasil'].filter(Boolean).join(', '));
     candidates.push([street, neighborhood, localidade, uf, 'Brasil'].filter(Boolean).join(', '));
-    candidates.push([street, localidade, uf, 'Brasil'].filter(Boolean).join(', '));
   }
   if (neighborhood) {
     candidates.push([neighborhood, localidade, uf, 'Brasil'].filter(Boolean).join(', '));
@@ -337,10 +433,10 @@ async function resolveDestCoords({ street, number, neighborhood, localidade, uf 
     if (!q || seen.has(q)) continue;
     seen.add(q);
 
-    const fromGoogle = await geocodeWithGoogleMaps(q);
+    const fromGoogle = await geocodeWithGoogleMaps(q, cep);
     if (fromGoogle) return fromGoogle;
 
-    const fromPhoton = await geocodeWithPhoton(q, localidade);
+    const fromPhoton = await geocodeWithPhoton(q, localidade, street);
     if (fromPhoton) return fromPhoton;
 
     const fromNominatim = await geocodeWithNominatim(q);
@@ -349,10 +445,10 @@ async function resolveDestCoords({ street, number, neighborhood, localidade, uf 
   return null;
 }
 
-async function drivingRouteFallback(destLat, destLon) {
+async function drivingRouteFallback(originPoint, destLat, destLon) {
   try {
     const routeRes = await fetch(
-      `https://router.project-osrm.org/route/v1/driving/${ORIGIN_COORDS.lon},${ORIGIN_COORDS.lat};${destLon},${destLat}?overview=false`,
+      `https://router.project-osrm.org/route/v1/driving/${originPoint.lon},${originPoint.lat};${destLon},${destLat}?overview=false`,
       { signal: AbortSignal.timeout(5000) }
     );
     const routeData = await routeRes.json().catch(() => ({}));
@@ -365,17 +461,19 @@ async function drivingRouteFallback(destLat, destLon) {
         durationSec,
         staticDurationSec: durationSec,
         travelModeUsed: 'OSRM',
+        destCoords: { lat: destLat, lon: destLon },
       };
     }
   } catch {
     // fallback para Haversine corrigido abaixo
   }
-  const km = Number((haversineKm(ORIGIN_COORDS.lat, ORIGIN_COORDS.lon, destLat, destLon) * 1.25).toFixed(1));
+  const km = Number((haversineKm(originPoint.lat, originPoint.lon, destLat, destLon) * 1.25).toFixed(1));
   return {
     distanceKm: km,
     durationSec: null,
     staticDurationSec: null,
     travelModeUsed: 'HAVERSINE',
+    destCoords: { lat: destLat, lon: destLon },
   };
 }
 
@@ -384,7 +482,6 @@ function buildPricing({ distanceKm, durationSec, staticDurationSec, travelModeUs
   const normalFee =
     distanceKm <= FREE_RADIUS_KM ? 0 : Number((normalExtraKm * EXTRA_FEE_PER_KM).toFixed(2));
 
-  // Sinal de trânsito (trafficRatio + extraMin) com teto travado para nunca gerar frete absurdo
   const rawRatio =
     durationSec && staticDurationSec && staticDurationSec > 0 ? durationSec / staticDurationSec : 1;
   const trafficRatio = Number(Math.min(MAX_TRAFFIC_RATIO, Math.max(1, rawRatio)).toFixed(2));
@@ -397,7 +494,6 @@ function buildPricing({ distanceKm, durationSec, staticDurationSec, travelModeUs
   );
   const isPeakTraffic = trafficRatio >= 1.15 || extraMin >= 4;
 
-  // Taxa Flash (moto terceiro) = taxa normal + taxa extra base moto + adicional limitado de trânsito
   const flashFee = Number((normalFee + FLASH_EXTRA_BASE + trafficBonus).toFixed(2));
   const flashEstimateMin = Number(Math.max(normalFee + FLASH_EXTRA_BASE, flashFee - 1).toFixed(2));
   const flashEstimateMax = Number((flashFee + (isPeakTraffic ? 3.5 : 2)).toFixed(2));
@@ -493,13 +589,18 @@ export async function calculateShippingOnServer(input) {
   const neighborhood = cepData.neighborhood || String(opts.neighborhood || '').trim();
   const localidade = cepData.localidade || 'João Pessoa';
   const uf = cepData.uf || 'PB';
+  const cepFmt = formatCep(cleanCep);
   const cityLabel = `${localidade} - ${uf}`;
-  const destLabel = [street, houseNumber, neighborhood, localidade, uf, cleanCep, 'Brasil']
-    .filter(Boolean)
-    .join(', ');
-  const mapsUrl = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(ORIGIN_LABEL)}&destination=${encodeURIComponent(destLabel)}&travelmode=driving`;
+
+  // Endereço sem bairro primeiro evita que o Google Maps trave no centro genérico do conjunto (ex: Conjunto Valentina Figueiredo I)
+  const exactGoogleQuery = street
+    ? `${street}, ${houseNumber}, ${localidade} - ${uf}, ${cepFmt}, Brasil`
+    : [neighborhood, localidade, uf, cepFmt, 'Brasil'].filter(Boolean).join(', ');
 
   let routeMetrics;
+  let resolvedOrigin = ORIGIN_COORDS;
+  let finalDestCoords = null;
+
   if (cleanCep === ORIGIN_CEP) {
     routeMetrics = {
       distanceKm: 0,
@@ -507,28 +608,58 @@ export async function calculateShippingOnServer(input) {
       staticDurationSec: 180,
       travelModeUsed: 'ORIGIN',
     };
+    finalDestCoords = ORIGIN_COORDS;
   } else {
-    routeMetrics = await tryGoogleMapsRoute(destLabel);
-    if (!routeMetrics) {
-      const destCoords = await resolveDestCoords({
-        street,
-        number: houseNumber,
-        neighborhood,
-        localidade,
-        uf,
-      });
-      if (!destCoords) {
-        return {
-          ok: false,
-          unavailable: true,
-          error: 'geocode_failed',
-          message:
-            'Não foi possível localizar a distância exata para este endereço no mapa. Confira o CEP e o número ou selecione retirada.',
-        };
+    resolvedOrigin = await getOriginPoint();
+
+    // 1. Tenta Google Geocoding (ROOFTOP/RANGE_INTERPOLATED sem nome do bairro para não puxar pro centro do conjunto)
+    const googleExact = await geocodeWithGoogleMaps(exactGoogleQuery, cleanCep);
+    if (googleExact) {
+      finalDestCoords = { lat: googleExact.lat, lon: googleExact.lon };
+      routeMetrics = await tryGoogleMapsRouteWithPoint(resolvedOrigin, finalDestCoords);
+      if (!routeMetrics) {
+        routeMetrics = await drivingRouteFallback(resolvedOrigin, finalDestCoords.lat, finalDestCoords.lon);
       }
-      routeMetrics = await drivingRouteFallback(destCoords.lat, destCoords.lon);
+    } else {
+      // 2. Tenta Routes API v2 com endereço formatado sem bairro (Rua, Nº, Cidade - UF, CEP-xxx); recusa centro genérico de bairro
+      routeMetrics = await tryGoogleMapsRouteWithPoint(resolvedOrigin, exactGoogleQuery);
+      if (routeMetrics?.destCoords) {
+        finalDestCoords = routeMetrics.destCoords;
+      }
+
+      // 3. Se Routes API não resolveu ou caiu em bairro genérico, usa Photon/Nominatim (nível de rua) + Routes/OSRM
+      if (!routeMetrics) {
+        const osmCoords = await resolveDestCoords({
+          street,
+          number: houseNumber,
+          neighborhood,
+          localidade,
+          uf,
+          cep: cleanCep,
+        });
+        if (!osmCoords) {
+          return {
+            ok: false,
+            unavailable: true,
+            error: 'geocode_failed',
+            message:
+              'Não foi possível localizar a distância exata para este endereço no mapa. Confira o CEP e o número ou selecione retirada.',
+          };
+        }
+        finalDestCoords = { lat: osmCoords.lat, lon: osmCoords.lon };
+        routeMetrics = await tryGoogleMapsRouteWithPoint(resolvedOrigin, finalDestCoords);
+        if (!routeMetrics) {
+          routeMetrics = await drivingRouteFallback(resolvedOrigin, finalDestCoords.lat, finalDestCoords.lon);
+        }
+      }
     }
   }
+
+  const originForUrl = `${resolvedOrigin.lat},${resolvedOrigin.lon}`;
+  const destForUrl = finalDestCoords
+    ? `${finalDestCoords.lat},${finalDestCoords.lon}`
+    : exactGoogleQuery;
+  const mapsUrl = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(originForUrl)}&destination=${encodeURIComponent(destForUrl)}&travelmode=driving`;
 
   const base = {
     ok: true,
