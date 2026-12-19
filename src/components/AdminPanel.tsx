@@ -891,7 +891,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <span className="bg-amber-100 text-amber-800 font-bold px-2 py-0.5 rounded-full text-[11px]">
                   ⚡ Entrega Flash (Moto · app terceiro)
                   {order.flashEstimateMin !== undefined && order.flashEstimateMax !== undefined
-                    ? ` · est. R$ ${order.flashEstimateMin.toFixed(2).replace('.', ',')}–R$ ${order.flashEstimateMax.toFixed(2).replace('.', ',')}`
+                    ? ` · Base estimada Uber/99Moto: R$ ${order.flashEstimateMin.toFixed(2).replace('.', ',')}–R$ ${order.flashEstimateMax.toFixed(2).replace('.', ',')}`
+                    : ''}
+                  {order.trafficRatio && order.trafficRatio > 1.12
+                    ? ` · Trânsito +${Math.round((order.trafficRatio - 1) * 100)}%`
                     : ''}
                 </span>
               )}

@@ -1933,7 +1933,7 @@ export function App() {
                       <span>Entrega Flash (Moto)</span>
                     </span>
                     <span className="text-[10px] leading-tight opacity-85">
-                      Qualquer hora · app terceiro (+taxa extra)
+                      Qualquer hora · entrega imediata
                     </span>
                   </button>
 
@@ -2169,27 +2169,16 @@ export function App() {
                       </p>
 
                       {deliveryMode === 'flash' && shippingQuote && (
-                        <div className="pt-1 border-t border-amber-200/80 space-y-1 text-[11px] text-amber-900">
-                          <p className="font-semibold">
-                            ⚡ Estimativa base calculada com rota e trânsito para despacho em app terceiro (Uber/99Moto)
-                            {shippingQuote.isPeakTraffic ? ' — trânsito intenso no momento (teto aplicado).' : '.'}
-                          </p>
-                          <p>
-                            Faixa estimada da corrida de moto:{' '}
-                            <strong>
-                              R$ {shippingQuote.flashEstimateMin.toFixed(2).replace('.', ',')} a R${' '}
-                              {shippingQuote.flashEstimateMax.toFixed(2).replace('.', ',')}
-                            </strong>
-                            .{' '}
-                            <span className="opacity-85">
-                              Na entrega agendada (noite, a partir das 19h) sai{' '}
-                              {shippingQuote.normalFee === 0
-                                ? 'grátis'
-                                : `R$ ${shippingQuote.normalFee.toFixed(2).replace('.', ',')}`}
-                              .
-                            </span>
-                          </p>
-                        </div>
+                        <p className="pt-1 border-t border-amber-200/80 text-[11px] font-semibold text-amber-900">
+                          ⚡ Entrega Flash de moto a qualquer hora.{' '}
+                          <span className="font-normal opacity-85">
+                            Na entrega agendada (noite, a partir das 19h) sai{' '}
+                            {shippingQuote.normalFee === 0
+                              ? 'grátis'
+                              : `R$ ${shippingQuote.normalFee.toFixed(2).replace('.', ',')}`}
+                            .
+                          </span>
+                        </p>
                       )}
 
                       {deliveryMode === 'scheduled' && (

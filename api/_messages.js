@@ -67,12 +67,18 @@ export function buildAlert(order) {
   const deliveryMode = order.deliveryMode || c.deliveryMode || (c.number === 'Retirada' ? 'pickup' : 'flash');
   const schedDate = (order.scheduledDate || c.scheduledDate || '').split('-').reverse().join('/');
   const schedTime = order.scheduledTime || c.scheduledTime || '';
+  const flashEstimateNote =
+    deliveryMode === 'flash' &&
+    order.flashEstimateMin !== undefined &&
+    order.flashEstimateMax !== undefined
+      ? ` · Base estimada moto: ${money(order.flashEstimateMin)}–${money(order.flashEstimateMax)}${order.trafficRatio && order.trafficRatio > 1.12 ? ` (trânsito +${Math.round((order.trafficRatio - 1) * 100)}%)` : ''}`
+      : '';
   const modeLine =
     deliveryMode === 'pickup'
       ? 'Modalidade: Retirada no local'
       : deliveryMode === 'scheduled'
         ? `Modalidade: Entrega Agendada (Noite) — ${schedDate} às ${schedTime}`
-        : `Modalidade: Entrega Flash (Moto terceiro · Uber/99 agora)`;
+        : `Modalidade: Entrega Flash (Moto terceiro · Uber/99 agora${flashEstimateNote})`;
 
   const text = [
     `NOVO PEDIDO ${order.id}`,
