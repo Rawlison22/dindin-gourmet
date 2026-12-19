@@ -65,14 +65,20 @@ async function createCheckoutLink(order, origin) {
   return url;
 }
 
-// A cada compra: avisa os clientes que restam poucas unidades dos sabores que acabaram de sair do estoque
+// A cada compra: avisa apenas OUTROS clientes que restam poucas unidades dos sabores pedidos (exclui o próprio comprador)
 async function notifyLowStock(order) {
-  const productIds = (Array.isArray(order?.items) ? order.items : [])
-    .map((line) => line?.product?.id)
-    .filter(Boolean);
-  await sendLowStockPush({ productIds }).catch((err) =>
-    console.error('place-order poucas unidades', err)
-  );
+  const productIds = (Array.isArray(order?.items) ? order.items : []).flatMap((line) => {
+    const p = line?.product;
+    if (!p) return [];
+    if (Array.isArray(p.components) && p.components.length > 0) {
+      return p.components.map((c) => c?.productId).filter(Boolean);
+    }
+    return p.id ? [p.id] : [];
+  });
+  await sendLowStockPush({
+    productIds,
+    excludeGuestId: order?.customer?.guestId || '',
+  }).catch((err) => console.error('place-order poucas unidades', err));
 }
 
 // Cria o pedido, debita o estoque e (Pix/cartão) gera o link de pagamento. Tudo no servidor.
@@ -115,29 +121,62 @@ export default async function handler(req, res) {
       }
     }
 
+    // Cálculo de frete oficial no servidor (Google Maps / OpenStreetMap + OSRM)
+    if (rawBody?.action === 'calculate-shipping') {
+      const ship = await calculateShippingOnServer({
+        cep: rawBody.cep,
+        number: rawBody.number,
+        street: rawBody.street,
+        neighborhood: rawBody.neighborhood,
+        city: rawBody.city,
+      });
+      if (!ship?.ok) {
+        const status = ship?.error === 'cep_not_found' || ship?.error === 'invalid_cep' || ship?.error === 'missing_number' ? 400 : 503;
+        return res.status(status).json({
+          error: ship?.message || 'Não foi possível calcular o frete agora.',
+          code: ship?.error || 'shipping_error',
+        });
+      }
+      return res.status(200).json({
+        ok: true,
+        street: ship.street,
+        neighborhood: ship.neighborhood,
+        city: ship.city,
+        distanceKm: ship.distanceKm,
+        fee: ship.fee,
+        mapsUrl: ship.mapsUrl,
+      });
+    }
+
     await sweepExpired(db).catch(() => {}); // libera reservas vencidas antes de conferir o estoque
 
     // Conferência de frete no servidor para pedidos com entrega
     let orderPayload = rawBody;
     const isPickup = Boolean(rawBody?.pickup || rawBody?.customer?.pickup);
     if (!isPickup && rawBody?.customer?.cep) {
-      const ship = await calculateShippingOnServer(rawBody.customer.cep);
-      if (ship?.error === 'cep_not_found') {
-        return res.status(400).json({ error: 'CEP não encontrado. Confira e calcule o frete novamente.' });
+      const ship = await calculateShippingOnServer({
+        cep: rawBody.customer.cep,
+        number: rawBody.customer.number,
+        street: rawBody.customer.street,
+        neighborhood: rawBody.customer.neighborhood,
+        city: rawBody.customer.city,
+      });
+      if (!ship?.ok) {
+        return res.status(400).json({
+          error: ship?.message || 'Não foi possível conferir o frete desse endereço. Recalcule e tente novamente.',
+        });
       }
-      if (ship?.ok) {
-        orderPayload = {
-          ...rawBody,
-          deliveryFee: ship.fee,
-          customer: {
-            ...rawBody.customer,
-            distanceKm: ship.distanceKm,
-            ...(ship.street && !rawBody.customer.street ? { street: ship.street } : {}),
-            ...(ship.neighborhood && !rawBody.customer.neighborhood ? { neighborhood: ship.neighborhood } : {}),
-            ...(ship.city && !rawBody.customer.city ? { city: ship.city } : {}),
-          },
-        };
-      }
+      orderPayload = {
+        ...rawBody,
+        deliveryFee: ship.fee,
+        customer: {
+          ...rawBody.customer,
+          distanceKm: ship.distanceKm,
+          ...(ship.street && !rawBody.customer.street ? { street: ship.street } : {}),
+          ...(ship.neighborhood && !rawBody.customer.neighborhood ? { neighborhood: ship.neighborhood } : {}),
+          ...(ship.city && !rawBody.customer.city ? { city: ship.city } : {}),
+        },
+      };
     }
 
     let order;

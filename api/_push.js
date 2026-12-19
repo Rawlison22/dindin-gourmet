@@ -61,10 +61,15 @@ const joinNames = (names) =>
 const isSimpleFlavor = (p) =>
   p && p.category !== 'Combos' && p.category !== 'Adicionais' && !p.components?.length;
 
-// Aparelhos dos clientes (tudo que não é aparelho de administrador)
-async function getClientSubscriptionDocs(db) {
+// Aparelhos dos clientes (tudo que não é aparelho de administrador, podendo excluir quem acabou de comprar)
+async function getClientSubscriptionDocs(db, { excludeGuestId = '' } = {}) {
   const snap = await db.collection('push_subscriptions').get();
-  return snap.docs.filter((d) => d.data()?.isAdmin !== true);
+  return snap.docs.filter((d) => {
+    const data = d.data() || {};
+    if (data.isAdmin === true) return false;
+    if (excludeGuestId && data.guestId === excludeGuestId) return false;
+    return true;
+  });
 }
 const STATUS_COPY = {
   'Pedido Recebido': {
@@ -297,8 +302,8 @@ const LOW_STOCK_TITLES = ['Está acabando!', 'Corra, está acabando!', 'Últimas
 const NEAR_END_LIMIT = 10; // até aqui o aviso diz "poucas unidades"
 
 // Chamado SEMPRE que um sabor perde unidades (compra ou saída manual do estoque).
-// Lê o estoque atual dos sabores informados e avisa todos os clientes com notificações ativas.
-export async function sendLowStockPush({ productIds = [] } = {}) {
+// Lê o estoque atual dos sabores informados e avisa apenas OUTROS clientes (nunca o comprador do próprio pedido).
+export async function sendLowStockPush({ productIds = [], excludeGuestId = '' } = {}) {
   if (!ensureVapid()) return { ok: false, reason: 'vapid_nao_configurado' };
 
   const ids = Array.from(
@@ -357,7 +362,8 @@ export async function sendLowStockPush({ productIds = [] } = {}) {
     body += ` Esgotou: ${joinNames(soldOut.map((f) => f.name))}.`;
   }
 
-  const clients = await getClientSubscriptionDocs(db);
+  const clients = await getClientSubscriptionDocs(db, { excludeGuestId });
+  if (clients.length === 0) return { ok: true, sent: 0 };
   const sent = await deliverPushToDocs(
     clients,
     { title, body, url: '/', tag: 'low-stock' },

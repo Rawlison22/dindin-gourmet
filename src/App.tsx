@@ -48,7 +48,7 @@ import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebas
 import type { User } from 'firebase/auth';
 import { auth, firebaseReady } from './firebase';
 import { subscribeProducts } from './services/productService';
-import { calculateShippingByCep } from './services/shippingService';
+import { calculateShippingByCep, lookupAddressByCep } from './services/shippingService';
 import {
   updateOrderStatusInFirestore,
   subscribeAllOrders,
@@ -484,6 +484,7 @@ export function App() {
   const [loadingCep, setLoadingCep] = useState<boolean>(false);
   const [cepError, setCepError] = useState<string>('');
   const [cepCalculated, setCepCalculated] = useState<boolean>(false);
+  const [mapsRouteUrl, setMapsRouteUrl] = useState<string>('');
   const [paymentMethod, setPaymentMethod] = useState<'pix' | 'credit_card' | 'cash'>('pix');
   const [changeFor, setChangeFor] = useState<string>('');
   const [couponInput, setCouponInput] = useState<string>('');
@@ -916,10 +917,12 @@ export function App() {
     return cart.find((item) => item.product.id === productId)?.quantity || 0;
   };
 
-  const cartProblem = checkCart(
-    cart.map((i) => ({ productId: i.product.id, quantity: i.quantity })),
-    products
-  );
+  const cartProblem = submittingOrder
+    ? ({ ok: true } as const)
+    : checkCart(
+        cart.map((i) => ({ productId: i.product.id, quantity: i.quantity })),
+        products
+      );
   const subtotal = cart.reduce((acc, item) => acc + item.product.price * item.quantity, 0);
   const totalItems = cart.reduce((acc, item) => acc + item.quantity, 0);
   const effectiveShippingFee = pickupMode ? 0 : deliveryFee;
@@ -950,13 +953,30 @@ export function App() {
     }
   };
 
-  // Cálculo de Frete
+  // Cálculo de Frete (exige número da casa/apto antes de calcular distância no mapa)
   const handleCalculateCep = async () => {
     if (pickupMode) return;
     setCepError('');
+    const cleanCep = profile.cep.replace(/\D/g, '');
+    if (cleanCep.length !== 8) {
+      setCepError('CEP inválido. Digite os 8 números.');
+      setCepCalculated(false);
+      return;
+    }
+    if (!profile.number.trim()) {
+      setCepError('Informe o número da casa ou apartamento antes de calcular o frete.');
+      setCepCalculated(false);
+      return;
+    }
     setLoadingCep(true);
     try {
-      const result = await calculateShippingByCep(profile.cep);
+      const result = await calculateShippingByCep({
+        cep: profile.cep,
+        number: profile.number,
+        street: profile.street,
+        neighborhood: profile.neighborhood,
+        city: profile.city,
+      });
       setProfile((prev) => ({
         ...prev,
         street: result.street,
@@ -965,10 +985,13 @@ export function App() {
         distanceKm: result.distanceKm,
       }));
       setDeliveryFee(result.fee);
+      setMapsRouteUrl(result.mapsUrl || '');
       setCepCalculated(true);
     } catch (err: any) {
       setCepError(err.message || 'Erro ao calcular frete.');
       setCepCalculated(false);
+      setDeliveryFee(0);
+      setMapsRouteUrl('');
     } finally {
       setLoadingCep(false);
     }
@@ -1848,69 +1871,122 @@ export function App() {
                 </div>
               ) : (
                 <>
-                  {/* Cálculo de CEP */}
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      required={!pickupMode}
-                      maxLength={9}
-                      placeholder="Digite seu CEP (ex: 58064-000)"
-                      value={profile.cep}
-                      onChange={(e) => {
-                        const nextCep = e.target.value;
-                        setProfile({ ...profile, cep: nextCep });
-                        if (nextCep !== profile.cep) {
-                          setCepCalculated(false);
-                          setDeliveryFee(0);
-                          setCepError('');
-                        }
-                      }}
-                      className="flex-1 bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-rose-400"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleCalculateCep}
-                      disabled={loadingCep}
-                      className="bg-slate-800 hover:bg-slate-900 text-white font-semibold px-4 py-2.5 rounded-2xl text-xs transition-colors"
-                    >
-                      {loadingCep ? 'Calculando...' : 'Calcular Frete'}
-                    </button>
+                  {/* CEP + Número (obrigatório antes do cálculo no mapa) */}
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <input
+                        type="text"
+                        required={!pickupMode}
+                        maxLength={9}
+                        placeholder="CEP (ex: 58064-000)"
+                        value={profile.cep}
+                        onChange={(e) => {
+                          const nextCep = e.target.value;
+                          const digits = nextCep.replace(/\D/g, '');
+                          setProfile((prev) => ({ ...prev, cep: nextCep }));
+                          if (nextCep !== profile.cep) {
+                            setCepCalculated(false);
+                            setDeliveryFee(0);
+                            setMapsRouteUrl('');
+                            setCepError('');
+                          }
+                          if (digits.length === 8) {
+                            void lookupAddressByCep(digits).then((addr) => {
+                              if (addr) {
+                                setProfile((prev) =>
+                                  prev.cep.replace(/\D/g, '') === digits
+                                    ? {
+                                        ...prev,
+                                        street: addr.street,
+                                        neighborhood: addr.neighborhood,
+                                        city: addr.city,
+                                      }
+                                    : prev
+                                );
+                              }
+                            });
+                          }
+                        }}
+                        className="sm:col-span-2 bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-rose-400"
+                      />
+                      <input
+                        type="text"
+                        required={!pickupMode}
+                        placeholder="Número Casa/Apto *"
+                        value={profile.number}
+                        onChange={(e) => {
+                          const nextNum = e.target.value;
+                          setProfile((prev) => ({ ...prev, number: nextNum }));
+                          if (nextNum !== profile.number) {
+                            setCepCalculated(false);
+                            setDeliveryFee(0);
+                            setMapsRouteUrl('');
+                            setCepError('');
+                          }
+                        }}
+                        className="bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-rose-400"
+                      />
+                    </div>
+
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        placeholder="Ponto de referência / Bloco (opcional)"
+                        value={profile.complement}
+                        onChange={(e) => setProfile({ ...profile, complement: e.target.value })}
+                        className="flex-1 bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-xs focus:outline-none focus:border-rose-400"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleCalculateCep}
+                        disabled={loadingCep || !profile.number.trim() || profile.cep.replace(/\D/g, '').length !== 8}
+                        className="bg-slate-800 hover:bg-slate-900 disabled:opacity-50 text-white font-semibold px-4 py-2.5 rounded-2xl text-xs transition-colors shrink-0"
+                      >
+                        {loadingCep ? 'Calculando...' : 'Calcular Frete'}
+                      </button>
+                    </div>
+                    {!profile.number.trim() && (
+                      <p className="text-[11px] text-slate-500">
+                        Informe o CEP e o número da casa ou apartamento para liberar o cálculo do frete.
+                      </p>
+                    )}
+                    {profile.street && !cepCalculated && (
+                      <p className="text-[11px] text-slate-500">
+                        Endereço encontrado: {profile.street}
+                        {profile.neighborhood ? `, ${profile.neighborhood}` : ''} - {profile.city}
+                      </p>
+                    )}
                   </div>
 
                   {cepError && <p className="text-xs text-rose-500 font-medium">{cepError}</p>}
 
                   {cepCalculated && (
-                    <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3 space-y-2">
-                      <div className="flex items-center justify-between text-xs">
+                    <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 text-xs">
                         <span className="font-bold text-emerald-800">
                           Distância: {profile.distanceKm} km do Bosque Tropical
                         </span>
-                        <span className="font-extrabold text-emerald-700">
+                        <span className="font-extrabold text-emerald-700 shrink-0">
                           {deliveryFee === 0
                             ? 'FRETE GRÁTIS'
                             : `Taxa: R$ ${deliveryFee.toFixed(2).replace('.', ',')}`}
                         </span>
                       </div>
                       <p className="text-xs text-emerald-700">
-                        {profile.street}, {profile.neighborhood} - {profile.city}
+                        {profile.street}, {profile.number}
+                        {profile.complement ? ` (${profile.complement})` : ''} — {profile.neighborhood} - {profile.city}
                       </p>
-                      <div className="grid grid-cols-2 gap-2 pt-1">
-                        <input
-                          type="text"
-                          required={!pickupMode}
-                          placeholder="Número da Casa/Apto"
-                          value={profile.number}
-                          onChange={(e) => setProfile({ ...profile, number: e.target.value })}
-                          className="bg-white border border-emerald-200 rounded-xl px-3 py-2 text-xs focus:outline-none"
-                        />
-                        <input
-                          type="text"
-                          placeholder="Ponto de referência / Bloco"
-                          value={profile.complement}
-                          onChange={(e) => setProfile({ ...profile, complement: e.target.value })}
-                          className="bg-white border border-emerald-200 rounded-xl px-3 py-2 text-xs focus:outline-none"
-                        />
-                      </div>
+                      {mapsRouteUrl && (
+                        <a
+                          href={mapsRouteUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800 underline"
+                        >
+                          <span>Ver rota no Google Maps</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
                     </div>
                   )}
                 </>
