@@ -60,7 +60,9 @@ import {
   getFortalezaTodayInfo,
   isValidWhatsappBR,
   addressQuoteKey,
-  lookupAddressByCep,
+  clearedAddressErrors,
+  lookupAddressByCepDetailed,
+  mergeLookedUpAddress,
   maskCep,
   maskWhatsappBR,
   matchesSearch,
@@ -1261,22 +1263,29 @@ export function App() {
   // divergência vira sugestão com aviso e botão para aceitar (F3).
   const applyLookedUpAddress = (addr: { street: string; neighborhood: string; city: string }) => {
     const manual = manualAddressRef.current;
-    setProfile((prev) => {
-      const differs =
-        (manual.street && addr.street && addr.street !== prev.street) ||
-        (manual.neighborhood && addr.neighborhood && addr.neighborhood !== prev.neighborhood) ||
-        (manual.city && addr.city && addr.city !== prev.city);
-      if (differs) setCepSuggestion(addr);
-      return {
-        ...prev,
-        street: manual.street && prev.street ? prev.street : addr.street || prev.street,
-        neighborhood:
-          manual.neighborhood && prev.neighborhood
-            ? prev.neighborhood
-            : addr.neighborhood || prev.neighborhood,
-        city: manual.city && prev.city ? prev.city : addr.city || prev.city,
-      };
-    });
+    const { next, differs } = mergeLookedUpAddress(profileRef.current, addr, manual);
+    if (differs) setCepSuggestion(addr);
+    setProfile((prev) => ({ ...prev, ...mergeLookedUpAddress(prev, addr, manual).next }));
+    // Campo preenchido pelo CEP não continua marcado inválido (QA desktop).
+    setFieldErrors((prev) => clearedAddressErrors(prev, next));
+  };
+
+  // Consulta de CEP com aviso claro: inexistente orienta conferir/preencher
+  // manualmente; falha de consulta também não deixa a pessoa no escuro.
+  const lookupCepAndApply = async (digits: string) => {
+    const result = await lookupAddressByCepDetailed(digits);
+    if (profileRef.current.cep.replace(/\D/g, '') !== digits) return;
+    if (result.status === 'ok') {
+      applyLookedUpAddress(result.address);
+    } else if (result.status === 'not_found') {
+      setCepError(
+        'CEP não encontrado. Confira os números ou preencha rua e bairro manualmente abaixo.'
+      );
+    } else {
+      setCepError(
+        'Não foi possível consultar o CEP agora. Você pode preencher rua e bairro manualmente abaixo.'
+      );
+    }
   };
 
   const handleSelectDeliveryMode = (mode: DeliveryMode) => {
@@ -1578,10 +1587,7 @@ export function App() {
     } else if (target.id === 'checkout-cep') {
       const digits = profile.cep.replace(/\D/g, '');
       if (digits.length === 8) {
-        void lookupAddressByCep(digits).then((addr) => {
-          if (addr) applyLookedUpAddress(addr);
-          else setCepError('CEP não encontrado. Confira os números ou digite o endereço.');
-        });
+        void lookupCepAndApply(digits);
       } else {
         setFieldErrors((prev) => ({ ...prev, cep: 'CEP inválido. Digite os 8 números.' }));
       }
@@ -2476,7 +2482,7 @@ export function App() {
                     </p>
                     {isCombo(product) && (
                       <p className="text-[10px] sm:text-[11px] text-rose-600 font-semibold mt-1 line-clamp-2 break-words">
-                        Inclui: {comboIncludes(product, products)}
+                        {`Inclui: ${comboIncludes(product, products)}`}
                       </p>
                     )}
                   </div>
@@ -2840,11 +2846,7 @@ export function App() {
                             setCepError('');
                             setCepSuggestion(null);
                             if (digits.length === 8) {
-                              void lookupAddressByCep(digits).then((addr) => {
-                                if (!addr) return;
-                                if (profileRef.current.cep.replace(/\D/g, '') !== digits) return;
-                                applyLookedUpAddress(addr);
-                              });
+                              void lookupCepAndApply(digits);
                             }
                           }}
                           className={`w-full bg-slate-50 border rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-rose-400 disabled:opacity-60 ${
@@ -3029,12 +3031,14 @@ export function App() {
                           type="button"
                           onClick={() => {
                             manualAddressRef.current = { street: false, neighborhood: false, city: false };
-                            setProfile((prev) => ({
-                              ...prev,
-                              street: cepSuggestion.street || prev.street,
-                              neighborhood: cepSuggestion.neighborhood || prev.neighborhood,
-                              city: cepSuggestion.city || prev.city,
-                            }));
+                            const accepted = {
+                              street: cepSuggestion.street || profileRef.current.street,
+                              neighborhood:
+                                cepSuggestion.neighborhood || profileRef.current.neighborhood,
+                              city: cepSuggestion.city || profileRef.current.city,
+                            };
+                            setProfile((prev) => ({ ...prev, ...accepted }));
+                            setFieldErrors((prev) => clearedAddressErrors(prev, accepted));
                             setCepSuggestion(null);
                             invalidateQuote();
                           }}
@@ -3349,7 +3353,7 @@ export function App() {
             <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-2">
               <div className="flex justify-between text-xs text-slate-500">
                 <span>
-                  Subtotal ({totalItems} {totalItems === 1 ? 'item' : 'itens'})
+                  {`Subtotal (${totalItems} ${totalItems === 1 ? 'item' : 'itens'})`}
                 </span>
                 <span>{formatBRL(subtotal)}</span>
               </div>
