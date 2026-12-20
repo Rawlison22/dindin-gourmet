@@ -1,0 +1,29 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+const css = readFileSync(new URL('../src/index.css', import.meta.url), 'utf8');
+
+test('desktop: containers largos só a partir de lg (mobile/tablet intactos)', () => {
+  // base continua max-w-4xl; o alargamento é só lg:
+  assert.match(app, /max-w-4xl lg:max-w-7xl mx-auto px-3 sm:px-4 lg:px-8 pt-3/);
+  assert.match(app, /<main className="max-w-4xl lg:max-w-7xl/);
+  assert.match(app, /max-w-4xl lg:max-w-7xl mx-auto grid grid-cols-3/);
+});
+
+test('desktop: grade de produtos com 4 colunas em lg, 2/3 abaixo', () => {
+  assert.match(app, /grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4/);
+});
+
+test('desktop: checkout em duas colunas com resumo fixo em lg', () => {
+  assert.match(app, /lg:grid lg:grid-cols-\[minmax\(0,1fr\)_24rem\]/);
+  assert.match(app, /lg:col-start-2 lg:row-start-1 lg:sticky/);
+  assert.match(css, /@media \(min-width: 1024px\) \{\s*\.checkout-form > \[role='alert'\]/);
+});
+
+test('regras da loja preservadas no layout novo', () => {
+  assert.match(app, /Frete GRÁTIS até 1 km na entrega agendada/);
+  assert.match(app, /mínimo de R\$ 5,00/);
+  assert.match(app, /Muçumago, João Pessoa\/PB/);
+});

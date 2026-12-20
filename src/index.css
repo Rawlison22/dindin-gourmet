@@ -341,3 +341,12 @@ input[type='date']::-webkit-date-and-time-value {
 button[aria-label] {
   min-height: 2rem;
 }
+
+/* Desktop (PC): checkout em duas colunas; alertas ocupam a largura toda
+   para não caírem na coluna do resumo fixo. Abaixo de 1024px nada muda. */
+@media (min-width: 1024px) {
+  .checkout-form > [role='alert'] {
+    grid-column: 1 / -1;
+    margin-bottom: 1.5rem;
+  }
+}
