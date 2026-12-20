@@ -1508,7 +1508,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     : 'Ativar alertas do administrador?'}
               </span>
             </p>
-            <p className="opacity-85 mt-0.5">
+            <p className="opacity-95 mt-0.5">
               {pushPermission === 'granted'
                 ? 'Apenas este aparelho de administrador receberá avisos de novos pedidos, feedbacks e avaliações.'
                 : pushPermission === 'denied'
