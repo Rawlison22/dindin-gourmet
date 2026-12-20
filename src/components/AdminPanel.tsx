@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import { INITIAL_PRODUCTS } from '../data/mockProducts';
 import { allowedNextStatuses, isFinalStatus, isPaidOrder } from '../orderStatus';
-import { escapeCsvCell, summarizeAccounting } from '../normalize';
+import { adminMessageKind, escapeCsvCell, parseStockInput, summarizeAccounting } from '../normalize';
 import { parseMoneyBR } from '../services/shippingService';
 import { deleteCoupon, normalizeCouponCode, saveCoupon, toggleCouponActive } from '../services/couponService';
 import {
@@ -41,7 +41,7 @@ import {
   subscribeProductCosts,
 } from '../services/productService';
 import { checkLowStockPush, isPushSupported, sendProductHighlightPush, sendRestockPush } from '../services/pushService';
-import { recordManualStockLog } from '../services/stockLogService';
+import { recordManualStockLog, recordManualStockLogResult } from '../services/stockLogService';
 import { saveStoreSettings } from '../services/storeSettingsService';
 import { isCombo, unitsAvailable } from '../stock';
 import type {
@@ -183,6 +183,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [adminSection, setAdminSection] = useState<
     'orders' | 'products' | 'coupons' | 'accounting' | 'moderation'
   >('orders');
+
+  // Confirmação dentro do painel (QA admin): window.confirm não apareceu no
+  // navegador do dono e excluir produto/cupom parecia "não responder".
+  // Modal próprio, visível, com feedback de sucesso/erro depois da ação.
+  const [confirmDialog, setConfirmDialog] = useState<{
+    title: string;
+    body: string;
+    confirmLabel: string;
+    danger?: boolean;
+    onConfirm: () => void | Promise<void>;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const askConfirm = (dialog: NonNullable<typeof confirmDialog>) => setConfirmDialog(dialog);
 
   // Custos de produção (coleção privada product_costs — A7). Só o admin lê;
   // sem as regras novas publicadas, costsLoaded fica false e salvar produto
@@ -328,14 +341,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const resolveAttention = async (order: Order) => {
+  const resolveAttention = (order: Order) => {
     const refunded = Boolean(order.refundPending);
-    const confirmed = window.confirm(
-      refunded
+    askConfirm({
+      title: refunded ? 'Confirmar reembolso' : 'Resolver divergência',
+      body: refunded
         ? `Você já reembolsou o cliente do pedido ${order.id}? Isso limpa o alerta de reembolso pendente.`
-        : `Marcar a divergência do pedido ${order.id} como resolvida? Confira antes o pagamento no InfinitePay.`
-    );
-    if (!confirmed) return;
+        : `Marcar a divergência do pedido ${order.id} como resolvida? Confira antes o pagamento no InfinitePay.`,
+      confirmLabel: refunded ? 'Já reembolsei' : 'Marcar como resolvido',
+      onConfirm: () => doResolveAttention(order, refunded),
+    });
+  };
+
+  const doResolveAttention = async (order: Order, refunded: boolean) => {
     try {
       const token = auth?.currentUser ? await auth.currentUser.getIdToken() : '';
       const res = await fetch('/api/place-order', {
@@ -402,8 +420,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [savingStoreStatus, setSavingStoreStatus] = useState(false);
   const effectiveClosedMsg = closedMsgDraft ?? storeSettings.closedMessage;
 
-  const handleToggleStoreOpen = async (nextOpen: boolean) => {
+  const handleToggleStoreOpen = (nextOpen: boolean) => {
+    if (!nextOpen && storeSettings.open) {
+      askConfirm({
+        title: 'Fechar a loja',
+        body: 'Fechar a loja agora? Os clientes não conseguem fazer pedidos até você abrir de novo.',
+        confirmLabel: 'Fechar loja',
+        danger: true,
+        onConfirm: () => doToggleStoreOpen(false),
+      });
+      return;
+    }
+    void doToggleStoreOpen(nextOpen);
+  };
+
+  const doToggleStoreOpen = async (nextOpen: boolean) => {
     setSavingStoreStatus(true);
+    setAdminMessage('Salvando status da loja...');
     try {
       await saveStoreSettings({
         open: nextOpen,
@@ -613,12 +646,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         return;
       }
     }
-    const stock = productDraft.isCombo ? 0 : Math.floor(Number(productDraft.stock || '0'));
-    if (!Number.isFinite(stock) || stock < 0 || stock > 100000) {
-      setAdminMessage('Informe um estoque válido (0 ou mais).');
+    const parsedStock = productDraft.isCombo ? 0 : parseStockInput(productDraft.stock || '0');
+    if (parsedStock === null) {
+      setAdminMessage('Estoque inválido: informe um número inteiro de 0 ou mais (sem sinal).');
       return;
     }
+    const stock = parsedStock;
     setSavingProduct(true);
+    setAdminMessage('Salvando produto...');
     try {
       const normalizedPrice = Math.round(price * 100) / 100;
       const normalizedCost =
@@ -745,8 +780,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const handleDeleteProduct = async (p: Product) => {
-    if (!window.confirm(`Remover "${p.name}" do cardápio?`)) return;
+  const handleDeleteProduct = (p: Product) => {
+    askConfirm({
+      title: 'Excluir produto',
+      body: `Remover "${p.name}" do cardápio? Ele some da loja na hora.`,
+      confirmLabel: 'Excluir produto',
+      danger: true,
+      onConfirm: () => doDeleteProduct(p),
+    });
+  };
+
+  const doDeleteProduct = async (p: Product) => {
+    setAdminMessage(`Removendo "${p.name}"...`);
     try {
       await deleteProduct(p.id);
       if (!isCombo(p) && (p.stock ?? 0) > 0) {
@@ -767,7 +812,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         });
         if (entry) setStockLogs((prev) => [entry, ...prev]);
       }
-      setAdminMessage('Produto removido.');
+      setAdminMessage(`Produto "${p.name}" removido do cardápio.`);
     } catch {
       setAdminMessage('Não foi possível remover. Confira o login e as regras do Firestore.');
     }
@@ -783,11 +828,31 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     });
   };
 
-  const handleSaveStock = async () => {
+  const handleSaveStock = () => {
+    const lines = Object.entries(pendingStock)
+      .map(([productId, delta]) => {
+        const p = products.find((item) => item.id === productId);
+        return p ? `${p.name}: ${delta > 0 ? '+' : ''}${delta}` : null;
+      })
+      .filter(Boolean) as string[];
+    askConfirm({
+      title: 'Salvar ajuste de estoque',
+      body:
+        lines.length > 0
+          ? `Aplicar estes ajustes? ${lines.join(' · ')}. Cada ajuste gera registro no log de estoque.`
+          : 'Salvar o estoque e avisar os clientes dos itens que voltaram?',
+      confirmLabel: 'Salvar estoque',
+      onConfirm: () => doSaveStock(),
+    });
+  };
+
+  const doSaveStock = async () => {
     setSavingStock(true);
+    setAdminMessage('Salvando estoque...');
     const restocked = new Set(pendingRestock);
     const decreased: string[] = [];
     let failed = false;
+    let logNotPersisted = false;
     for (const [productId, delta] of Object.entries(pendingStock)) {
       const p = products.find((item) => item.id === productId);
       if (p) {
@@ -800,7 +865,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         if (delta > 0 && p.available) restocked.add(p.name);
         if (delta < 0) decreased.push(p.id);
         const qty = Math.abs(delta);
-        const entry = await recordManualStockLog({
+        const logResult = await recordManualStockLogResult({
           direction: delta > 0 ? 'in' : 'out',
           reason: 'manual_adjust',
           reasonLabel:
@@ -815,7 +880,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             },
           ],
         });
-        if (entry) setStockLogs((prev) => [entry, ...prev]);
+        if (logResult) {
+          setStockLogs((prev) => [logResult.entry, ...prev]);
+          if (!logResult.persisted) logNotPersisted = true;
+        } else {
+          logNotPersisted = true;
+        }
       }
       setPendingStock((prev) => {
         const copy = { ...prev };
@@ -827,10 +897,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const notified = names.length === 0 || (await sendRestockPush(names));
     setPendingRestock(notified ? [] : names);
     await checkLowStockPush(decreased);
+    if (!logNotPersisted) void onRefreshStockLogs();
     setAdminMessage(
       failed
         ? 'Alguns itens não foram salvos. Confira o login e tente novamente.'
-        : !notified
+        : logNotPersisted
+          ? 'Estoque salvo, mas o log de estoque NÃO foi gravado no servidor (só aparece nesta tela). Confira o ADMIN_UID na Vercel.'
+          : !notified
           ? 'Estoque salvo, mas a notificação falhou. Toque em "Salvar" para tentar de novo.'
           : names.length > 0
             ? 'Estoque salvo e clientes avisados!'
@@ -848,13 +921,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setAdminMessage('Já existem produtos no cardápio; importação cancelada para não sobrescrever preço/estoque/mídia.');
       return;
     }
-    if (
-      !window.confirm(
-        'Importar o cardápio inicial? Isso cadastra os produtos padrão com preço e estoque iniciais. Só faça com a loja vazia.'
-      )
-    ) {
-      return;
-    }
+    askConfirm({
+      title: 'Importar cardápio inicial',
+      body: 'Isso cadastra os produtos padrão com preço e estoque iniciais. Só faça com a loja vazia.',
+      confirmLabel: 'Importar',
+      onConfirm: () => doSeedProducts(),
+    });
+  };
+
+  const doSeedProducts = async () => {
     try {
       await seedProducts();
       const seedItems = INITIAL_PRODUCTS.filter((p) => !isCombo(p) && (p.stock ?? 0) > 0).map(
@@ -953,14 +1028,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
     // N9: vazio ou 0 = ilimitado, só com confirmação explícita.
     const unlimited = !maxUsesRaw || maxUses === 0;
-    if (
-      unlimited &&
-      !window.confirm(
-        `Salvar o cupom ${code} SEM limite de usos (ilimitado)? Ele valerá até ser pausado/excluído ou vencer.`
-      )
-    ) {
+    if (unlimited) {
+      askConfirm({
+        title: 'Cupom ilimitado',
+        body: `Salvar o cupom ${code} SEM limite de usos (ilimitado)? Ele valerá até ser pausado/excluído ou vencer.`,
+        confirmLabel: 'Salvar ilimitado',
+        onConfirm: () => doSaveCoupon({ code, val, minSub, maxUses, unlimited }),
+      });
       return;
     }
+    await doSaveCoupon({ code, val, minSub, maxUses, unlimited });
+  };
+
+  const doSaveCoupon = async (args: {
+    code: string;
+    val: number;
+    minSub: number | undefined;
+    maxUses: number | undefined;
+    unlimited: boolean;
+  }) => {
+    const { code, val, minSub, maxUses, unlimited } = args;
     const expiresAt = couponExpiresAt
       ? new Date(`${couponExpiresAt}T23:59:59-03:00`).getTime()
       : editingCouponCode
@@ -973,6 +1060,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
     const isEdit = Boolean(editingCouponCode);
     setSavingCoupon(true);
+    setAdminMessage('Salvando cupom...');
     try {
       await saveCoupon(
         {
@@ -1223,7 +1311,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <button
                 key={status}
                 type="button"
-                onClick={() => void onUpdateOrderStatus(order.id, status)}
+                onClick={() =>
+                  status === 'Cancelado'
+                    ? askConfirm({
+                        title: 'Cancelar pedido',
+                        body: `Cancelar o pedido ${order.id} de ${order.customer.name}? O estoque volta e, se já foi pago, será preciso reembolsar o cliente.`,
+                        confirmLabel: 'Cancelar pedido',
+                        danger: true,
+                        onConfirm: () => onUpdateOrderStatus(order.id, status),
+                      })
+                    : void onUpdateOrderStatus(order.id, status)
+                }
                 className={`px-3 py-2 rounded-full text-xs font-semibold transition-all ${
                   status === 'Cancelado'
                     ? 'bg-rose-50 text-rose-600 border border-rose-200 hover:bg-rose-100'
@@ -1267,7 +1365,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => void onExitAdmin()}
+              onClick={() =>
+                askConfirm({
+                  title: 'Sair do painel',
+                  body: 'Sair da área do administrador neste aparelho?',
+                  confirmLabel: 'Sair',
+                  onConfirm: () => onExitAdmin(),
+                })
+              }
               className="text-xs bg-white/10 hover:bg-white/20 px-3 py-1.5 rounded-full font-semibold"
             >
               Sair
@@ -1427,7 +1532,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       )}
 
       {adminMessage && (
-        <p className="text-xs text-center font-semibold text-emerald-600">{adminMessage}</p>
+        <p
+          role={adminMessageKind(adminMessage) === 'error' ? 'alert' : 'status'}
+          className={`text-xs text-center font-semibold rounded-2xl px-3 py-2 ${
+            adminMessageKind(adminMessage) === 'error'
+              ? 'text-rose-700 bg-rose-50 border border-rose-200'
+              : adminMessageKind(adminMessage) === 'info'
+                ? 'text-slate-600 bg-slate-100 border border-slate-200'
+                : 'text-emerald-700 bg-emerald-50 border border-emerald-200'
+          }`}
+        >
+          {adminMessage}
+        </p>
       )}
 
       {adminSection === 'products' && (
@@ -1915,17 +2031,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      void toggleCouponActive(c.code, !c.active)
-                        .then(() =>
-                          setAdminMessage(c.active ? `Cupom ${c.code} pausado.` : `Cupom ${c.code} ativado.`)
-                        )
-                        .catch((err) =>
-                          setAdminMessage(
-                            err instanceof Error
-                              ? `Não foi possível alterar o cupom: ${err.message}`
-                              : 'Não foi possível alterar o cupom.'
+                      const doToggle = () =>
+                        toggleCouponActive(c.code, !c.active)
+                          .then(() =>
+                            setAdminMessage(c.active ? `Cupom ${c.code} pausado.` : `Cupom ${c.code} ativado.`)
                           )
-                        );
+                          .catch((err) =>
+                            setAdminMessage(
+                              err instanceof Error
+                                ? `Não foi possível alterar o cupom: ${err.message}`
+                                : 'Não foi possível alterar o cupom.'
+                            )
+                          );
+                      if (c.active) {
+                        askConfirm({
+                          title: 'Pausar cupom',
+                          body: `Pausar o cupom ${c.code}? Ele para de valer na hora para novos pedidos.`,
+                          confirmLabel: 'Pausar cupom',
+                          onConfirm: doToggle,
+                        });
+                      } else {
+                        void doToggle();
+                      }
                     }}
                     className="px-3 py-1.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-700"
                   >
@@ -1933,27 +2060,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      if (
-                        !window.confirm(
-                          `Excluir o cupom ${c.code}? Pedidos pendentes com ele podem ficar sem o desconto ao concluir.`
-                        )
-                      ) {
-                        return;
-                      }
-                      void deleteCoupon(c.code)
-                        .then(() => {
-                          if (editingCouponCode === c.code) resetCouponForm();
-                          setAdminMessage(`Cupom ${c.code} excluído.`);
-                        })
-                        .catch((err) =>
-                          setAdminMessage(
-                            err instanceof Error
-                              ? `Não foi possível excluir o cupom: ${err.message}`
-                              : 'Não foi possível excluir o cupom.'
-                          )
-                        );
-                    }}
+                    onClick={() =>
+                      askConfirm({
+                        title: 'Excluir cupom',
+                        body: `Excluir o cupom ${c.code}? Pedidos pendentes com ele podem ficar sem o desconto ao concluir.`,
+                        confirmLabel: 'Excluir cupom',
+                        danger: true,
+                        onConfirm: async () => {
+                          setAdminMessage(`Excluindo cupom ${c.code}...`);
+                          try {
+                            await deleteCoupon(c.code);
+                            if (editingCouponCode === c.code) resetCouponForm();
+                            setAdminMessage(`Cupom ${c.code} excluído.`);
+                          } catch (err) {
+                            setAdminMessage(
+                              err instanceof Error
+                                ? `Não foi possível excluir o cupom: ${err.message}`
+                                : 'Não foi possível excluir o cupom.'
+                            );
+                          }
+                        },
+                      })
+                    }
                     aria-label="Excluir cupom"
                     className="p-2 rounded-full bg-rose-50 text-rose-600"
                   >
@@ -2571,7 +2699,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   type="text"
                   inputMode="numeric"
                   value={productDraft.stock}
-                  onChange={(e) => setDraft({ stock: e.target.value.replace(/\D/g, '') })}
+                  onChange={(e) => setDraft({ stock: e.target.value.replace(/[^\d-]/g, '') })}
                   placeholder="0"
                   className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-sm text-slate-800"
                 />
@@ -2601,6 +2729,59 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               {savingProduct ? 'Salvando...' : 'Salvar produto'}
             </button>
           </form>
+        </div>
+      )}
+      {confirmDialog && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 flex items-end sm:items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={confirmDialog.title}
+          onClick={() => {
+            if (!confirmBusy) setConfirmDialog(null);
+          }}
+        >
+          <div
+            className="bg-white rounded-3xl p-5 w-full max-w-sm space-y-3 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="font-extrabold text-base text-slate-800">{confirmDialog.title}</h3>
+            <p className="text-sm text-slate-600">{confirmDialog.body}</p>
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={() => setConfirmDialog(null)}
+                className="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold py-2.5 rounded-full text-sm disabled:opacity-50"
+              >
+                Voltar
+              </button>
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={() => {
+                  const dialog = confirmDialog;
+                  setConfirmBusy(true);
+                  void Promise.resolve()
+                    .then(() => dialog.onConfirm())
+                    .catch(() =>
+                      setAdminMessage('Não foi possível concluir a ação. Tente novamente.')
+                    )
+                    .finally(() => {
+                      setConfirmBusy(false);
+                      setConfirmDialog(null);
+                    });
+                }}
+                className={`flex-1 text-white font-bold py-2.5 rounded-full text-sm disabled:opacity-50 ${
+                  confirmDialog.danger
+                    ? 'bg-rose-600 hover:bg-rose-700'
+                    : 'bg-emerald-600 hover:bg-emerald-700'
+                }`}
+              >
+                {confirmBusy ? 'Aguarde...' : confirmDialog.confirmLabel}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

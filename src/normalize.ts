@@ -578,3 +578,30 @@ export function summarizeAccounting(
   summary.estimatedProfit = summary.receivedTotal - receivedShipping - receivedCost;
   return summary;
 }
+
+// Tipo da mensagem do painel admin: erro de validação/falha nunca aparece em
+// verde (QA admin). "Salvando..." é neutro; sucesso é verde; resto é erro.
+export type AdminMessageKind = 'success' | 'error' | 'info';
+
+export function adminMessageKind(message: string): AdminMessageKind {
+  const text = (message || '').trim();
+  if (!text) return 'info';
+  if (/^(salvando|carregando|excluindo|removendo|processando)/i.test(text)) return 'info';
+  if (
+    /não foi possível|não encontrado|inv[aá]lid|informe|digite|confira|aguarde|já existem|não pode|falhou|erro|sem limite|escolha pelo menos|quantidade de cupons|validade do cupom|pedido não encontrado/i.test(
+      text
+    )
+  ) {
+    return 'error';
+  }
+  return 'success';
+}
+
+// Estoque digitado no formulário: "-3" NÃO vira "3" em silêncio (QA admin).
+// Só inteiro >= 0 é válido; qualquer sinal/letra é erro visível ao salvar.
+export function parseStockInput(raw: string): number | null {
+  const text = (raw ?? '').trim();
+  if (!/^\d+$/.test(text)) return null;
+  const value = Number(text);
+  return Number.isSafeInteger(value) && value <= 100000 ? value : null;
+}

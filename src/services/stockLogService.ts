@@ -38,9 +38,16 @@ export interface RecordManualStockLogInput {
   items: StockLogItem[];
 }
 
-export async function recordManualStockLog(
+export interface RecordManualStockLogResult {
+  entry: StockLogEntry;
+  // false = só existe nesta tela (API recusou/falhou); some ao recarregar.
+  // O painel avisa em vez de fingir que o log foi gravado (QA admin).
+  persisted: boolean;
+}
+
+export async function recordManualStockLogResult(
   input: RecordManualStockLogInput
-): Promise<StockLogEntry | null> {
+): Promise<RecordManualStockLogResult | null> {
   if (input.items.length === 0) return null;
   const now = Date.now();
   const totalUnits = input.items.reduce((acc, item) => acc + item.quantity, 0);
@@ -65,7 +72,7 @@ export async function recordManualStockLog(
 
   try {
     const token = auth?.currentUser ? await auth.currentUser.getIdToken() : '';
-    if (!token) return localFallback;
+    if (!token) return { entry: localFallback, persisted: false };
     const res = await fetch('/api/stock-logs', {
       method: 'POST',
       headers: {
@@ -74,12 +81,22 @@ export async function recordManualStockLog(
       },
       body: JSON.stringify(input),
     });
-    if (!res.ok) return localFallback;
+    if (!res.ok) return { entry: localFallback, persisted: false };
     const data = (await res.json().catch(() => null)) as { log?: unknown } | null;
-    return normalizeStockLogs([data?.log])[0] || localFallback;
+    const saved = normalizeStockLogs([data?.log])[0];
+    return saved
+      ? { entry: saved, persisted: true }
+      : { entry: localFallback, persisted: false };
   } catch {
-    return localFallback;
+    return { entry: localFallback, persisted: false };
   }
+}
+
+export async function recordManualStockLog(
+  input: RecordManualStockLogInput
+): Promise<StockLogEntry | null> {
+  const result = await recordManualStockLogResult(input);
+  return result?.entry ?? null;
 }
 
 function paymentLabel(method?: Order['paymentMethod']): string {
