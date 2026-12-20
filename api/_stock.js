@@ -308,7 +308,9 @@ function validateInput(raw, now = Date.now()) {
   // Chave de idempotência opaca opcional (D3/N4): o front persiste a mesma
   // chave entre retries do mesmo checkout; só o hash é gravado.
   const idempotencyKey = str(raw?.idempotencyKey, 128);
-  if (idempotencyKey && !/^[A-Za-z0-9_-]{8,128}$/.test(idempotencyKey)) {
+  // Aceita ':' como separador: o front já publicado gera `${orderId}:${hash}`
+  // e clientes com a página em cache precisam continuar pedindo.
+  if (idempotencyKey && !/^[A-Za-z0-9_:-]{8,128}$/.test(idempotencyKey)) {
     throw new OrderError('Pedido inválido.');
   }
 
