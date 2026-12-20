@@ -386,6 +386,23 @@ test('chave de idempotência opaca: retry com outro orderId devolve o mesmo pedi
   );
 });
 
+test('regressão 20/12: chave do front `${orderId}:${hash}` não dá "Pedido inválido"', async () => {
+  // O front publicado gerava a chave com ':' e o servidor recusava todo
+  // pedido real. Servidor aceita ':' (cache) e '-' (front novo).
+  for (const sep of [':', '-']) {
+    const db = baseDb();
+    const orderId = 'PED-ABCDEFGHIJKL';
+    const key = `${orderId}${sep}0123456789abcdef`;
+    const order = await placeOrder(db, payload({ orderId, idempotencyKey: key }), { now: NOW });
+    assert.equal(order.id, orderId);
+    const replay = await placeOrder(db, payload({ orderId, idempotencyKey: key }), {
+      now: NOW + 5000,
+    });
+    assert.equal(replay.idempotentReplay, true);
+    assert.equal(db.get('products/maracuja').stock, 98);
+  }
+});
+
 // ---------- D6: custo ----------
 test('custo migrado (product_costs) + combo soma componentes, completo', async () => {
   const db = baseDb();

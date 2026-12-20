@@ -1766,7 +1766,7 @@ export function App() {
         try {
           placed = await placeOrderOnServer({
             orderId: attemptOrderId,
-            idempotencyKey: `${attemptOrderId}:${hash}`,
+            idempotencyKey: `${attemptOrderId}-${hash}`,
             ...payloadWithoutId,
           });
         } catch (err) {
