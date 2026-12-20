@@ -8,7 +8,9 @@ import {
   clearedAddressErrors,
   lookupAddressByCepDetailed,
   mergeLookedUpAddress,
+  reconcileAddressFieldErrors,
 } from '../src/services/shippingService.ts';
+import { readFileSync } from 'node:fs';
 import * as shipping from '../api/_shipping.js';
 
 const noManual = { street: false, neighborhood: false, city: false };
@@ -35,6 +37,61 @@ test('autopreenchimento preenche rua/bairro/cidade e limpa os erros deles', () =
     number: 'Informe o número da casa ou apartamento.',
     name: 'Informe seu nome.',
   });
+});
+
+test('regressão QA ao vivo: erro primeiro, CEP depois — erros somem e não voltam', () => {
+  // 1) "Calcular Frete" com campos vazios gera os erros (handleCalculateCep).
+  let profile = { cep: '', number: '', street: '', neighborhood: '', city: '' };
+  let errors = {
+    cep: 'CEP inválido. Digite os 8 números.',
+    number: 'Informe o número da casa ou apartamento.',
+    street: 'Informe a rua (confira o CEP ou digite).',
+    neighborhood: 'Informe o bairro.',
+  };
+  // Campo vazio mantém o erro.
+  assert.deepEqual(reconcileAddressFieldErrors(errors, profile), errors);
+
+  // 2) Digitar o CEP 58039-000 autopreenche rua/bairro/cidade.
+  profile = { ...profile, cep: '58039-000' };
+  const { next } = mergeLookedUpAddress(profile, {
+    street: 'Avenida Presidente Epitácio Pessoa',
+    neighborhood: 'Tambaú',
+    city: 'João Pessoa - PB',
+  }, noManual);
+  profile = { ...profile, ...next };
+
+  // 3) Erros de rua/bairro/CEP somem imediatamente; o do número (ainda
+  // vazio) permanece. É exatamente o que falhou em produção pós-PR #4.
+  errors = reconcileAddressFieldErrors(errors, profile);
+  assert.deepEqual(errors, {
+    number: 'Informe o número da casa ou apartamento.',
+  });
+
+  // 4) Preencher o número e calcular o frete não ressuscita erro algum.
+  profile = { ...profile, number: '1000' };
+  assert.deepEqual(reconcileAddressFieldErrors(errors, profile), {});
+
+  // 5) CEP genérico sem rua: erro da rua continua, bairro limpa.
+  const generic = { cep: '58000-000', number: '', street: '', neighborhood: 'Centro', city: 'João Pessoa - PB' };
+  assert.deepEqual(
+    reconcileAddressFieldErrors(
+      { street: 'Informe a rua (confira o CEP ou digite).', neighborhood: 'Informe o bairro.' },
+      generic
+    ),
+    { street: 'Informe a rua (confira o CEP ou digite).' }
+  );
+
+  // 6) Sem mudança, devolve a mesma referência (efeito não entra em loop).
+  const stable = { name: 'Informe seu nome.' };
+  assert.equal(reconcileAddressFieldErrors(stable, profile), stable);
+});
+
+test('App reconcilia erros exibidos contra o perfil atual', () => {
+  const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  assert.match(source, /const visibleFieldErrors = reconcileAddressFieldErrors\(fieldErrors, profile\)/);
+  assert.match(source, /visibleFieldErrors\.street/);
+  assert.match(source, /visibleFieldErrors\.neighborhood/);
+  assert.doesNotMatch(source, /\{fieldErrors\.(street|neighborhood) &&/);
 });
 
 test('autopreenchimento não sobrescreve edição manual e sinaliza divergência', () => {
