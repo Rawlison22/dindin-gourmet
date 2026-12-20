@@ -2098,7 +2098,7 @@ export function App() {
     <div className="safe-page bg-slate-50 text-slate-800">
       {/* Header Estilo Marketplace */}
       <header className="sticky top-0 z-30 safe-header bg-gradient-to-r from-rose-500 via-pink-500 to-orange-500 text-white shadow-md rounded-b-3xl">
-        <div className="max-w-4xl mx-auto px-3 sm:px-4 pt-3 sm:pt-4 pb-4 sm:pb-5">
+        <div className="max-w-4xl lg:max-w-7xl mx-auto px-3 sm:px-4 lg:px-8 pt-3 sm:pt-4 lg:pt-6 pb-4 sm:pb-5 lg:pb-7">
           <div className="flex items-start justify-between gap-2.5 mb-3">
             <div
               onClick={() => setActiveTab('shop')}
@@ -2109,13 +2109,13 @@ export function App() {
                 alt="Sonho Realizado"
                 width={63}
                 height={48}
-                className="h-10 sm:h-12 w-auto shrink-0 drop-shadow-md transition-transform duration-300 group-hover:scale-105 group-active:scale-95"
+                className="h-10 sm:h-12 lg:h-16 w-auto shrink-0 drop-shadow-md transition-transform duration-300 group-hover:scale-105 group-active:scale-95"
               />
               <div className="min-w-0 flex-1">
-                <h1 className="font-extrabold text-sm sm:text-lg leading-tight tracking-tight break-words">
+                <h1 className="font-extrabold text-sm sm:text-lg lg:text-3xl leading-tight tracking-tight break-words">
                   <span className="sr-only"></span>Dindins Gourmet | Sonho Realizado
                 </h1>
-                <p className="text-[11px] sm:text-xs text-pink-100 flex items-start gap-1 mt-0.5 leading-snug break-words">
+                <p className="text-[11px] sm:text-xs lg:text-sm text-pink-100 flex items-start gap-1 mt-0.5 leading-snug break-words">
                   <MapPin className="w-3 h-3 shrink-0 mt-0.5" />
                   <span className="min-w-0">Saída: Cond. Bosque Tropical, Muçumago, João Pessoa/PB</span>
                 </p>
@@ -2203,7 +2203,7 @@ export function App() {
                 placeholder="Buscar sabor de dindin..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full bg-white text-slate-800 placeholder-slate-400 pl-10 pr-10 py-2.5 rounded-full text-sm shadow-inner focus:outline-none focus:ring-2 focus:ring-yellow-300 transition-shadow duration-200"
+                className="w-full bg-white text-slate-800 placeholder-slate-400 pl-10 pr-10 py-2.5 lg:py-3.5 rounded-full text-sm lg:text-base shadow-inner focus:outline-none focus:ring-2 focus:ring-yellow-300 transition-shadow duration-200"
               />
               {searchQuery && (
                 <button
@@ -2221,7 +2221,7 @@ export function App() {
       </header>
 
       {/* Conteúdo Principal */}
-      <main className="max-w-4xl mx-auto px-3 sm:px-4 pt-4">
+      <main className="max-w-4xl lg:max-w-7xl mx-auto px-3 sm:px-4 lg:px-8 pt-4 lg:pt-7">
         {/* ABA 1: LOJA / CATÁLOGO (Sem abas de categorias) */}
   {
     activeTab === 'shop' && (
@@ -2251,28 +2251,28 @@ export function App() {
         )}
 
         {/* Banner Promocional Frete 1 km */}
-        <div className="bg-gradient-to-r from-amber-100 to-orange-100 border border-orange-200 rounded-3xl p-3.5 sm:p-4 flex items-center justify-between gap-3 shadow-sm hover:shadow-md transition-shadow duration-300">
+        <div className="bg-gradient-to-r from-amber-100 to-orange-100 border border-orange-200 rounded-3xl p-3.5 sm:p-4 lg:p-7 flex items-center justify-between gap-3 lg:gap-8 shadow-sm hover:shadow-md transition-shadow duration-300">
           <div className="min-w-0 flex-1">
             <span className="inline-block bg-orange-500 text-white text-[10px] font-bold uppercase px-2.5 py-0.5 rounded-full mb-1">
               Entrega agendada · à noite
             </span>
-            <h2 className="font-bold text-slate-800 text-xs sm:text-base leading-snug break-words">
+            <h2 className="font-bold text-slate-800 text-xs sm:text-base lg:text-2xl leading-snug break-words">
               Frete GRÁTIS até 1 km na entrega agendada (Muçumago, João Pessoa/PB)
             </h2>
-            <p className="text-[11px] sm:text-xs text-slate-600 mt-0.5 leading-snug">
+            <p className="text-[11px] sm:text-xs lg:text-base text-slate-600 mt-0.5 lg:mt-1.5 leading-snug">
               Agendada acima de 1 km: R$ 2,00 por km adicional. Entrega Flash de moto (qualquer
               hora) sempre cobra: taxa da agendada + R$ 5,00 (mínimo de R$ 5,00).
             </p>
           </div>
           <div
-            className="relative w-14 h-12 sm:w-16 sm:h-13 shrink-0 overflow-hidden flex flex-col items-center justify-end"
+            className="relative w-14 h-12 sm:w-16 sm:h-13 lg:w-36 lg:h-28 shrink-0 overflow-hidden flex flex-col items-center justify-end"
             aria-hidden="true"
           >
             {/* Moto de entregador com bauzinho em movimento */}
             <svg
               viewBox="0 0 64 46"
               fill="none"
-              className="w-12 h-9 sm:w-14 sm:h-10 text-orange-600 animate-moto-ride"
+              className="w-12 h-9 sm:w-14 sm:h-10 lg:w-32 lg:h-24 text-orange-600 animate-moto-ride"
             >
               {/* Traços rápidos de vento atrás */}
               <line x1="2" y1="14" x2="10" y2="14" stroke="currentColor" strokeWidth="2" strokeLinecap="round" opacity="0.5" />
@@ -2443,7 +2443,7 @@ export function App() {
         )}
 
         {/* Grid de Produtos */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 sm:gap-4">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4 lg:gap-6">
           {filteredProducts.map((product, idx) => {
             const qty = getProductQty(product.id);
             const stock = stockOf(product.id);
@@ -2460,7 +2460,7 @@ export function App() {
                   aria-label={`Ver detalhes de ${product.name}`}
                   className="w-full text-left flex-1 flex flex-col cursor-pointer group focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-400 rounded-t-3xl"
                 >
-                  <div className="relative h-36 sm:h-40 w-full bg-slate-100 overflow-hidden">
+                  <div className="relative h-36 sm:h-40 lg:h-52 w-full bg-slate-100 overflow-hidden">
                     <img
                       src={product.image}
                       alt={product.name}
@@ -2571,9 +2571,9 @@ export function App() {
             </button>
           </div>
         ) : (
-          <form onSubmit={handleCheckout} onKeyDown={handleCheckoutKeyDown} noValidate className="space-y-4">
+          <form onSubmit={handleCheckout} onKeyDown={handleCheckoutKeyDown} noValidate className="checkout-form space-y-4 lg:space-y-0 lg:grid lg:grid-cols-[minmax(0,1fr)_24rem] lg:items-start lg:gap-6">
             {/* Lista de Itens */}
-            <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-3">
+            <div className="bg-white rounded-3xl p-4 lg:p-6 shadow-sm border border-slate-100 space-y-3 lg:col-start-1 lg:mb-6">
               {cart.map((item) => (
                 <div
                   key={item.product.id}
@@ -2636,7 +2636,7 @@ export function App() {
             </div>
 
             {/* Dados do Cliente e Entrega */}
-            <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-3">
+            <div className="bg-white rounded-3xl p-4 lg:p-6 shadow-sm border border-slate-100 space-y-3 lg:col-start-1 lg:mb-6">
               <h3 className="font-bold text-sm text-slate-800 flex items-center gap-1.5">
                 <MapPin className="w-4 h-4 text-rose-500" />{' '}
                 {pickupMode ? 'Identificação para Retirada' : 'Entrega & Identificação Rápida'}
@@ -3147,7 +3147,7 @@ export function App() {
             </div>
 
             {/* Forma de Pagamento (InfinitePay Pix & Cartão + Dinheiro) */}
-            <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-3">
+            <div className="bg-white rounded-3xl p-4 lg:p-6 shadow-sm border border-slate-100 space-y-3 lg:col-start-1 lg:mb-6">
               <h3 className="font-bold text-sm text-slate-800 flex items-center gap-1.5">
                 <ShieldCheck className="w-4 h-4 text-rose-500" /> Pagamento
               </h3>
@@ -3248,7 +3248,7 @@ export function App() {
             )}
 
             {/* Cupom de Desconto */}
-            <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-2">
+            <div className="bg-white rounded-3xl p-4 lg:p-6 shadow-sm border border-slate-100 space-y-2 lg:col-start-1 lg:mb-6">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="font-bold text-sm text-slate-800 flex items-center gap-1.5">
                   <Tag className="w-4 h-4 text-rose-500" /> Cupom de desconto
@@ -3364,7 +3364,7 @@ export function App() {
             )}
 
             {/* Resumo Final */}
-            <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-2">
+            <div className="bg-white rounded-3xl p-4 lg:p-6 shadow-sm border border-slate-100 space-y-2 lg:col-start-2 lg:row-start-1 lg:sticky lg:top-48">
               <div className="flex justify-between text-xs text-slate-500">
                 <span>
                   {`Subtotal (${totalItems} ${totalItems === 1 ? 'item' : 'itens'})`}
@@ -3854,7 +3854,7 @@ export function App() {
           aria-labelledby="product-modal-title"
         >
           <div
-            className="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full overflow-hidden shadow-2xl max-h-[90dvh] flex flex-col animate-sheet-up"
+            className="bg-white rounded-t-3xl sm:rounded-3xl max-w-md lg:max-w-2xl w-full overflow-hidden shadow-2xl max-h-[90dvh] flex flex-col animate-sheet-up"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="relative h-64 sm:h-72 bg-slate-100 shrink-0">
@@ -4223,7 +4223,7 @@ export function App() {
 
   {/* Barra de Navegação Inferior Fixa */ }
       <nav className="fixed bottom-0 inset-x-0 z-30 safe-bottom-bar bg-white/90 backdrop-blur-lg border-t border-slate-200 rounded-t-3xl shadow-lg overflow-hidden">
-        <div className="max-w-4xl mx-auto grid grid-cols-3">
+        <div className="max-w-4xl lg:max-w-7xl mx-auto grid grid-cols-3 lg:px-8">
           <button
             type="button"
             onClick={() => setActiveTab('shop')}

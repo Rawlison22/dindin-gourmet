@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "test": "node --test tests/backend.test.mjs tests/backend2.test.mjs tests/frontend.test.mjs tests/frontend2.test.mjs tests/session.test.mjs tests/security2.test.mjs tests/cep-endereco.test.mjs tests/admin-qa.test.mjs",
+    "test": "node --test tests/backend.test.mjs tests/backend2.test.mjs tests/frontend.test.mjs tests/frontend2.test.mjs tests/session.test.mjs tests/security2.test.mjs tests/cep-endereco.test.mjs tests/admin-qa.test.mjs tests/layout-desktop.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
