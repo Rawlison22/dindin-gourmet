@@ -115,9 +115,11 @@ input[type='search']::-webkit-search-cancel-button {
 .dark .text-slate-800,
 .dark .text-slate-700 { color: #f1f5f9; }
 .dark .text-slate-600 { color: #cbd5e1; }
-.dark .text-slate-500 { color: #94a3b8; }
-.dark .text-slate-400 { color: #94a3b8; }
-.dark .placeholder-slate-400::placeholder { color: #94a3b8; }
+/* #a8b8cc: texto secundário legível (≥4.5:1) até sobre bg-slate-100 escuro (#334155) */
+.dark .text-slate-500 { color: #a8b8cc; }
+.dark .text-slate-400 { color: #a8b8cc; }
+.dark .placeholder-slate-400::placeholder { color: #a8b8cc; }
+.dark .hover\:text-slate-800:hover { color: #f1f5f9; }
 .dark .border-slate-100,
 .dark .border-slate-200 { border-color: #334155; }
 .dark .border-slate-300 { border-color: #475569; }
@@ -167,6 +169,38 @@ input[type='search']::-webkit-search-cancel-button {
 .dark .to-orange-100,
 .dark .to-rose-50 { --tw-gradient-to: #4c0519; }
 .dark .border-orange-200 { border-color: #9a3412; }
+
+/* Vermelho (card "Em atenção" da contabilidade, alertas de pedido): sem isto
+   o fundo ficava quase branco e o texto vermelho escuro sumia no escuro */
+.dark .bg-red-50 { background-color: rgba(239, 68, 68, 0.15); }
+.dark .border-red-200,
+.dark .border-red-300 { border-color: rgba(239, 68, 68, 0.45); }
+.dark .ring-red-200 { --tw-ring-color: rgba(239, 68, 68, 0.45); }
+.dark .text-red-700 { color: #fca5a5; }
+.dark .text-red-600 { color: #f87171; }
+
+/* Índigo (selos de pedido/cupom): fundo claro com texto escuro destoava e
+   o texto índigo escuro era ilegível sobre os cards escuros */
+.dark .bg-indigo-100 { background-color: rgba(99, 102, 241, 0.22); }
+.dark .text-indigo-800,
+.dark .text-indigo-700 { color: #a5b4fc; }
+
+/* Variantes com opacidade e tons que escapavam das regras acima */
+.dark .text-emerald-700\/80 { color: #6ee7b7; }
+.dark .text-rose-500 { color: #fb7185; }
+.dark .border-rose-100 { border-color: rgba(244, 63, 94, 0.35); }
+
+/* Botões coloridos com texto branco: tons 500/600 claros demais p/ branco
+   (2.5–3.8:1); no escuro escurecem um degrau e passam de 4.5:1 */
+.dark .bg-emerald-500,
+.dark .bg-emerald-600 { background-color: #047857; }
+.dark .hover\:bg-emerald-600:hover { background-color: #047857; }
+.dark .hover\:bg-emerald-700:hover { background-color: #065f46; }
+.dark .bg-rose-500 { background-color: #e11d48; }
+.dark .bg-rose-600 { background-color: #be123c; }
+.dark .hover\:bg-rose-600:hover { background-color: #be123c; }
+.dark .hover\:bg-rose-700:hover { background-color: #9f1239; }
+.dark .bg-red-500 { background-color: #dc2626; }
 
 .dark input,
 .dark select,
