@@ -114,11 +114,15 @@ input[type='search']::-webkit-search-cancel-button {
 
 .dark .text-slate-800,
 .dark .text-slate-700 { color: #f1f5f9; }
-.dark .text-slate-600 { color: #cbd5e1; }
-/* #a8b8cc: texto secundário legível (≥4.5:1) até sobre bg-slate-100 escuro (#334155) */
-.dark .text-slate-500 { color: #a8b8cc; }
-.dark .text-slate-400 { color: #a8b8cc; }
-.dark .placeholder-slate-400::placeholder { color: #a8b8cc; }
+.dark .text-slate-600 { color: #d7e1ee; }
+/* Texto secundário/legendas com folga (dono achou #a8b8cc apagado nos
+   textos pequenos do painel): #c2d2e4 dá 9.5:1 sobre o card (#1e293b) e
+   6.7:1 sobre bg-slate-100 escuro (#334155), ainda abaixo do título
+   (#f1f5f9) para manter a hierarquia */
+.dark .text-slate-500 { color: #c2d2e4; }
+.dark .text-slate-400 { color: #c2d2e4; }
+.dark .placeholder-slate-400::placeholder { color: #c2d2e4; }
+.dark .placeholder-slate-300::placeholder { color: #cbd5e1; }
 .dark .hover\:text-slate-800:hover { color: #f1f5f9; }
 .dark .border-slate-100,
 .dark .border-slate-200 { border-color: #334155; }
@@ -132,22 +136,22 @@ input[type='search']::-webkit-search-cancel-button {
 .dark .border-rose-300 { border-color: rgba(244, 63, 94, 0.45); }
 .dark .text-rose-900,
 .dark .text-rose-800,
-.dark .text-rose-700 { color: #fda4af; }
+.dark .text-rose-700 { color: #fdb9c6; }
 .dark .hover\:bg-rose-100:hover { background-color: rgba(244, 63, 94, 0.28); }
-.dark .text-rose-600 { color: #fb7185; }
+.dark .text-rose-600 { color: #fda4af; }
 
 .dark .bg-emerald-50 { background-color: rgba(16, 185, 129, 0.14); }
 .dark .bg-emerald-100 { background-color: rgba(16, 185, 129, 0.22); }
 .dark .border-emerald-200 { border-color: rgba(16, 185, 129, 0.4); }
 .dark .text-emerald-800,
 .dark .text-emerald-700,
-.dark .text-emerald-600 { color: #6ee7b7; }
+.dark .text-emerald-600 { color: #86efc4; }
 .dark .border-emerald-200\/80 { border-color: rgba(16, 185, 129, 0.4); }
 .dark .hover\:bg-emerald-100:hover { background-color: rgba(16, 185, 129, 0.28); }
 .dark .hover\:bg-emerald-200:hover { background-color: rgba(16, 185, 129, 0.36); }
 
 .dark .bg-blue-50 { background-color: rgba(59, 130, 246, 0.15); }
-.dark .text-blue-800 { color: #93c5fd; }
+.dark .text-blue-800 { color: #a8cdfd; }
 
 .dark .bg-amber-50 { background-color: rgba(245, 158, 11, 0.14); }
 .dark .bg-amber-100 { background-color: rgba(245, 158, 11, 0.22); }
@@ -156,11 +160,12 @@ input[type='search']::-webkit-search-cancel-button {
 .dark .border-amber-200,
 .dark .border-amber-200\/80,
 .dark .border-amber-300 { border-color: rgba(245, 158, 11, 0.4); }
-.dark .text-orange-600 { color: #fdba74; }
+.dark .text-orange-600 { color: #fed7aa; }
 .dark .text-amber-900,
 .dark .text-amber-800 { color: #fde68a; }
 .dark .text-amber-700,
-.dark .text-amber-600 { color: #fbbf24; }
+.dark .text-amber-600,
+.dark .text-amber-500 { color: #fcd34d; }
 .dark .hover\:bg-amber-50:hover { background-color: rgba(245, 158, 11, 0.2); }
 .dark .hover\:bg-rose-50:hover { background-color: rgba(244, 63, 94, 0.2); }
 
@@ -176,18 +181,20 @@ input[type='search']::-webkit-search-cancel-button {
 .dark .border-red-200,
 .dark .border-red-300 { border-color: rgba(239, 68, 68, 0.45); }
 .dark .ring-red-200 { --tw-ring-color: rgba(239, 68, 68, 0.45); }
-.dark .text-red-700 { color: #fca5a5; }
-.dark .text-red-600 { color: #f87171; }
+.dark .text-red-700 { color: #fdb4b4; }
+.dark .text-red-600 { color: #fca5a5; }
 
 /* Índigo (selos de pedido/cupom): fundo claro com texto escuro destoava e
    o texto índigo escuro era ilegível sobre os cards escuros */
 .dark .bg-indigo-100 { background-color: rgba(99, 102, 241, 0.22); }
 .dark .text-indigo-800,
-.dark .text-indigo-700 { color: #a5b4fc; }
+.dark .text-indigo-700 { color: #c7d2fe; }
 
 /* Variantes com opacidade e tons que escapavam das regras acima */
-.dark .text-emerald-700\/80 { color: #6ee7b7; }
-.dark .text-rose-500 { color: #fb7185; }
+/* Descrição pequena sob "Recebido" na contabilidade: um degrau acima do
+   título do card, pois texto de 10px precisa de mais contraste p/ ler */
+.dark .text-emerald-700\/80 { color: #a7f3d0; }
+.dark .text-rose-500 { color: #fda4af; }
 .dark .border-rose-100 { border-color: rgba(244, 63, 94, 0.35); }
 
 /* Botões coloridos com texto branco: tons 500/600 claros demais p/ branco
