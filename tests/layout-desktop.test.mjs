@@ -23,7 +23,11 @@ test('desktop: checkout em duas colunas com resumo fixo em lg', () => {
 });
 
 test('regras da loja preservadas no layout novo', () => {
-  assert.match(app, /Frete GRÁTIS até 1 km na entrega agendada/);
-  assert.match(app, /mínimo de R\$ 5,00/);
-  assert.match(app, /Muçumago, João Pessoa\/PB/);
+  // Textos do banner moram em homeDeliveryBanner (normalize.ts), ligados ao
+  // interruptor da agendada; o App só renderiza o resultado.
+  const normalize = readFileSync(new URL('../src/normalize.ts', import.meta.url), 'utf8');
+  assert.match(normalize, /Frete GRÁTIS até 1 km na entrega agendada/);
+  assert.match(normalize, /mínimo de R\$ 5,00/);
+  assert.match(normalize, /Muçumago, João Pessoa\/PB/);
+  assert.match(app, /\{deliveryBanner\.title\}/);
 });

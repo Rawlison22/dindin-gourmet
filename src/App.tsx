@@ -101,6 +101,7 @@ import {
 } from './orderStatus';
 import {
   hashPayload,
+  homeDeliveryBanner,
   newOrderId,
   normalizeCart,
   normalizeOrders,
@@ -620,6 +621,7 @@ export function App() {
   // Interruptor do painel: dono desligou a entrega agendada (ele é quem
   // entrega à noite). Flash e retirada seguem normais.
   const scheduledUnavailable = storeSettings.scheduledDeliveryEnabled === false;
+  const deliveryBanner = homeDeliveryBanner(!scheduledUnavailable);
   const [scheduledDate, setScheduledDate] = useState<string>(() => {
     const { dateStr } = getFortalezaTodayInfo();
     return getAvailableNightSlots(dateStr).length > 0 ? dateStr : addDaysToDateStr(dateStr, 1);
@@ -1925,18 +1927,23 @@ export function App() {
     newStatus: OrderStatus,
     trackingUrl?: string
   ) => {
+    // Falha aqui NUNCA é silenciosa: mostra o erro no painel e relança para
+    // quem chamou (modal de confirmação/pop-up do link) não fechar fingindo
+    // sucesso. Era assim que o cancelamento "confirmava" e nada acontecia.
+    const fail = (message: string): never => {
+      setAdminMessage(message);
+      throw new Error(message);
+    };
     const current = [...allOrders, ...guestOrders].find((o) => o.id === orderId);
     if (!current) {
-      setAdminMessage('Pedido não encontrado na lista. Atualize o painel e tente de novo.');
-      return;
+      return fail('Pedido não encontrado na lista. Atualize o painel e tente de novo.');
     }
     if (current.status === newStatus) return;
     // N7: só transições válidas (nada de Entregue -> Saiu ou não pago -> Entregue).
     if (!isValidTransition(current, newStatus)) {
-      setAdminMessage(
+      fail(
         `Transição inválida: pedido em "${current.status}" não pode ir para "${newStatus}".`
       );
-      return;
     }
     // Entrega flash saindo pra entrega: pop-up obrigatório do link de
     // acompanhamento (Uber/99). Sem link válido, o status não muda — o
@@ -1947,16 +1954,11 @@ export function App() {
       setTrackingLinkDialog({ orderId, mode: 'dispatch' });
       return;
     }
-    if (newStatus === 'Cancelado') {
-      // D4: cancelar pedido pago exige confirmação explícita de reembolso.
-      const paid = isPaidOrder(current);
-      const confirmed = window.confirm(
-        paid
-          ? `Cancelar o pedido PAGO ${orderId} (${formatBRL(current.total)})?\n\nO estoque/cupom voltam, mas o valor já pago precisa ser REEMBOLSADO ao cliente (Pix/cartão não estorna sozinho). O pedido ficará marcado para atenção/reembolso.`
-          : `Cancelar o pedido ${orderId}? Os itens voltam ao estoque.`
-      );
-      if (!confirmed) return;
-    }
+    // Cancelar: a confirmação é o modal do painel (AdminPanel), que já
+    // avisa do reembolso quando o pedido está pago (D4). NÃO pedir um
+    // segundo window.confirm aqui: no navegador do dono ele não aparece e
+    // retorna falso em silêncio — o modal fechava e o pedido continuava
+    // "Aguardando confirmação", sem erro nenhum (2026-12-21).
 
     const prevAll = allOrders;
     const prevGuest = guestOrders;
@@ -1995,14 +1997,15 @@ export function App() {
       }
     } catch (err) {
       // Rollback visual + erro mostrado (nada de catch vazio); push não sai.
+      // Relança: o modal/pop-up que chamou fica aberto com o erro, em vez
+      // de fechar como se tivesse dado certo.
       setAllOrders(prevAll);
       setGuestOrders(prevGuest);
-      setAdminMessage(
+      fail(
         err instanceof Error
           ? `Não foi possível atualizar o pedido: ${err.message}`
           : 'Não foi possível atualizar o pedido. Tente novamente.'
       );
-      return;
     }
     // Push ao cliente só depois da escrita confirmada (N7).
     void sendPushStatusUpdate(orderId, newStatus);
@@ -2401,18 +2404,18 @@ export function App() {
           </div>
         )}
 
-        {/* Banner Promocional Frete 1 km */}
+        {/* Banner Promocional Frete 1 km — segue o interruptor da agendada:
+            desligada, nada de anunciar frete grátis da agendada. */}
         <div className="bg-gradient-to-r from-amber-100 to-orange-100 border border-orange-200 rounded-3xl p-3.5 sm:p-4 lg:p-7 flex items-center justify-between gap-3 lg:gap-8 shadow-sm hover:shadow-md transition-shadow duration-300">
           <div className="min-w-0 flex-1">
             <span className="inline-block bg-orange-500 text-white text-[10px] font-bold uppercase px-2.5 py-0.5 rounded-full mb-1">
-              Entrega agendada · à noite
+              {deliveryBanner.badge}
             </span>
             <h2 className="font-bold text-slate-800 text-xs sm:text-base lg:text-2xl leading-snug break-words">
-              Frete GRÁTIS até 1 km na entrega agendada (Muçumago, João Pessoa/PB)
+              {deliveryBanner.title}
             </h2>
             <p className="text-[11px] sm:text-xs lg:text-base text-slate-600 mt-0.5 lg:mt-1.5 leading-snug">
-              Agendada acima de 1 km: R$ 2,00 por km adicional. Entrega Flash de moto (qualquer
-              hora) sempre cobra: taxa da agendada + R$ 5,00 (mínimo de R$ 5,00).
+              {deliveryBanner.detail}
             </p>
           </div>
           <div
@@ -2868,7 +2871,9 @@ export function App() {
                       <span>Entrega Flash (Moto)</span>
                     </span>
                     <span className="text-[10px] leading-tight opacity-85">
-                      Qualquer hora · a partir de R$ 5,00 (taxa da agendada + R$ 5,00)
+                      {scheduledUnavailable
+                        ? 'Qualquer hora · a partir de R$ 5,00'
+                        : 'Qualquer hora · a partir de R$ 5,00 (taxa da agendada + R$ 5,00)'}
                     </span>
                   </button>
 
@@ -3270,11 +3275,17 @@ export function App() {
                         <p className="pt-1 border-t border-amber-200/80 text-[11px] font-semibold text-amber-900">
                           ⚡ Entrega Flash de moto a qualquer hora.{' '}
                           <span className="font-normal opacity-85">
-                            Na entrega agendada (noite, a partir das 19h) sai{' '}
-                            {shippingQuote.normalFee === 0
-                              ? 'grátis (até 1 km)'
-                              : formatBRL(shippingQuote.normalFee)}
-                            .
+                            {scheduledUnavailable ? (
+                              'A entrega agendada está indisponível no momento.'
+                            ) : (
+                              <>
+                                Na entrega agendada (noite, a partir das 19h) sai{' '}
+                                {shippingQuote.normalFee === 0
+                                  ? 'grátis (até 1 km)'
+                                  : formatBRL(shippingQuote.normalFee)}
+                                .
+                              </>
+                            )}
                           </span>
                         </p>
                       )}
