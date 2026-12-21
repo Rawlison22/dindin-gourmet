@@ -210,7 +210,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     onConfirm: () => void | Promise<void>;
   } | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
-  const askConfirm = (dialog: NonNullable<typeof confirmDialog>) => setConfirmDialog(dialog);
+  const [confirmError, setConfirmError] = useState('');
+  const askConfirm = (dialog: NonNullable<typeof confirmDialog>) => {
+    setConfirmError('');
+    setConfirmDialog(dialog);
+  };
 
   // Custos de produção (coleção privada product_costs — A7). Só o admin lê;
   // sem as regras novas publicadas, costsLoaded fica false e salvar produto
@@ -1423,12 +1427,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   status === 'Cancelado'
                     ? askConfirm({
                         title: 'Cancelar pedido',
-                        body: `Cancelar o pedido ${order.id} de ${order.customer.name}? O estoque volta e, se já foi pago, será preciso reembolsar o cliente.`,
+                        // D4: pedido pago avisa do reembolso já neste modal
+                        // (única confirmação — nada de window.confirm depois).
+                        body: isPaidOrder(order)
+                          ? `Cancelar o pedido PAGO ${order.id} de ${order.customer.name}? O estoque/cupom voltam, mas o valor já pago precisa ser REEMBOLSADO ao cliente (Pix/cartão não estorna sozinho). O pedido ficará marcado para atenção/reembolso.`
+                          : `Cancelar o pedido ${order.id} de ${order.customer.name}? O estoque volta para a loja.`,
                         confirmLabel: 'Cancelar pedido',
                         danger: true,
                         onConfirm: () => onUpdateOrderStatus(order.id, status),
                       })
-                    : void onUpdateOrderStatus(order.id, status)
+                    : // Erro já aparece na mensagem do painel; o catch evita
+                      // rejeição não tratada no console.
+                      void onUpdateOrderStatus(order.id, status).catch(() => {})
                 }
                 className={`px-3 py-2 rounded-full text-xs font-semibold transition-all ${
                   status === 'Cancelado'
@@ -2898,6 +2908,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           >
             <h3 className="font-extrabold text-base text-slate-800">{confirmDialog.title}</h3>
             <p className="text-sm text-slate-600">{confirmDialog.body}</p>
+            {confirmError && (
+              <p
+                role="alert"
+                className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-2xl px-3 py-2"
+              >
+                {confirmError}
+              </p>
+            )}
             <div className="flex gap-2 pt-1">
               <button
                 type="button"
@@ -2913,15 +2931,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 onClick={() => {
                   const dialog = confirmDialog;
                   setConfirmBusy(true);
+                  setConfirmError('');
                   void Promise.resolve()
                     .then(() => dialog.onConfirm())
-                    .catch(() =>
-                      setAdminMessage('Não foi possível concluir a ação. Tente novamente.')
-                    )
-                    .finally(() => {
-                      setConfirmBusy(false);
-                      setConfirmDialog(null);
-                    });
+                    .then(() => setConfirmDialog(null))
+                    .catch((err) => {
+                      // Falhou: o diálogo FICA ABERTO com o erro na tela —
+                      // fechar aqui fingia sucesso (cancelamento silencioso
+                      // de 2026-12-21). Dá pra tentar de novo ou voltar.
+                      const message =
+                        err instanceof Error && err.message
+                          ? err.message
+                          : 'Não foi possível concluir a ação. Tente novamente.';
+                      setConfirmError(message);
+                      setAdminMessage(message);
+                    })
+                    .finally(() => setConfirmBusy(false));
                 }}
                 className={`flex-1 text-white font-bold py-2.5 rounded-full text-sm disabled:opacity-50 ${
                   confirmDialog.danger

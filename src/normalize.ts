@@ -631,3 +631,29 @@ export function normalizeStoreSettings(raw: unknown): StoreSettings {
     updatedAt: Number(d.updatedAt || 0) || undefined,
   };
 }
+
+// Banner da página inicial: com a agendada desligada no painel, ele NÃO
+// pode continuar anunciando frete grátis da agendada (confunde o cliente —
+// o checkout bloqueia, mas a promessa ficava na vitrine). Desligada, o
+// banner avisa a indisponibilidade e empurra flash/retirada; ligada, tudo
+// como sempre (frete grátis até 1 km só na agendada).
+export function homeDeliveryBanner(scheduledDeliveryEnabled: boolean): {
+  badge: string;
+  title: string;
+  detail: string;
+} {
+  if (!scheduledDeliveryEnabled) {
+    return {
+      badge: 'Entrega agendada indisponível no momento',
+      title: 'Hoje sem entrega agendada — peça pela Entrega Flash ou retire no local',
+      detail:
+        'Entrega Flash de moto (qualquer hora) sempre cobra, a partir de R$ 5,00. Retirada no local sem taxa. Fale com a loja para saber quando a agendada volta.',
+    };
+  }
+  return {
+    badge: 'Entrega agendada · à noite',
+    title: 'Frete GRÁTIS até 1 km na entrega agendada (Muçumago, João Pessoa/PB)',
+    detail:
+      'Agendada acima de 1 km: R$ 2,00 por km adicional. Entrega Flash de moto (qualquer hora) sempre cobra: taxa da agendada + R$ 5,00 (mínimo de R$ 5,00).',
+  };
+}
