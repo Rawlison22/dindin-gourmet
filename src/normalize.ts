@@ -12,6 +12,7 @@ import type {
   ProductComponent,
   ProductMedia,
   StockLogEntry,
+  StoreSettings,
 } from './types';
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
@@ -201,6 +202,10 @@ export function normalizeOrder(raw: unknown): Order | null {
     ...(asString(raw.scheduledTime) ? { scheduledTime: asString(raw.scheduledTime) } : {}),
     ...(asTimestamp(raw.flashEstimateMin) ? { flashEstimateMin: Number(raw.flashEstimateMin) } : {}),
     ...(asTimestamp(raw.flashEstimateMax) ? { flashEstimateMax: Number(raw.flashEstimateMax) } : {}),
+    // Link de acompanhamento (só https/http válido entra; resto é descartado).
+    ...(/^https?:\/\/[^\s]+$/i.test(asString(raw.deliveryTrackingUrl).trim())
+      ? { deliveryTrackingUrl: asString(raw.deliveryTrackingUrl).trim().slice(0, 2000) }
+      : {}),
     ...(Number.isFinite(Number(raw.trafficRatio)) && raw.trafficRatio !== undefined
       ? { trafficRatio: Number(raw.trafficRatio) }
       : {}),
@@ -604,4 +609,25 @@ export function parseStockInput(raw: string): number | null {
   if (!/^\d+$/.test(text)) return null;
   const value = Number(text);
   return Number.isSafeInteger(value) && value <= 100000 ? value : null;
+}
+
+// ---------- Configurações da loja (settings/store) ----------
+
+export const DEFAULT_CLOSED_MESSAGE =
+  'Estamos fechados no momento! Voltamos em breve com dindins fresquinhos.';
+
+// Documento ausente/malformado ou campo novo ainda não gravado (regras do
+// Firestore ainda não publicadas, página antiga): loja aberta e entrega
+// agendada DISPONÍVEL, como sempre foi. Só `false` explícito desliga.
+export function normalizeStoreSettings(raw: unknown): StoreSettings {
+  const d = isRecord(raw) ? raw : {};
+  return {
+    open: d.open !== false,
+    closedMessage:
+      typeof d.closedMessage === 'string' && d.closedMessage.trim()
+        ? d.closedMessage.trim()
+        : DEFAULT_CLOSED_MESSAGE,
+    scheduledDeliveryEnabled: d.scheduledDeliveryEnabled !== false,
+    updatedAt: Number(d.updatedAt || 0) || undefined,
+  };
 }

@@ -2,7 +2,6 @@ import {
   collection,
   doc,
   setDoc,
-  updateDoc,
   deleteDoc,
   onSnapshot,
   query,
@@ -24,17 +23,20 @@ export async function createOrderInFirestore(order: Order): Promise<void> {
   await setDoc(doc(db, ORDERS_COLLECTION, order.id), cleanOrder);
 }
 
-export async function updateOrderStatusInFirestore(
+// Mudança de status pelo painel passa pelo servidor (admin autenticado):
+// é lá que a regra "flash só sai pra entrega com link de acompanhamento"
+// é garantida. trackingUrl só é enviado na saída/correção do link da flash.
+export async function updateOrderStatusOnServer(
   orderId: string,
   status: OrderStatus,
-  extra?: Partial<Order>
-): Promise<void> {
-  if (!db) return;
-  const cleanExtra = extra ? JSON.parse(JSON.stringify(extra)) : {};
-  await updateDoc(doc(db, ORDERS_COLLECTION, orderId), {
-    status,
-    ...cleanExtra,
-  });
+  trackingUrl?: string
+): Promise<{ status: OrderStatus; deliveryTrackingUrl?: string }> {
+  const data = await postJson<{ status: OrderStatus; deliveryTrackingUrl?: string }>(
+    '/api/order-status',
+    { orderId, status, ...(trackingUrl !== undefined ? { trackingUrl } : {}) },
+    true
+  );
+  return data;
 }
 
 export async function deleteOrderFromFirestore(orderId: string): Promise<void> {

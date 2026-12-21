@@ -70,6 +70,10 @@ export interface Order {
   scheduledTime?: string;
   flashEstimateMin?: number;
   flashEstimateMax?: number;
+  // Link de acompanhamento da corrida (Uber/99/etc.), só entrega flash:
+  // o admin cola ao marcar "Saiu para Entrega" e o cliente vê o botão
+  // "Acompanhe sua entrega". Pedidos antigos não têm o campo.
+  deliveryTrackingUrl?: string;
   trafficRatio?: number;
   discount?: number;
   couponCode?: string;
@@ -100,6 +104,10 @@ export interface Order {
 export interface StoreSettings {
   open: boolean;
   closedMessage: string;
+  // Interruptor do painel: false = entrega agendada indisponível (o dono,
+  // que faz as entregas agendadas, desligou). Ausente/true = disponível,
+  // que é o comportamento de sempre.
+  scheduledDeliveryEnabled: boolean;
   updatedAt?: number;
 }
 

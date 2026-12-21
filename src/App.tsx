@@ -73,7 +73,7 @@ import {
   type ShippingResult,
 } from './services/shippingService';
 import {
-  updateOrderStatusInFirestore,
+  updateOrderStatusOnServer,
   subscribeAllOrders,
   fetchMyOrdersFromServer,
   placeOrderOnServer,
@@ -121,6 +121,19 @@ import {
 import { fetchStockLogs, mergeStockLogsWithOrders } from './services/stockLogService';
 import { DEFAULT_STORE_SETTINGS, subscribeStoreSettings } from './services/storeSettingsService';
 import { normalizeCouponCode, subscribeCoupons } from './services/couponService';
+import { buildCheckoutPayload } from './services/checkoutPayload';
+import {
+  parseTrackOrderId,
+  requiresTrackingLink,
+  trackingRedirectUrl,
+  trackingUrlForCustomer,
+  validateTrackingUrl,
+} from './services/deliveryTracking';
+import {
+  parseAdminNotificationTarget,
+  parseGuestOrderTarget,
+  type AdminNotificationTarget,
+} from './services/notificationTarget';
 
 const FeedbackModal = lazy(() =>
   import('./components/FeedbackModal').then((m) => ({ default: m.FeedbackModal }))
@@ -278,7 +291,11 @@ export function App() {
   const [hasOrderSession, setHasOrderSession] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const params = new URLSearchParams(window.location.search.replace(/\?/g, '&'));
-    return Boolean(params.get('order_id')) || Boolean(readPendingAttempt()?.placedOrder);
+    return (
+      Boolean(params.get('order_id')) ||
+      Boolean(parseTrackOrderId(window.location.search)) ||
+      Boolean(readPendingAttempt()?.placedOrder)
+    );
   });
 
   // Aba ativa (inicializada a partir da URL caso venha de notificação push ou #admin)
@@ -286,7 +303,7 @@ export function App() {
     if (typeof window === 'undefined') return 'shop';
     if (window.location.hash === '#admin') return 'admin';
     const params = new URLSearchParams(window.location.search.replace(/\?/g, '&'));
-    if (params.get('order_id')) return 'orders';
+    if (params.get('order_id') || parseTrackOrderId(window.location.search)) return 'orders';
     const tabParam = params.get('tab');
     if (tabParam === 'orders' || tabParam === 'admin') return tabParam;
     return 'shop';
@@ -600,6 +617,9 @@ export function App() {
   // Frete, Modalidade (Flash moto / Agendada noite / Retirada), Cupom e Checkout
   const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>('flash');
   const pickupMode = deliveryMode === 'pickup';
+  // Interruptor do painel: dono desligou a entrega agendada (ele é quem
+  // entrega à noite). Flash e retirada seguem normais.
+  const scheduledUnavailable = storeSettings.scheduledDeliveryEnabled === false;
   const [scheduledDate, setScheduledDate] = useState<string>(() => {
     const { dateStr } = getFortalezaTodayInfo();
     return getAvailableNightSlots(dateStr).length > 0 ? dateStr : addDaysToDateStr(dateStr, 1);
@@ -648,6 +668,15 @@ export function App() {
   const [divergenceError, setDivergenceError] = useState<string>('');
   const [pendingConflict, setPendingConflict] = useState<string>('');
   const [cancellingOrderId, setCancellingOrderId] = useState<string>('');
+  // Pop-up obrigatório do link de acompanhamento (entrega flash saindo pra
+  // entrega, ou correção do link já salvo). Sem link válido, não conclui.
+  const [trackingLinkDialog, setTrackingLinkDialog] = useState<{
+    orderId: string;
+    mode: 'dispatch' | 'edit';
+  } | null>(null);
+  const [trackingLinkInput, setTrackingLinkInput] = useState('');
+  const [trackingLinkError, setTrackingLinkError] = useState('');
+  const [savingTrackingLink, setSavingTrackingLink] = useState(false);
   // Token anti-corrida da cotação (A14) + contexto do cupom p/ revalidar.
   const quoteRequestRef = useRef<number>(0);
   const quoteAddressKeyRef = useRef<string>('');
@@ -674,6 +703,37 @@ export function App() {
   // Pedidos do cliente e pedidos globais do admin
   const [guestOrders, setGuestOrders] = useState<Order[]>(() =>
     normalizeOrders(readSavedRaw('dindin_orders', saveAllowed))
+  );
+  // Clique na notificação "saiu pra entrega" (?track=<pedido>): depois de
+  // buscar os pedidos do dono, redireciona UMA vez para o link da corrida.
+  const [pendingTrackOrderId, setPendingTrackOrderId] = useState<string | null>(() =>
+    typeof window === 'undefined' ? null : parseTrackOrderId(window.location.search)
+  );
+  const [myOrdersFetched, setMyOrdersFetched] = useState(false);
+  const trackRedirectDoneRef = useRef(false);
+  // Destino do clique em notificação do admin (pedido/moderação). Fica na
+  // sessão para sobreviver ao login se a sessão do admin tiver caído.
+  const [adminNotificationTarget, setAdminNotificationTarget] =
+    useState<AdminNotificationTarget | null>(() => {
+      if (typeof window === 'undefined') return null;
+      const fromUrl = parseAdminNotificationTarget(window.location.search);
+      if (fromUrl) {
+        try {
+          sessionStorage.setItem('dindin_admin_notification_target', JSON.stringify(fromUrl));
+        } catch {
+          // ignore
+        }
+        return fromUrl;
+      }
+      try {
+        const saved = sessionStorage.getItem('dindin_admin_notification_target');
+        return saved ? (JSON.parse(saved) as AdminNotificationTarget) : null;
+      } catch {
+        return null;
+      }
+    });
+  const [guestOrderTarget, setGuestOrderTarget] = useState<string | null>(() =>
+    typeof window === 'undefined' ? null : parseGuestOrderTarget(window.location.search)
   );
   const [allOrders, setAllOrders] = useState<Order[]>([]);
   const [showGuestFinished, setShowGuestFinished] = useState<boolean>(false);
@@ -917,7 +977,10 @@ export function App() {
     const refresh = () => {
       void fetchMyOrdersFromServer().then((list) => {
         // Resposta vazia/parcial do servidor não apaga o histórico da tela.
-        if (active && list) setGuestOrders((prev) => mergeOrders(list, prev));
+        if (active && list) {
+          setGuestOrders((prev) => mergeOrders(list, prev));
+          setMyOrdersFetched(true);
+        }
       });
     };
     refresh();
@@ -927,6 +990,29 @@ export function App() {
       window.removeEventListener('focus', refresh);
     };
   }, [canFetchMyOrders]);
+
+  // Redirecionamento do clique na notificação: só decide depois da busca
+  // dos pedidos do dono (cookie assinado). Sem link / não-flash / outro
+  // status / pedido de outra pessoa: fica na tela normal, sem redirecionar.
+  // A URL é limpa antes de sair para voltar/atualizar não repetir (sem loop).
+  useEffect(() => {
+    if (!pendingTrackOrderId || !myOrdersFetched || trackRedirectDoneRef.current) return;
+    trackRedirectDoneRef.current = true;
+    const target = trackingRedirectUrl(guestOrders, pendingTrackOrderId);
+    setPendingTrackOrderId(null);
+    window.history.replaceState({}, document.title, window.location.pathname);
+    if (target) window.location.assign(target);
+  }, [pendingTrackOrderId, myOrdersFetched, guestOrders]);
+
+  // Clique em notificação de status: rola até aquele pedido e destaca.
+  useEffect(() => {
+    if (!guestOrderTarget) return;
+    const el = document.getElementById(`guest-order-${guestOrderTarget}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const timer = window.setTimeout(() => setGuestOrderTarget(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [guestOrderTarget, guestOrders, activeTab]);
 
   const hasActiveGuestOrders = guestOrders.some((o) => !isFinalGuestOrder(o));
   useEffect(() => {
@@ -1298,6 +1384,7 @@ export function App() {
   };
 
   const handleSelectDeliveryMode = (mode: DeliveryMode) => {
+    if (mode === 'scheduled' && scheduledUnavailable) return;
     if (mode === deliveryMode) return;
     setDeliveryMode(mode);
     setCepError('');
@@ -1342,6 +1429,19 @@ export function App() {
       setCouponError('Cupom de frete removido porque você selecionou retirada no local.');
     }
   };
+
+  // Se a loja desligar a agendada com ela já selecionada, volta para a
+  // Flash (reaproveitando a cotação do mesmo endereço) e avisa — nunca
+  // conclui como agendada. O servidor também recusa, por segurança.
+  useEffect(() => {
+    if (scheduledUnavailable && deliveryMode === 'scheduled') {
+      handleSelectDeliveryMode('flash');
+      setCheckoutError(
+        'A entrega agendada está indisponível no momento. Escolha a Entrega Flash ou a retirada no local.'
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scheduledUnavailable, deliveryMode]);
 
   // Cálculo de Frete (exige número da casa/apto antes de calcular distância no mapa)
   const handleCalculateCep = async () => {
@@ -1665,6 +1765,12 @@ export function App() {
       return;
     }
 
+    if (deliveryMode === 'scheduled' && scheduledUnavailable) {
+      setCheckoutError(
+        'A entrega agendada está indisponível no momento. Escolha a Entrega Flash ou a retirada no local, ou fale com a loja.'
+      );
+      return;
+    }
     if (deliveryMode === 'scheduled') {
       // Revalida com o relógio atual: slot que passou é recusado (N14).
       const freshSlots = getAvailableNightSlots(scheduledDate);
@@ -1686,50 +1792,24 @@ export function App() {
     }
 
     const displayedTotal = total;
-    const customerData: CustomerProfile = pickupMode
-      ? {
-          ...profile,
-          guestId: '',
-          name: profile.name.trim(),
-          whatsapp: maskWhatsappBR(profile.whatsapp),
-          pickup: true,
-          deliveryMode: 'pickup',
-          street: 'Retirada no local — Cond. Bosque Tropical',
-          neighborhood: 'Muçumago',
-          city: 'João Pessoa - PB',
-          number: 'Retirada',
-          distanceKm: 0,
-        }
-      : {
-          ...profile,
-          guestId: '',
-          name: profile.name.trim(),
-          whatsapp: maskWhatsappBR(profile.whatsapp),
-          cep: maskCep(profile.cep),
-          street: profile.street.trim(),
-          neighborhood: profile.neighborhood.trim(),
-          city: profile.city.trim(),
-          number: profile.number.trim(),
-          pickup: false,
-          deliveryMode,
-          distanceKm: shippingQuote?.distanceKm ?? profile.distanceKm,
-          ...(deliveryMode === 'scheduled' ? { scheduledDate, scheduledTime } : {}),
-        };
-
-    const payloadWithoutId = {
-      pickup: pickupMode,
+    // Payload montado pela função pura compartilhada com os testes de
+    // contrato (src/services/checkoutPayload.ts) — nunca montar à mão aqui.
+    const payloadWithoutId = buildCheckoutPayload({
+      profile,
       deliveryMode,
-      ...(deliveryMode === 'scheduled' ? { scheduledDate, scheduledTime } : {}),
-      customer: customerData,
+      scheduledDate,
+      scheduledTime,
       items: cart.map((i) => ({ productId: i.product.id, quantity: i.quantity })),
-      deliveryFee: pickupMode ? 0 : deliveryFee,
+      deliveryFee,
+      distanceKm: shippingQuote?.distanceKm ?? profile.distanceKm,
       paymentMethod,
       changeFor:
         paymentMethod === 'cash' && changeForValue !== null
           ? formatBRL(changeForValue)
           : undefined,
       couponCode: appliedCoupon?.code,
-    };
+    });
+    const customerData = payloadWithoutId.customer;
 
     // D3: orderId pendente + hash do payload persistidos até concluir.
     // Retry com mesmo payload reusa o ID (replay idempotente no servidor);
@@ -1840,7 +1920,11 @@ export function App() {
     }
   };
 
-  const updateOrderStatus = async (orderId: string, newStatus: OrderStatus) => {
+  const updateOrderStatus = async (
+    orderId: string,
+    newStatus: OrderStatus,
+    trackingUrl?: string
+  ) => {
     const current = [...allOrders, ...guestOrders].find((o) => o.id === orderId);
     if (!current) {
       setAdminMessage('Pedido não encontrado na lista. Atualize o painel e tente de novo.');
@@ -1852,6 +1936,15 @@ export function App() {
       setAdminMessage(
         `Transição inválida: pedido em "${current.status}" não pode ir para "${newStatus}".`
       );
+      return;
+    }
+    // Entrega flash saindo pra entrega: pop-up obrigatório do link de
+    // acompanhamento (Uber/99). Sem link válido, o status não muda — o
+    // servidor confere de novo em /api/order-status.
+    if (requiresTrackingLink(current, newStatus) && trackingUrl === undefined) {
+      setTrackingLinkInput(current.deliveryTrackingUrl || '');
+      setTrackingLinkError('');
+      setTrackingLinkDialog({ orderId, mode: 'dispatch' });
       return;
     }
     if (newStatus === 'Cancelado') {
@@ -1867,9 +1960,13 @@ export function App() {
 
     const prevAll = allOrders;
     const prevGuest = guestOrders;
-    const applyStatus = (status: OrderStatus) => {
-      setAllOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, status } : o)));
-      setGuestOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, status } : o)));
+    const applyStatus = (status: OrderStatus, link?: string) => {
+      const patch = (o: Order): Order =>
+        o.id === orderId
+          ? { ...o, status, ...(link ? { deliveryTrackingUrl: link } : {}) }
+          : o;
+      setAllOrders((prev) => prev.map(patch));
+      setGuestOrders((prev) => prev.map(patch));
     };
 
     try {
@@ -1882,11 +1979,18 @@ export function App() {
             ? 'Pedido pago cancelado. Confira o reembolso pendente no filtro "Precisa de atenção".'
             : 'Pedido cancelado e itens devolvidos ao estoque.'
         );
+      } else if (firebaseReady) {
+        // Status pelo servidor (admin autenticado): garante a regra do link
+        // da flash e as transições válidas mesmo com painel desatualizado.
+        const result = await updateOrderStatusOnServer(orderId, newStatus, trackingUrl);
+        applyStatus(newStatus, result.deliveryTrackingUrl);
+        setAdminMessage(
+          requiresTrackingLink(current, newStatus)
+            ? `Pedido ${orderId}: saiu pra entrega com link de acompanhamento para o cliente.`
+            : `Pedido ${orderId}: status atualizado para "${newStatus}".`
+        );
       } else {
-        applyStatus(newStatus);
-        if (firebaseReady) {
-          await updateOrderStatusInFirestore(orderId, newStatus);
-        }
+        applyStatus(newStatus, trackingUrl);
         setAdminMessage(`Pedido ${orderId}: status atualizado para "${newStatus}".`);
       }
     } catch (err) {
@@ -1902,6 +2006,53 @@ export function App() {
     }
     // Push ao cliente só depois da escrita confirmada (N7).
     void sendPushStatusUpdate(orderId, newStatus);
+  };
+
+  // Corrigir o link de acompanhamento já salvo (colou errado): reabre o
+  // mesmo pop-up, sem mudar o status do pedido.
+  const openEditTrackingLink = (order: Order) => {
+    setTrackingLinkInput(order.deliveryTrackingUrl || '');
+    setTrackingLinkError('');
+    setTrackingLinkDialog({ orderId: order.id, mode: 'edit' });
+  };
+
+  const confirmTrackingLink = async () => {
+    if (!trackingLinkDialog || savingTrackingLink) return;
+    const validated = validateTrackingUrl(trackingLinkInput);
+    if (!validated.ok) {
+      // Erro claro dentro do pop-up, sem fechar nem travar o painel.
+      setTrackingLinkError(validated.error);
+      return;
+    }
+    const { orderId, mode } = trackingLinkDialog;
+    setSavingTrackingLink(true);
+    setTrackingLinkError('');
+    try {
+      if (mode === 'dispatch') {
+        await updateOrderStatus(orderId, 'Saiu para Entrega', validated.url);
+      } else if (firebaseReady) {
+        const result = await updateOrderStatusOnServer(
+          orderId,
+          'Saiu para Entrega',
+          validated.url
+        );
+        const patch = (o: Order): Order =>
+          o.id === orderId
+            ? { ...o, deliveryTrackingUrl: result.deliveryTrackingUrl || validated.url }
+            : o;
+        setAllOrders((prev) => prev.map(patch));
+        setGuestOrders((prev) => prev.map(patch));
+        setAdminMessage(`Link de acompanhamento do pedido ${orderId} atualizado.`);
+      }
+      setTrackingLinkDialog(null);
+      setTrackingLinkInput('');
+    } catch (err) {
+      setTrackingLinkError(
+        err instanceof Error ? err.message : 'Não foi possível salvar o link. Tente novamente.'
+      );
+    } finally {
+      setSavingTrackingLink(false);
+    }
   };
 
   useEffect(() => {
@@ -2723,12 +2874,15 @@ export function App() {
 
                   <button
                     type="button"
-                    disabled={loadingCep}
+                    disabled={loadingCep || scheduledUnavailable}
+                    aria-disabled={scheduledUnavailable}
                     onClick={() => handleSelectDeliveryMode('scheduled')}
                     className={`py-2.5 px-3 rounded-2xl border text-left transition-all flex sm:flex-col items-center sm:items-start justify-between gap-1 ${
-                      deliveryMode === 'scheduled'
-                        ? 'border-rose-500 bg-rose-50 text-rose-800 shadow-xs'
-                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                      scheduledUnavailable
+                        ? 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed opacity-70'
+                        : deliveryMode === 'scheduled'
+                          ? 'border-rose-500 bg-rose-50 text-rose-800 shadow-xs'
+                          : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
                     }`}
                   >
                     <span className="flex items-center gap-1.5 text-xs font-extrabold">
@@ -2736,7 +2890,9 @@ export function App() {
                       <span>Entrega Agendada</span>
                     </span>
                     <span className="text-[10px] leading-tight opacity-85">
-                      Noite a partir das 19h · grátis até 1 km, depois R$ 2,00/km
+                      {scheduledUnavailable
+                        ? 'Entrega agendada indisponível no momento. Fale com a loja.'
+                        : 'Noite a partir das 19h · grátis até 1 km, depois R$ 2,00/km'}
                     </span>
                   </button>
 
@@ -3000,15 +3156,18 @@ export function App() {
 
                     <div className="flex gap-2">
                       <label htmlFor="checkout-complement" className="sr-only">
-                        Ponto de referência ou bloco (opcional)
+                        Complemento do endereço (opcional)
                       </label>
                       <input
                         id="checkout-complement"
                         type="text"
-                        autoComplete="off"
-                        placeholder="Ponto de referência / Bloco (opcional)"
-                        value={profile.complement}
-                        onChange={(e) => setProfile({ ...profile, complement: e.target.value })}
+                        autoComplete="address-line2"
+                        maxLength={80}
+                        placeholder="Complemento (opcional) — apto, bloco, ponto de referência"
+                        value={profile.complement || ''}
+                        onChange={(e) =>
+                          setProfile((prev) => ({ ...prev, complement: e.target.value }))
+                        }
                         className="flex-1 min-w-0 bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5 text-xs focus:outline-none focus:border-rose-400"
                       />
                       <button
@@ -3512,7 +3671,12 @@ export function App() {
             return (
               <div
                 key={order.id}
-                className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-4"
+                id={`guest-order-${order.id}`}
+                className={`bg-white rounded-3xl p-4 shadow-sm border space-y-4 ${
+                  guestOrderTarget === order.id
+                    ? 'border-amber-400 ring-2 ring-amber-300'
+                    : 'border-slate-100'
+                }`}
               >
                 <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                   <div>
@@ -3634,6 +3798,19 @@ export function App() {
                       );
                     })}
                   </div>
+                )}
+
+                {/* Acompanhamento da corrida (só flash a caminho, com link) */}
+                {trackingUrlForCustomer(order) && (
+                  <a
+                    href={trackingUrlForCustomer(order) || undefined}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center justify-center gap-1.5 w-full bg-amber-500 hover:bg-amber-600 text-white font-bold text-sm py-3 rounded-full transition-colors"
+                  >
+                    <span>🛵 Acompanhe sua entrega</span>
+                    <ExternalLink className="w-4 h-4" />
+                  </a>
                 )}
 
                 {/* Itens do Pedido */}
@@ -3823,6 +4000,16 @@ export function App() {
           onEnableAdminPush={() => void handleEnablePush('admin')}
           onShowIosInstallHelp={() => setShowIosInstallHelp(true)}
           onUpdateOrderStatus={updateOrderStatus}
+          onEditDeliveryTrackingLink={openEditTrackingLink}
+          notificationTarget={adminNotificationTarget}
+          onNotificationTargetHandled={() => {
+            setAdminNotificationTarget(null);
+            try {
+              sessionStorage.removeItem('dindin_admin_notification_target');
+            } catch {
+              // ignore
+            }
+          }}
           onExitAdmin={exitAdmin}
           adminMessage={adminMessage}
           setAdminMessage={setAdminMessage}
@@ -3838,6 +4025,90 @@ export function App() {
     </button>
   </div>
       </main >
+
+    {/* Pop-up obrigatório: link de acompanhamento da entrega flash */}
+  {
+    trackingLinkDialog && (
+      <div
+        className="fixed inset-0 z-50 bg-slate-900/60 flex items-end sm:items-center justify-center p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Link de acompanhamento da entrega"
+        onClick={() => {
+          if (!savingTrackingLink) setTrackingLinkDialog(null);
+        }}
+      >
+        <div
+          className="bg-white rounded-3xl p-5 w-full max-w-sm space-y-3 shadow-xl"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <h3 className="font-extrabold text-base text-slate-800">
+            {trackingLinkDialog.mode === 'dispatch'
+              ? 'Saiu pra entrega — cole o link da corrida'
+              : 'Corrigir link de acompanhamento'}
+          </h3>
+          <p className="text-sm text-slate-600">
+            {trackingLinkDialog.mode === 'dispatch'
+              ? `Pedido ${trackingLinkDialog.orderId} (entrega flash): cole o link de acompanhamento da viagem da Uber, 99 ou outro serviço. O cliente recebe o botão "Acompanhe sua entrega" com esse link.`
+              : `Pedido ${trackingLinkDialog.orderId}: cole o link correto de acompanhamento da viagem. O cliente passa a ver o link novo.`}
+          </p>
+          <label htmlFor="tracking-link-input" className="sr-only">
+            Link de acompanhamento da viagem
+          </label>
+          <input
+            id="tracking-link-input"
+            type="url"
+            inputMode="url"
+            autoComplete="off"
+            autoFocus
+            placeholder="https://… link da Uber/99"
+            value={trackingLinkInput}
+            aria-invalid={Boolean(trackingLinkError)}
+            onChange={(e) => {
+              setTrackingLinkInput(e.target.value);
+              setTrackingLinkError('');
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                void confirmTrackingLink();
+              }
+            }}
+            className={`w-full bg-slate-50 border rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-rose-400 ${
+              trackingLinkError ? 'border-rose-400' : 'border-slate-200'
+            }`}
+          />
+          {trackingLinkError && (
+            <p role="alert" className="text-xs text-rose-600 font-semibold">
+              {trackingLinkError}
+            </p>
+          )}
+          <div className="flex gap-2 pt-1">
+            <button
+              type="button"
+              disabled={savingTrackingLink}
+              onClick={() => setTrackingLinkDialog(null)}
+              className="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold py-2.5 rounded-full text-sm disabled:opacity-50"
+            >
+              Voltar
+            </button>
+            <button
+              type="button"
+              disabled={savingTrackingLink}
+              onClick={() => void confirmTrackingLink()}
+              className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 rounded-full text-sm disabled:opacity-50"
+            >
+              {savingTrackingLink
+                ? 'Salvando...'
+                : trackingLinkDialog.mode === 'dispatch'
+                  ? 'Salvar e marcar saiu'
+                  : 'Salvar link'}
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
 
     {/* Modal de detalhes do produto */ }
   {
