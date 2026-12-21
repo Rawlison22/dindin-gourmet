@@ -665,6 +665,7 @@ export default async function handler(req, res) {
           ].join('\n'),
         }).catch((err) => console.error('POST /api/feedback review email erro:', err)),
         sendAdminReviewPush({
+          id: txRes.review.id,
           orderId,
           name,
           rating,

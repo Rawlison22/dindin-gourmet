@@ -128,7 +128,8 @@ service cloud.firestore {
       let d = request.resource.data;
       return changed.hasOnly([
           'status', 'deliveredAt', 'statusUpdatedAt', 'needsAdminAttention',
-          'attentionReason', 'refundPending', 'refund_pending', 'adminNote'
+          'attentionReason', 'refundPending', 'refund_pending', 'adminNote',
+          'deliveryTrackingUrl'
         ])
         && validStatus(d.status)
         && (!('deliveredAt' in d) || d.deliveredAt is number)
@@ -139,14 +140,22 @@ service cloud.firestore {
         && (!('refundPending' in d) || d.refundPending is bool)
         && (!('refund_pending' in d) || d.refund_pending is bool)
         && (!('adminNote' in d)
-            || (d.adminNote is string && d.adminNote.size() <= 500));
+            || (d.adminNote is string && d.adminNote.size() <= 500))
+        // Link de acompanhamento da flash (o fluxo normal grava pelo
+        // servidor /api/order-status; aqui é só defesa da escrita direta).
+        && (!('deliveryTrackingUrl' in d)
+            || (d.deliveryTrackingUrl is string
+                && d.deliveryTrackingUrl.size() <= 2000
+                && d.deliveryTrackingUrl.matches('https?://[^\\s]+')));
     }
 
     function validSettings(d) {
-      return d.keys().hasOnly(['open', 'closedMessage', 'updatedAt'])
+      return d.keys().hasOnly(['open', 'closedMessage', 'updatedAt', 'scheduledDeliveryEnabled'])
         && d.open is bool
         && d.closedMessage is string && d.closedMessage.size() <= 500
-        && (!('updatedAt' in d) || d.updatedAt is number);
+        && (!('updatedAt' in d) || d.updatedAt is number)
+        // Interruptor da entrega agendada: ausente = disponível (padrão).
+        && (!('scheduledDeliveryEnabled' in d) || d.scheduledDeliveryEnabled is bool);
     }
 
     function validCoupon(d) {

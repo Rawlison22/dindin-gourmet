@@ -42,7 +42,10 @@ import {
 } from '../services/productService';
 import { checkLowStockPush, isPushSupported, sendProductHighlightPush, sendRestockPush } from '../services/pushService';
 import { recordManualStockLog, recordManualStockLogResult } from '../services/stockLogService';
-import { saveStoreSettings } from '../services/storeSettingsService';
+import {
+  saveScheduledDeliveryEnabled,
+  saveStoreSettings,
+} from '../services/storeSettingsService';
 import { isCombo, unitsAvailable } from '../stock';
 import type {
   Coupon,
@@ -152,6 +155,15 @@ interface AdminPanelProps {
   onEnableAdminPush: () => void;
   onShowIosInstallHelp: () => void;
   onUpdateOrderStatus: (orderId: string, newStatus: OrderStatus) => Promise<void>;
+  onEditDeliveryTrackingLink: (order: Order) => void;
+  // Destino do clique numa notificação (pedido ou item de moderação),
+  // preservado pelo App mesmo se o login tiver caído.
+  notificationTarget?: {
+    orderId?: string;
+    section?: 'reviews' | 'feedbacks';
+    itemId?: string;
+  } | null;
+  onNotificationTargetHandled?: () => void;
   onExitAdmin: () => Promise<void>;
   adminMessage: string;
   setAdminMessage: (msg: string) => void;
@@ -176,6 +188,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   onEnableAdminPush,
   onShowIosInstallHelp,
   onUpdateOrderStatus,
+  onEditDeliveryTrackingLink,
+  notificationTarget = null,
+  onNotificationTargetHandled,
   onExitAdmin,
   adminMessage,
   setAdminMessage,
@@ -450,6 +465,74 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setSavingStoreStatus(false);
     }
   };
+
+  // Interruptor da entrega agendada (noites em que o Luan não entrega):
+  // desligada = checkout mostra indisponível e o servidor recusa pedidos
+  // agendados novos. Flash e retirada não mudam.
+  const [savingScheduledToggle, setSavingScheduledToggle] = useState(false);
+  const scheduledEnabled = storeSettings.scheduledDeliveryEnabled !== false;
+  const handleToggleScheduled = async (nextEnabled: boolean) => {
+    setSavingScheduledToggle(true);
+    setAdminMessage('Salvando entrega agendada...');
+    try {
+      await saveScheduledDeliveryEnabled(nextEnabled, storeSettings);
+      setAdminMessage(
+        nextEnabled
+          ? 'Entrega agendada LIGADA: clientes já podem pedir agendado de novo.'
+          : 'Entrega agendada DESLIGADA: o site mostra indisponível e não aceita pedido agendado novo. Flash e retirada seguem normais.'
+      );
+    } catch {
+      setAdminMessage(
+        'Não foi possível salvar a entrega agendada. Se as regras novas do Firebase (firestore.rules) ainda não foram publicadas, publique e tente de novo — por enquanto a agendada continua como está.'
+      );
+    } finally {
+      setSavingScheduledToggle(false);
+    }
+  };
+
+  // Destino do clique em notificação: abre a seção certa, rola até o
+  // pedido/item e destaca. Espera os dados chegarem (pedidos/moderação).
+  const [highlightedTargetId, setHighlightedTargetId] = useState<string>('');
+  const targetHandledRef = useRef<string>('');
+  useEffect(() => {
+    if (!notificationTarget) return;
+    const key = JSON.stringify(notificationTarget);
+    if (targetHandledRef.current === key) return;
+    if (notificationTarget.orderId) {
+      const order = ordersToShowInAdmin.find((o) => o.id === notificationTarget.orderId);
+      if (!order) return; // pedidos ainda carregando
+      setAdminSection('orders');
+      setOrderFilter('active');
+      if (isFinalStatus(order.status) && !order.needsAdminAttention && !order.refundPending) {
+        setShowAdminFinished(true);
+      }
+    } else if (notificationTarget.section) {
+      setAdminSection('moderation');
+      setModerationKind(notificationTarget.section);
+      if (notificationTarget.itemId && moderationLoading) return;
+    } else {
+      return;
+    }
+    targetHandledRef.current = key;
+    const elementId = notificationTarget.orderId
+      ? `admin-order-${notificationTarget.orderId}`
+      : notificationTarget.itemId
+        ? `admin-moderation-${notificationTarget.itemId}`
+        : 'admin-moderation-section';
+    setHighlightedTargetId(elementId);
+    const timer = window.setTimeout(() => {
+      document
+        .getElementById(elementId)
+        ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      onNotificationTargetHandled?.();
+    }, 350);
+    const clear = window.setTimeout(() => setHighlightedTargetId(''), 6000);
+    return () => {
+      window.clearTimeout(timer);
+      window.clearTimeout(clear);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [notificationTarget, ordersToShowInAdmin, moderationLoading, moderationItems]);
 
   // Produtos e estoque
   const [productDraft, setProductDraft] = useState<ProductDraft | null>(null);
@@ -1194,10 +1277,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     return (
       <div
         key={order.id}
+        id={`admin-order-${order.id}`}
         className={`bg-white rounded-3xl p-4 shadow-sm border space-y-3 ${
-          order.needsAdminAttention || order.refundPending
-            ? 'border-red-300 ring-1 ring-red-200'
-            : 'border-slate-200'
+          highlightedTargetId === `admin-order-${order.id}`
+            ? 'border-amber-400 ring-2 ring-amber-300'
+            : order.needsAdminAttention || order.refundPending
+              ? 'border-red-300 ring-1 ring-red-200'
+              : 'border-slate-200'
         }`}
       >
         <div className="flex justify-between items-start gap-2">
@@ -1247,8 +1333,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               )}
             </p>
             <p className="text-xs text-slate-600 mt-1">
-              📍 {order.customer.street}, {order.customer.number} ({order.customer.neighborhood}) —{' '}
-              <strong>{order.customer.distanceKm} km</strong>
+              📍 {order.customer.street}, {order.customer.number}
+              {order.customer.complement ? ` — ${order.customer.complement}` : ''} (
+              {order.customer.neighborhood}) — <strong>{order.customer.distanceKm} km</strong>
             </p>
             <p className="text-xs text-slate-600 mt-1 flex flex-wrap items-center gap-1.5">
               {order.deliveryMode === 'pickup' || order.customer.number === 'Retirada' ? (
@@ -1273,6 +1360,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </span>
               )}
             </p>
+            {order.deliveryMode === 'flash' &&
+              order.status === 'Saiu para Entrega' &&
+              order.deliveryTrackingUrl && (
+                <p className="text-xs text-slate-600 mt-1 flex flex-wrap items-center gap-1.5">
+                  <a
+                    href={order.deliveryTrackingUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 bg-amber-100 text-amber-800 font-bold px-2 py-0.5 rounded-full text-[11px] hover:opacity-90"
+                  >
+                    🛵 Link de acompanhamento do cliente
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => onEditDeliveryTrackingLink(order)}
+                    className="inline-flex items-center gap-1 bg-slate-100 text-slate-700 font-bold px-2 py-0.5 rounded-full text-[11px] hover:bg-slate-200"
+                  >
+                    Corrigir link
+                  </button>
+                </p>
+              )}
             <p className="text-xs text-slate-500 mt-1">
               Pagamento: <strong>{paymentLabel(order.paymentMethod)}</strong>
               {order.changeFor ? ` (Troco p/ ${order.changeFor})` : ''}
@@ -1464,6 +1572,44 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   : 'Abrir loja agora'}
             </button>
           </div>
+          {/* Interruptor da entrega agendada (noite) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2">
+            <span className="text-xs font-bold flex items-center gap-1.5">
+              <span
+                className={`w-2.5 h-2.5 rounded-full ${
+                  scheduledEnabled ? 'bg-emerald-400' : 'bg-rose-400'
+                }`}
+              />
+              {scheduledEnabled
+                ? 'Entrega agendada DISPONÍVEL (noite)'
+                : 'Entrega agendada INDISPONÍVEL (desligada por você)'}
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={scheduledEnabled}
+              aria-label="Entrega agendada disponível"
+              disabled={savingScheduledToggle}
+              onClick={() => void handleToggleScheduled(!scheduledEnabled)}
+              className={`px-3 py-1 rounded-full text-xs font-bold transition-all disabled:opacity-50 ${
+                scheduledEnabled
+                  ? 'bg-rose-500 hover:bg-rose-600 text-white'
+                  : 'bg-emerald-500 hover:bg-emerald-600 text-white'
+              }`}
+            >
+              {savingScheduledToggle
+                ? 'Salvando...'
+                : scheduledEnabled
+                  ? 'Desligar entrega agendada'
+                  : 'Ligar entrega agendada'}
+            </button>
+          </div>
+          {!scheduledEnabled && (
+            <p className="text-[11px] text-slate-200">
+              No site, o botão "Entrega Agendada" aparece indisponível e nenhum pedido agendado
+              novo é aceito. Entrega flash e retirada continuam normais.
+            </p>
+          )}
           {!storeSettings.open && (
             <div className="flex gap-2">
               <input
@@ -1719,7 +1865,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       )}
 
       {adminSection === 'moderation' && (
-        <div className="space-y-3 animate-tab-enter">
+        <div id="admin-moderation-section" className="space-y-3 animate-tab-enter">
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -1764,7 +1910,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             moderationItems.map((item) => (
               <div
                 key={item.id}
-                className="bg-white rounded-3xl p-3.5 shadow-sm border border-slate-100 space-y-2"
+                id={`admin-moderation-${item.id}`}
+                className={`bg-white rounded-3xl p-3.5 shadow-sm border space-y-2 ${
+                  highlightedTargetId === `admin-moderation-${item.id}`
+                    ? 'border-amber-400 ring-2 ring-amber-300'
+                    : 'border-slate-100'
+                }`}
               >
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-bold text-sm text-slate-800">{item.name}</span>

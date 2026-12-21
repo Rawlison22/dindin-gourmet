@@ -256,7 +256,7 @@ export async function notifyAdminAttention(deps, order, { sendAdminPush } = {}) 
     const res = await sendAdminPush({
       title,
       body,
-      url: '/?tab=admin',
+      url: `/?tab=admin&adminOrder=${encodeURIComponent(order.id)}`,
       tag: `admin-attention-${order.id}-${safeReason}`,
     }).catch(() => ({ ok: false }));
     if (res?.ok) sent.push('attention_push');

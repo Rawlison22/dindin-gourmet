@@ -199,6 +199,14 @@ function sanitizeOrderForOwner(data, docId) {
     changeFor: clean(o.changeFor, 40) || undefined,
     // Link de pagamento do próprio pedido (retomar pagamento aguardando)
     checkoutUrl: clean(o.checkoutUrl, 2000) || undefined,
+    // Link de acompanhamento da corrida: só para o DONO do pedido (esta
+    // função só é chamada com o cookie assinado dele), só entrega flash e
+    // só enquanto está a caminho. Outros clientes nunca veem.
+    ...((o.deliveryMode === 'flash' || c.deliveryMode === 'flash') &&
+    o.status === 'Saiu para Entrega' &&
+    /^https?:\/\/[^\s]+$/i.test(clean(o.deliveryTrackingUrl, 2000))
+      ? { deliveryTrackingUrl: clean(o.deliveryTrackingUrl, 2000) }
+      : {}),
     expiresAt: num(o.expiresAt),
   };
 }

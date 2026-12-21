@@ -704,6 +704,20 @@ export async function placeOrder(db, raw, { now = Date.now() } = {}) {
       const msg = str(storeSnap.data()?.closedMessage, 240) || 'A loja está fechada no momento para novos pedidos.';
       throw new OrderError(msg, 'store_closed');
     }
+    // Interruptor do painel: entrega agendada desligada pelo dono (ele faz
+    // as entregas agendadas). Campo ausente = disponível, como sempre.
+    // Recusa ANTES de qualquer baixa de estoque/cupom, com mensagem clara;
+    // flash e retirada seguem normais.
+    if (
+      input.deliveryMode === 'scheduled' &&
+      storeSnap.exists &&
+      storeSnap.data()?.scheduledDeliveryEnabled === false
+    ) {
+      throw new OrderError(
+        'A entrega agendada está indisponível no momento. Escolha a Entrega Flash ou a retirada no local, ou fale com a loja.',
+        'scheduled_unavailable'
+      );
+    }
 
     const couponSnap = couponRef ? await tx.get(couponRef) : null;
     if (couponRef && !couponSnap?.exists) {
@@ -1461,5 +1475,125 @@ export async function deleteCouponGuarded(db, codeRaw) {
     for (const usage of usagesSnap.docs) tx.delete(usage.ref);
     tx.delete(ref);
     return { ok: true, code };
+  });
+}
+
+// ---------- Status do pedido pelo admin + link de acompanhamento ----------
+// Espelho da máquina de estados do front (src/orderStatus.ts, N7): o servidor
+// confere de novo, então painel antigo/adulterado não pula etapa nem marca
+// entregue sem pagamento. Cancelamento NÃO passa por aqui (é o
+// /api/cancel-order, que devolve estoque/cupom e marca reembolso).
+export const TRACKING_LINK_REQUIRED_MESSAGE =
+  'Cole o link de acompanhamento da viagem (Uber, 99 ou outro serviço) para marcar como "Saiu pra entrega".';
+export const TRACKING_LINK_INVALID_MESSAGE =
+  'Link inválido: cole o endereço completo de acompanhamento, começando com https:// (ex.: link da Uber ou da 99).';
+
+// Mesmo critério do front (src/services/deliveryTracking.ts): URL http/https
+// completa, sem espaços nem credenciais embutidas.
+export function validateTrackingUrl(raw) {
+  const text = typeof raw === 'string' ? raw.trim() : '';
+  if (!text) return { ok: false, error: TRACKING_LINK_REQUIRED_MESSAGE };
+  if (text.length > 2000 || /\s/.test(text)) {
+    return { ok: false, error: TRACKING_LINK_INVALID_MESSAGE };
+  }
+  let parsed;
+  try {
+    parsed = new URL(text);
+  } catch {
+    return { ok: false, error: TRACKING_LINK_INVALID_MESSAGE };
+  }
+  if (
+    (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+    !parsed.hostname.includes('.') ||
+    parsed.username ||
+    parsed.password
+  ) {
+    return { ok: false, error: TRACKING_LINK_INVALID_MESSAGE };
+  }
+  return { ok: true, url: parsed.toString() };
+}
+
+const orderDeliveryMode = (o) =>
+  o?.deliveryMode === 'scheduled' || o?.deliveryMode === 'pickup' || o?.deliveryMode === 'flash'
+    ? o.deliveryMode
+    : o?.customer?.deliveryMode === 'scheduled' || o?.customer?.deliveryMode === 'pickup'
+      ? o.customer.deliveryMode
+      : o?.customer?.pickup === true || o?.customer?.number === 'Retirada'
+        ? 'pickup'
+        : 'flash';
+
+export function allowedAdminNextStatuses(order) {
+  const pickup = orderDeliveryMode(order) === 'pickup';
+  switch (order?.status) {
+    case 'Aguardando Pagamento': {
+      const canConfirm =
+        order.paymentMethod === 'cash' || order.cashConfirmationPending || order.paidVerified;
+      return canConfirm ? ['Pedido Recebido', 'Cancelado'] : ['Cancelado'];
+    }
+    case 'Pedido Recebido':
+      return pickup ? ['Pronto para Retirada', 'Cancelado'] : ['Separado para Entrega', 'Cancelado'];
+    case 'Separado para Entrega':
+      return pickup ? ['Pronto para Retirada', 'Cancelado'] : ['Saiu para Entrega', 'Cancelado'];
+    case 'Saiu para Entrega':
+      return ['Entregue', 'Cancelado'];
+    case 'Pronto para Retirada':
+      return ['Entregue', 'Cancelado'];
+    default:
+      return [];
+  }
+}
+
+// Atualiza o status (admin já autenticado por quem chama). Entrega FLASH
+// saindo pra entrega exige link de acompanhamento válido: sem link (nem
+// colado agora nem já salvo no pedido) o status NÃO muda. Com o pedido já
+// em "Saiu para Entrega", a mesma chamada com link novo só corrige o link.
+// Agendada/retirada nunca pedem nem gravam link.
+export async function updateOrderStatusAdmin(db, orderId, nextStatus, { trackingUrl, now = Date.now() } = {}) {
+  const ref = db.collection('orders').doc(orderId);
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new OrderError('Pedido não encontrado.', 'not_found');
+    const order = snap.data() || {};
+    const mode = orderDeliveryMode(order);
+    const isFlash = mode === 'flash';
+
+    // Correção do link com o pedido já a caminho: status não muda.
+    if (nextStatus === order.status) {
+      if (nextStatus === 'Saiu para Entrega' && isFlash && trackingUrl !== undefined) {
+        const validated = validateTrackingUrl(trackingUrl);
+        if (!validated.ok) throw new OrderError(validated.error, 'invalid_tracking_url');
+        tx.update(ref, { deliveryTrackingUrl: validated.url, statusUpdatedAt: now });
+        return { ok: true, status: nextStatus, deliveryTrackingUrl: validated.url };
+      }
+      return { ok: true, status: nextStatus, deliveryTrackingUrl: order.deliveryTrackingUrl || undefined };
+    }
+
+    if (nextStatus === 'Cancelado') {
+      throw new OrderError('Use o cancelamento do pedido para devolver os itens ao estoque.', 'use_cancel');
+    }
+    if (!allowedAdminNextStatuses(order).includes(nextStatus)) {
+      throw new OrderError(
+        `Transição inválida: pedido em "${order.status}" não pode ir para "${nextStatus}".`,
+        'invalid_transition'
+      );
+    }
+
+    const patch = { status: nextStatus, statusUpdatedAt: now };
+    if (nextStatus === 'Saiu para Entrega' && isFlash) {
+      const candidate =
+        trackingUrl !== undefined && String(trackingUrl).trim()
+          ? trackingUrl
+          : order.deliveryTrackingUrl;
+      const validated = validateTrackingUrl(candidate);
+      if (!validated.ok) throw new OrderError(validated.error, 'invalid_tracking_url');
+      patch.deliveryTrackingUrl = validated.url;
+    }
+    if (nextStatus === 'Entregue') patch.deliveredAt = now;
+    tx.update(ref, patch);
+    return {
+      ok: true,
+      status: nextStatus,
+      deliveryTrackingUrl: patch.deliveryTrackingUrl || order.deliveryTrackingUrl || undefined,
+    };
   });
 }

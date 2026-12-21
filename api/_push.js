@@ -203,6 +203,62 @@ const STATUS_COPY = {
   },
 };
 
+// URL de clique da notificação de status. Na entrega flash que saiu pra
+// entrega COM link de acompanhamento salvo, abre o site já pedindo o
+// redirecionamento (?track=<pedido>): o site, autenticado como o dono,
+// busca o pedido e redireciona para a corrida (Uber/99). O link em si
+// NUNCA vai no payload do push. Sem link / agendada / retirada / outro
+// status: abre a tela normal de pedidos, sem redirecionar.
+// Destino de clique de cada notificação: direto ao assunto dela.
+// Admin: pedido específico no painel / item de moderação.
+// Cliente: pedido específico, produto específico ou avaliação do pedido.
+export function adminOrderPushUrl(orderId) {
+  return orderId
+    ? `/?tab=admin&adminOrder=${encodeURIComponent(orderId)}`
+    : '/?tab=admin';
+}
+export function adminModerationPushUrl(kind, itemId) {
+  const section = kind === 'feedbacks' ? 'feedbacks' : 'reviews';
+  return itemId
+    ? `/?tab=admin&adminSection=${section}&adminItem=${encodeURIComponent(itemId)}`
+    : `/?tab=admin&adminSection=${section}`;
+}
+export function productPushUrl(productId) {
+  return productId ? `/?produto=${encodeURIComponent(productId)}` : '/';
+}
+export function reviewReminderPushUrl(orderId) {
+  return orderId
+    ? `/?reviews=1&orderId=${encodeURIComponent(orderId)}`
+    : '/?reviews=1';
+}
+
+// Resolve o id do produto pelo nome exato (notificações antigas só trazem
+// o nome). Sem correspondência, cai no cardápio (tela mais próxima).
+async function findProductIdByName(db, name) {
+  const clean = String(name || '').trim();
+  if (!clean) return '';
+  try {
+    const snap = await db.collection('products').where('name', '==', clean).limit(1).get();
+    return snap.empty ? '' : snap.docs[0].id;
+  } catch {
+    return '';
+  }
+}
+
+export function orderStatusPushUrl(order, status) {
+  const mode = order?.deliveryMode || order?.customer?.deliveryMode;
+  const link = typeof order?.deliveryTrackingUrl === 'string' ? order.deliveryTrackingUrl.trim() : '';
+  if (
+    status === 'Saiu para Entrega' &&
+    mode === 'flash' &&
+    /^https?:\/\/[^\s]+$/i.test(link) &&
+    order?.id
+  ) {
+    return `/?tab=orders&track=${encodeURIComponent(order.id)}`;
+  }
+  return order?.id ? `/?tab=orders&order=${encodeURIComponent(order.id)}` : '/?tab=orders';
+}
+
 export async function sendOrderStatusPush(orderId, status) {
   if (!ensureVapid()) return { ok: false, reason: 'vapid_nao_configurado' };
 
@@ -225,10 +281,14 @@ export async function sendOrderStatusPush(orderId, status) {
 
   if (subsSnap.empty) return { ok: true, sent: 0 };
 
+  const pushUrl = orderStatusPushUrl({ ...order, id: orderId }, status);
   const sent = await deliverPushToDocs(subsSnap.docs, {
     title: copy.title,
-    body: copy.body(orderId),
-    url: '/?tab=orders',
+    body:
+      pushUrl.includes('track=')
+        ? `O entregador já está a caminho com seu pedido ${orderId}! Toque para acompanhar a entrega.`
+        : copy.body(orderId),
+    url: pushUrl,
     tag: `order-${orderId}`,
   });
 
@@ -318,7 +378,7 @@ export async function sendAdminNewOrderPush(order, { event = 'created' } = {}) {
   return sendAdminPush({
     title,
     body,
-    url: '/?tab=admin',
+    url: adminOrderPushUrl(order.id),
     tag: `admin-order-${order.id}-${event}`,
     // Pagamento confirmado tem canal próprio (não bloqueia atrás de spam);
     // pedido criado usa o canal de pedidos.
@@ -347,13 +407,13 @@ export async function sendAdminFeedbackPush({
   return sendAdminPush({
     title,
     body,
-    url: '/?tab=admin',
+    url: adminModerationPushUrl('feedbacks', id),
     tag: `admin-feedback-${id || 'novo'}${vote ? '-vote' : ''}`,
     quotaChannel: 'feedback',
   });
 }
 
-export async function sendAdminReviewPush({ orderId, name, rating, comment, items = [] }) {
+export async function sendAdminReviewPush({ id, orderId, name, rating, comment, items = [] }) {
   const author = name || 'Cliente';
   const stars = '★'.repeat(Math.max(1, Math.min(5, Number(rating) || 5)));
   const firstItem = Array.isArray(items) && items[0]?.productName ? ` (${items[0].productName})` : '';
@@ -361,7 +421,7 @@ export async function sendAdminReviewPush({ orderId, name, rating, comment, item
   return sendAdminPush({
     title: `Nova Avaliação ${stars} — ${author}`,
     body: `${orderId}${firstItem}: ${snippet}`,
-    url: '/?reviews=1',
+    url: adminModerationPushUrl('reviews', id),
     tag: `admin-review-${orderId || 'nova'}`,
     quotaChannel: 'feedback',
   });
@@ -370,7 +430,13 @@ export async function sendAdminReviewPush({ orderId, name, rating, comment, item
 export async function sendRestockPush(flavors) {
   if (!ensureVapid()) return { ok: false, reason: 'vapid_nao_configurado' };
 
-  const clients = await getClientSubscriptionDocs(getDb());
+  const db = getDb();
+  const clients = await getClientSubscriptionDocs(db);
+  // Um sabor só: clique abre aquele dindin. Vários: cardápio (assunto geral).
+  const restockProductId =
+    Array.isArray(flavors) && flavors.length === 1
+      ? await findProductIdByName(db, flavors[0])
+      : '';
 
   const names = flavors.map((f) => f.replace(/^dindin\s+(gourmet\s+)?(de\s+)?/i, ''));
   const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} e ${names.at(-1)}` : names[0];
@@ -380,7 +446,7 @@ export async function sendRestockPush(flavors) {
     {
       title: 'Chegou dindin!',
       body: `Chegou dindin de ${list}`,
-      url: '/',
+      url: productPushUrl(restockProductId),
       tag: 'restock',
     },
     { ttl: 12 * 60 * 60 }
@@ -397,7 +463,9 @@ export async function sendProductHighlightPush({ name, kind, isCombo = false }) 
   if (!cleanName) return { ok: false, reason: 'nome_invalido' };
 
   const shortName = shortFlavorName(cleanName);
-  const clients = await getClientSubscriptionDocs(getDb());
+  const db = getDb();
+  const clients = await getClientSubscriptionDocs(db);
+  const highlightProductId = await findProductIdByName(db, cleanName);
 
   const isNew = kind === 'new';
   const title = isNew
@@ -418,7 +486,7 @@ export async function sendProductHighlightPush({ name, kind, isCombo = false }) 
     {
       title,
       body,
-      url: '/',
+      url: productPushUrl(highlightProductId),
       tag: isNew ? 'new-product' : 'product-available',
     },
     { ttl: 12 * 60 * 60 }
@@ -450,6 +518,7 @@ export async function sendLowStockPush({ productIds = [], excludeGuestId = '' } 
     const p = snap.data() || {};
     if (!isSimpleFlavor(p) || !p.available) continue;
     flavors.push({
+      id: snap.id,
       name: shortFlavorName(p.name),
       stock: Math.max(0, Math.floor(Number(p.stock) || 0)),
     });
@@ -512,7 +581,14 @@ export async function sendLowStockPush({ productIds = [], excludeGuestId = '' } 
 
   const sent = await deliverPushToDocs(
     clients,
-    { title, body, url: '/', tag: 'low-stock' },
+    {
+      title,
+      body,
+      // Clique abre o dindin que está acabando (o primeiro ainda com
+      // estoque; se esgotou tudo, o primeiro esgotado).
+      url: productPushUrl((remaining[0] || soldOut[0])?.id),
+      tag: 'low-stock',
+    },
     { ttl: 6 * 60 * 60 }
   );
 
@@ -628,9 +704,9 @@ export async function sendPromoPush({ force = false } = {}) {
   const db = getDb();
   const productsSnap = await db.collection('products').get();
   const flavors = productsSnap.docs
-    .map((d) => d.data() || {})
+    .map((d) => ({ id: d.id, ...(d.data() || {}) }))
     .filter((p) => isSimpleFlavor(p) && p.available && Number(p.stock) > 0)
-    .map((p) => shortFlavorName(p.name));
+    .map((p) => ({ id: p.id, name: shortFlavorName(p.name) }));
 
   // Sem nenhum sabor disponível não faz sentido chamar o cliente para pedir
   if (flavors.length === 0) return { ok: true, sent: 0, skipped: 'sem_estoque' };
@@ -709,12 +785,14 @@ export async function sendPromoPush({ force = false } = {}) {
   const withoutRepeat = pool.filter((b) => b !== lastBody);
   if (withoutRepeat.length > 0) pool = withoutRepeat;
   const template = pick(pool);
-  const body = template.replace('{sabor}', pick(flavors));
+  const promoFlavor = pick(flavors);
+  const body = template.replace('{sabor}', promoFlavor.name);
   const title = pick(MEAL_TITLES[slot.id] || MEAL_TITLES.lunch);
 
   const sent = await deliverPushToDocs(
     clients,
-    { title, body, url: '/', tag: 'promo' },
+    // Clique abre o dindin citado na promoção.
+    { title, body, url: productPushUrl(promoFlavor.id), tag: 'promo' },
     { ttl: 2 * 60 * 60 }
   );
 
@@ -883,7 +961,7 @@ export async function sendReviewReminderPushes({ force = false } = {}) {
       {
         title,
         body,
-        url: `/?reviews=1&orderId=${encodeURIComponent(target.orderId)}`,
+        url: reviewReminderPushUrl(target.orderId),
         tag: `review-reminder-${target.orderId}`,
       },
       { ttl: 4 * 60 * 60 }

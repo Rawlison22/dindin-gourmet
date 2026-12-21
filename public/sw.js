@@ -37,25 +37,44 @@ self.addEventListener('push', (event) => {
   );
 });
 
-// Ao tocar na notificação, abre o app direto na aba "Pedidos"
+// Ao tocar na notificação, leva direto ao assunto dela (pedido no painel,
+// produto, avaliação, acompanhamento...). Com o app já aberto em outra
+// tela, navega a aba existente para a rota certa e foca; se navegar
+// falhar, abre uma nova janela na rota — nunca só foca a tela principal.
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const targetPath = event.notification.data?.url || '/?tab=orders';
   const fullUrl = new URL(targetPath, self.location.origin).href;
 
   event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientsList) => {
-      for (const client of clientsList) {
-        if ('focus' in client) {
-          if ('navigate' in client) {
-            client.navigate(fullUrl).catch(() => {});
+    (async () => {
+      const clientsList = await self.clients.matchAll({
+        type: 'window',
+        includeUncontrolled: true,
+      });
+      const sameOrigin = clientsList.filter((client) => {
+        try {
+          return new URL(client.url).origin === self.location.origin;
+        } catch {
+          return false;
+        }
+      });
+      for (const client of sameOrigin) {
+        if ('navigate' in client) {
+          try {
+            const navigated = await client.navigate(fullUrl);
+            if (navigated && 'focus' in navigated) return navigated.focus();
+            if ('focus' in client) return client.focus();
+          } catch {
+            // tenta o próximo cliente / abrir janela nova
           }
-          return client.focus();
         }
       }
       if (self.clients.openWindow) {
         return self.clients.openWindow(fullUrl);
       }
-    })
+      const first = sameOrigin[0];
+      if (first && 'focus' in first) return first.focus();
+    })()
   );
 });
