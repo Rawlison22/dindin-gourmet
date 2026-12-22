@@ -9,9 +9,24 @@ self.addEventListener('activate', (event) => {
 // Fetch handler (critério de instalação do Chrome no Android/desktop):
 // rede direta, sem cache — a loja precisa de dado fresco (estoque, pedido)
 // e o escopo "/" cobre loja e /admin sem um atropelar o outro.
+// NUNCA interceptar vídeo/áudio nem pedidos com Range nem outra origem:
+// o Safari/iOS quebra a reprodução ("Unable to play media") quando o
+// service worker responde aos pedidos parciais (206) da mídia — foi o que
+// parou todos os vídeos da vitrine (Cloudinary) na galeria e no painel.
+// Mídia vai direto do navegador para a rede, sem passar por aqui.
 self.addEventListener('fetch', (event) => {
-  if (event.request.method !== 'GET') return;
-  event.respondWith(fetch(event.request));
+  const { request } = event;
+  if (request.method !== 'GET') return;
+  if (request.headers.has('range')) return;
+  if (request.destination === 'video' || request.destination === 'audio') return;
+  let url;
+  try {
+    url = new URL(request.url);
+  } catch {
+    return;
+  }
+  if (url.origin !== self.location.origin) return;
+  event.respondWith(fetch(request));
 });
 
 // Recebe a notificação push mesmo com o app/navegador fechado

@@ -132,7 +132,12 @@ test('instalável no Android/PC: critérios do Chrome nos dois manifests', () =>
 test('service worker com fetch handler e botão Instalar app nos dois lados', () => {
   const sw = read('public/sw.js');
   assert.match(sw, /addEventListener\('fetch'/);
-  assert.match(sw, /event\.respondWith\(fetch\(event\.request\)\)/);
+  // Fetch handler só para GET da própria origem (instalabilidade), sem
+  // interceptar mídia/Range/outra origem — isso quebrava os vídeos da
+  // vitrine no Safari/iOS (ver tests/video-sw.test.mjs).
+  assert.match(sw, /event\.respondWith\(fetch\(request\)\)/);
+  assert.match(sw, /request\.headers\.has\('range'\)/);
+  assert.match(sw, /url\.origin !== self\.location\.origin/);
   const app = read('src/App.tsx');
   // Loja: botão dentro do menu dos três tracinhos; some já instalado.
   assert.match(app, /aria-label="Instalar aplicativo"/);
