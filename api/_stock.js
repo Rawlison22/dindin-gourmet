@@ -1387,6 +1387,109 @@ export async function sweepExpired(db, { now = Date.now(), limit = 50 } = {}) {
   return { released, scanned: docs.length, errors };
 }
 
+// ---- Prioridade na fila: pedido esperando a loja há mais de 10 min ----
+// Regra do Luan (2026-12-22): pedido criado e há mais de 10 minutos na fila
+// sem a loja agir entra em "Precisa de atenção" no admin e dispara UMA
+// notificação de prioridade. "Na fila" = aguardando a loja:
+// - dinheiro aguardando confirmação ("Aguardando Pagamento" + cash), ou
+// - pago/confirmado aguardando atendimento ("Pedido Recebido").
+// Pix/cartão aguardando pagamento NÃO entra (quem falta agir é o cliente).
+// Agendada já confirmada também não: a ação dela é à noite, no horário;
+// dinheiro agendado aguardando confirmação entra, porque confirmar é ato
+// da loja e o pedido expira sem isso. Cancelado/expirado/entregue e
+// estados já avançados nunca disparam.
+export const QUEUE_PRIORITY_MS = 10 * 60 * 1000;
+export const QUEUE_PRIORITY_CLAIM_KEY = 'queue_priority_push';
+
+export function isQueueWaitingOrder(order) {
+  if (!order || typeof order !== 'object') return false;
+  if (order.status === 'Aguardando Pagamento') {
+    return order.paymentMethod === 'cash' || order.cashConfirmationPending === true || order.paidVerified === true;
+  }
+  if (order.status === 'Pedido Recebido') {
+    return order.deliveryMode !== 'scheduled';
+  }
+  return false;
+}
+
+export function queueWaitMs(order, now = Date.now()) {
+  const created = Number(order?.createdAtTimestamp || 0);
+  if (!Number.isFinite(created) || created <= 0) return 0;
+  return Math.max(0, now - created);
+}
+
+export function isQueuePriorityOrder(order, now = Date.now()) {
+  return isQueueWaitingOrder(order) && queueWaitMs(order, now) > QUEUE_PRIORITY_MS;
+}
+
+// Varredura oportunista (sem cron no plano atual): chamada junto do
+// sweep-expired, que o site já dispara ao abrir e o admin repete a cada
+// minuto com o painel aberto. Para cada pedido na fila há >10 min, faz o
+// claim em transação (relê o estado: se avançou/cancelou, não dispara) e
+// só então chama notify(order, waitMinutes). Falha no envio libera o
+// claim para a próxima varredura tentar de novo — nunca marca como
+// enviado sem ter enviado, e nunca dispara duas vezes.
+export async function sweepQueuePriority(db, { now = Date.now(), limit = 20, notify } = {}) {
+  const statuses = ['Aguardando Pagamento', 'Pedido Recebido'];
+  const snaps = await Promise.all(
+    statuses.map((status) =>
+      db.collection('orders').where('status', '==', status).limit(200).get()
+    )
+  );
+  const candidates = snaps
+    .flatMap((snap) => snap.docs)
+    .map((doc) => ({ id: doc.id, data: doc.data() || {} }))
+    .filter(({ data }) => isQueuePriorityOrder(data, now) && !data.notified?.[QUEUE_PRIORITY_CLAIM_KEY])
+    .sort((a, b) => Number(a.data.createdAtTimestamp || 0) - Number(b.data.createdAtTimestamp || 0))
+    .slice(0, limit);
+
+  let notified = 0;
+  let failed = 0;
+  for (const { id } of candidates) {
+    try {
+      const ref = db.collection('orders').doc(id);
+      const claimedOrder = await db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists) return null;
+        const data = snap.data() || {};
+        if (!isQueuePriorityOrder(data, now) || data.notified?.[QUEUE_PRIORITY_CLAIM_KEY]) {
+          return null;
+        }
+        tx.set(
+          ref,
+          {
+            notified: { [QUEUE_PRIORITY_CLAIM_KEY]: true },
+            queuePriorityNotifiedAt: now,
+          },
+          { merge: true }
+        );
+        return { ...data, id };
+      });
+      if (!claimedOrder) continue;
+      const waitMinutes = Math.floor(queueWaitMs(claimedOrder, now) / 60000);
+      const result = typeof notify === 'function' ? await notify(claimedOrder, waitMinutes) : { ok: true };
+      if (result?.ok) {
+        notified += 1;
+      } else {
+        failed += 1;
+        await ref
+          .set(
+            {
+              notified: { [QUEUE_PRIORITY_CLAIM_KEY]: FieldValue.delete() },
+              queuePriorityNotifiedAt: FieldValue.delete(),
+            },
+            { merge: true }
+          )
+          .catch(() => {});
+      }
+    } catch (err) {
+      failed += 1;
+      console.error('sweepQueuePriority: pedido falhou, seguindo os demais', id, err?.message || err);
+    }
+  }
+  return { notified, failed, scanned: candidates.length };
+}
+
 // ---- Cupom: renomear/excluir sem orfanar uso pendente (D7) ----
 // Pedido pendente = aguardando pagamento/confirmação ou precisando de
 // atenção: release/reconsume ainda vão procurar o código gravado nele.

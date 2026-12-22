@@ -386,6 +386,25 @@ export async function sendAdminNewOrderPush(order, { event = 'created' } = {}) {
   });
 }
 
+// Prioridade na fila (regra do Luan): pedido esperando a loja há mais de
+// 10 minutos. Clique cai direto naquele pedido na aba Pedidos do admin.
+export async function sendAdminQueuePriorityPush(order, waitMinutes) {
+  if (!order?.id) return { ok: false, reason: 'pedido_invalido' };
+  const customerName = order.customer?.name || 'Cliente';
+  const minutes = Math.max(11, Math.floor(Number(waitMinutes) || 0));
+  const stateLabel =
+    order.status === 'Aguardando Pagamento'
+      ? 'dinheiro aguardando confirmação'
+      : 'pago aguardando atendimento';
+  return sendAdminPush({
+    title: `⏰ Prioridade: pedido na fila há ${minutes} min`,
+    body: `${order.id} — ${customerName} — ${money(order.total)} (${stateLabel}). Toque para abrir o pedido.`,
+    url: adminOrderPushUrl(order.id),
+    tag: `admin-order-${order.id}-queue-priority`,
+    quotaChannel: 'admin',
+  });
+}
+
 export async function sendAdminFeedbackPush({
   id,
   name,

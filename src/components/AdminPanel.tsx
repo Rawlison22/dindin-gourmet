@@ -22,7 +22,14 @@ import {
   X,
 } from 'lucide-react';
 import { INITIAL_PRODUCTS } from '../data/mockProducts';
-import { allowedNextStatuses, isFinalStatus, isPaidOrder } from '../orderStatus';
+import {
+  allowedNextStatuses,
+  isFinalStatus,
+  isPaidOrder,
+  isQueuePriorityOrder,
+  queueWaitMinutes,
+} from '../orderStatus';
+import { sweepExpiredOnServer } from '../services/orderService';
 import { adminMessageKind, escapeCsvCell, parseStockInput, summarizeAccounting } from '../normalize';
 import { parseMoneyBR } from '../services/shippingService';
 import { deleteCoupon, normalizeCouponCode, saveCoupon, toggleCouponActive } from '../services/couponService';
@@ -575,10 +582,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // Contabilidade
   const [accountingPeriod, setAccountingPeriod] = useState<'today' | '7d' | 'month' | 'all'>('today');
   const [nowTs, setNowTs] = useState<number>(() => Date.now());
-  // Relógio do painel: atualiza a cada minuto para o aviso de flash a
-  // caminho há mais de 1 hora aparecer sem precisar recarregar.
+  // Relógio do painel: atualiza a cada minuto para os avisos de tempo
+  // (fila há mais de 10 min, flash a caminho há mais de 1 hora) aparecerem
+  // sem precisar recarregar. A mesma batida chama a varredura do servidor,
+  // que dispara a notificação de prioridade da fila (uma vez por pedido).
   useEffect(() => {
-    const timer = setInterval(() => setNowTs(Date.now()), 60_000);
+    const timer = setInterval(() => {
+      setNowTs(Date.now());
+      void sweepExpiredOnServer();
+    }, 60_000);
     return () => clearInterval(timer);
   }, []);
   const [showAccountingLog, setShowAccountingLog] = useState(false);
@@ -595,10 +607,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     o.deliveryMode !== 'scheduled' &&
     typeof o.statusUpdatedAt === 'number' &&
     nowTs - o.statusUpdatedAt > 60 * 60 * 1000;
+  // Pedido na fila há mais de 10 minutos sem a loja agir (regra do Luan):
+  // entra em "Precisa de atenção" e sai sozinho quando avança/cancela/
+  // expira. O relógio de 1 minuto mantém o tempo do card atualizado.
+  const isQueuePriority = (o: Order) => isQueuePriorityOrder(o, nowTs);
   // D5: atenção visível mesmo em pedido finalizado/cancelado pago.
   const attentionOrders = ordersToShowInAdmin.filter(
     (o) =>
-      (o.needsAdminAttention && !o.attentionResolvedAt) || o.refundPending || isStaleFlashOrder(o)
+      (o.needsAdminAttention && !o.attentionResolvedAt) ||
+      o.refundPending ||
+      isStaleFlashOrder(o) ||
+      isQueuePriority(o)
   );
 
   const openNewProduct = () => {
@@ -1311,7 +1330,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         className={`bg-white rounded-3xl p-4 shadow-sm border space-y-3 ${
           highlightedTargetId === `admin-order-${order.id}`
             ? 'border-amber-400 ring-2 ring-amber-300'
-            : order.needsAdminAttention || order.refundPending
+            : order.needsAdminAttention || order.refundPending || isQueuePriority(order)
               ? 'border-red-300 ring-1 ring-red-200'
               : 'border-slate-200'
         }`}
@@ -1342,6 +1361,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   {order.refundPending ? 'Já reembolsei o cliente' : 'Marcar como resolvido'}
                 </button>
               </div>
+            )}
+            {isQueuePriority(order) && (
+              <p className="text-xs font-bold text-red-700 bg-red-50 border border-red-200 rounded-xl px-2 py-1 mt-1">
+                ⏰ Na fila há {queueWaitMinutes(order, nowTs)} min — prioridade!{' '}
+                {order.status === 'Aguardando Pagamento'
+                  ? 'Confirme o pedido em dinheiro ou cancele.'
+                  : 'Pedido pago aguardando atendimento: separe para entrega/retirada.'}
+              </p>
             )}
             {isStaleFlashOrder(order) && (
               <p className="text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-2 py-1 mt-1">
