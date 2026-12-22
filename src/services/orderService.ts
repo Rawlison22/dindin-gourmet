@@ -39,6 +39,14 @@ export async function updateOrderStatusOnServer(
   return data;
 }
 
+// Cliente confirma "Recebi meu pedido": posse pelo cookie assinado; o
+// servidor só aceita dono + pedido a caminho e marca entregue.
+export async function confirmOrderReceivedOnServer(
+  orderId: string
+): Promise<{ status: OrderStatus; alreadyConfirmed?: boolean }> {
+  return postJson('/api/order-status', { action: 'customer-received', orderId });
+}
+
 export async function deleteOrderFromFirestore(orderId: string): Promise<void> {
   if (!db) return;
   await deleteDoc(doc(db, ORDERS_COLLECTION, orderId));

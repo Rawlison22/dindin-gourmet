@@ -224,6 +224,15 @@ export function normalizeOrder(raw: unknown): Order | null {
       ? { createdAtTimestamp: asTimestamp(raw.createdAtTimestamp) }
       : {}),
     ...(asTimestamp(raw.deliveredAt) ? { deliveredAt: asTimestamp(raw.deliveredAt) } : {}),
+    ...(asTimestamp(raw.statusUpdatedAt)
+      ? { statusUpdatedAt: asTimestamp(raw.statusUpdatedAt) }
+      : {}),
+    ...(raw.deliveredBy === 'admin' || raw.deliveredBy === 'customer'
+      ? { deliveredBy: raw.deliveredBy }
+      : {}),
+    ...(asTimestamp(raw.customerConfirmedAt)
+      ? { customerConfirmedAt: asTimestamp(raw.customerConfirmedAt) }
+      : {}),
     ...(typeof raw.reviewed === 'boolean' ? { reviewed: raw.reviewed } : {}),
     ...(asTimestamp(raw.reviewedAt) ? { reviewedAt: asTimestamp(raw.reviewedAt) } : {}),
     ...(typeof raw.cashConfirmationPending === 'boolean'

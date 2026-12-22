@@ -88,6 +88,9 @@ export interface Order {
   createdAt: string;
   createdAtTimestamp?: number;
   deliveredAt?: number;
+  statusUpdatedAt?: number;
+  deliveredBy?: 'admin' | 'customer';
+  customerConfirmedAt?: number;
   reviewed?: boolean;
   reviewedAt?: number;
   cashConfirmationPending?: boolean;

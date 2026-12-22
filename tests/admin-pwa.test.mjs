@@ -137,9 +137,9 @@ test('service worker com fetch handler e botão Instalar app nos dois lados', ()
   // Loja: botão dentro do menu dos três tracinhos; some já instalado.
   assert.match(app, /aria-label="Instalar aplicativo"/);
   assert.match(app, /const showInstallButton = !isStandalone/);
-  assert.match(app, /canInstallApp=\{showInstallButton\}/);
-  // Admin: botão perto do Ver a vitrine, só quando instalável.
+  // Admin: instalar fica no cabeçalho (mesmo botão showInstallButton),
+  // não ao lado da fila de abas.
+  assert.match(app, /adminEntry && \([\s\S]*?Ver a vitrine/);
   const panel = read('src/components/AdminPanel.tsx');
-  assert.match(panel, /canInstallApp && onInstallApp/);
-  assert.match(panel, /<span>Instalar app<\/span>/);
+  assert.doesNotMatch(panel, /Instalar app/);
 });

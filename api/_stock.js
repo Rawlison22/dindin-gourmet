@@ -1588,12 +1588,55 @@ export async function updateOrderStatusAdmin(db, orderId, nextStatus, { tracking
       if (!validated.ok) throw new OrderError(validated.error, 'invalid_tracking_url');
       patch.deliveryTrackingUrl = validated.url;
     }
-    if (nextStatus === 'Entregue') patch.deliveredAt = now;
+    if (nextStatus === 'Entregue') {
+      patch.deliveredAt = now;
+      patch.deliveredBy = 'admin';
+    }
     tx.update(ref, patch);
     return {
       ok: true,
       status: nextStatus,
       deliveryTrackingUrl: patch.deliveryTrackingUrl || order.deliveryTrackingUrl || undefined,
     };
+  });
+}
+
+// Cliente confirma "Recebi meu pedido" (pedido do Luan em 2026-12-22, ALÉM
+// do link de acompanhamento, que continua obrigatório na flash). Só o dono
+// (guestId verificado do cookie assinado, conferido aqui dentro da
+// transação), só com o pedido exatamente em "Saiu para Entrega" (flash ou
+// agendada a caminho; retirada não), idempotente se já foi confirmado pelo
+// cliente, nunca reabre cancelado/finalizado. Registra deliveredBy/customer.
+export async function confirmOrderReceivedByCustomer(db, orderId, guestId, { now = Date.now() } = {}) {
+  const ref = db.collection('orders').doc(orderId);
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new OrderError('Pedido não encontrado.', 'not_found');
+    const order = snap.data() || {};
+    const ownerGuestId = order.customer?.guestId;
+    if (!guestId || !ownerGuestId || ownerGuestId !== guestId) {
+      throw new OrderError('Não foi possível confirmar este pedido.', 'not_owner');
+    }
+    if (order.status === 'Entregue' && order.deliveredBy === 'customer') {
+      return { ok: true, status: 'Entregue', alreadyConfirmed: true, order: { ...order, id: orderId } };
+    }
+    if (order.status !== 'Saiu para Entrega' || orderDeliveryMode(order) === 'pickup') {
+      throw new OrderError(
+        'Este pedido ainda não saiu para entrega, então não dá para confirmar o recebimento.',
+        'not_out_for_delivery'
+      );
+    }
+    const patch = {
+      status: 'Entregue',
+      statusUpdatedAt: now,
+      deliveredAt: now,
+      deliveredBy: 'customer',
+      customerConfirmedAt: now,
+    };
+    if (order.reviewed !== true && !order.reviewReminderNextAt) {
+      patch.reviewReminderNextAt = now + 5 * 60 * 1000;
+    }
+    tx.update(ref, patch);
+    return { ok: true, status: 'Entregue', alreadyConfirmed: false, order: { ...order, ...patch, id: orderId } };
   });
 }

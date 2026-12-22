@@ -23,6 +23,7 @@ import {
   XCircle,
   Bell,
   Download,
+  Eye,
   Share,
   RefreshCw,
   Share2,
@@ -81,6 +82,7 @@ import {
   fetchMyOrdersFromServer,
   placeOrderOnServer,
   cancelOrderOnServer,
+  confirmOrderReceivedOnServer,
   sweepExpiredOnServer,
   validateCouponOnServer,
   OrderError,
@@ -895,6 +897,7 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
   const [divergenceError, setDivergenceError] = useState<string>('');
   const [pendingConflict, setPendingConflict] = useState<string>('');
   const [cancellingOrderId, setCancellingOrderId] = useState<string>('');
+  const [confirmingReceivedId, setConfirmingReceivedId] = useState<string>('');
   // Pop-up obrigatório do link de acompanhamento (entrega flash saindo pra
   // entrega, ou correção do link já salvo). Sem link válido, não conclui.
   const [trackingLinkDialog, setTrackingLinkDialog] = useState<{
@@ -2139,6 +2142,33 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
     }
   };
 
+  // "Recebi meu pedido": confirmação simples + servidor confere dono/estado.
+  // Erro aparece na tela (nada de falha silenciosa); sucesso vira Entregue
+  // na lista e o convite para avaliar aparece nos finalizados.
+  const handleConfirmReceived = async (order: Order) => {
+    if (confirmingReceivedId) return;
+    if (!window.confirm(`Você já recebeu o pedido ${order.id}? Ele será marcado como entregue.`)) {
+      return;
+    }
+    setConfirmingReceivedId(order.id);
+    try {
+      await confirmOrderReceivedOnServer(order.id);
+      setGuestOrders((prev) =>
+        prev.map((o) =>
+          o.id === order.id
+            ? { ...o, status: 'Entregue' as OrderStatus, deliveredBy: 'customer' as const }
+            : o
+        )
+      );
+    } catch (err) {
+      window.alert(
+        err instanceof Error ? err.message : 'Não foi possível confirmar o recebimento.'
+      );
+    } finally {
+      setConfirmingReceivedId('');
+    }
+  };
+
   const updateOrderStatus = async (
     orderId: string,
     newStatus: OrderStatus,
@@ -2536,6 +2566,19 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
                   </button>
                 )}
               </div>
+
+              {adminEntry && (
+                <a
+                  href="/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="Abrir a loja do cliente em nova aba"
+                  className="bg-white/15 hover:bg-white/25 backdrop-blur-md border border-white/20 text-white font-bold text-[11px] sm:text-xs px-2.5 py-1 rounded-full flex items-center justify-center gap-1 whitespace-nowrap active:scale-95 transition-all duration-200"
+                >
+                  <Eye className="w-3.5 h-3.5 shrink-0" />
+                  <span>Ver a vitrine</span>
+                </a>
+              )}
 
               {showInstallButton && (
                 <button
@@ -4046,6 +4089,26 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
                   </a>
                 )}
 
+                {/* Recebi meu pedido (além do acompanhamento): só a caminho,
+                    flash ou agendada; retirada não. */}
+                {order.status === 'Saiu para Entrega' &&
+                  order.deliveryMode !== 'pickup' &&
+                  order.customer?.number !== 'Retirada' && (
+                    <button
+                      type="button"
+                      disabled={confirmingReceivedId === order.id}
+                      onClick={() => void handleConfirmReceived(order)}
+                      className="flex items-center justify-center gap-1.5 w-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-sm py-3 rounded-full transition-colors"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>
+                        {confirmingReceivedId === order.id
+                          ? 'Confirmando...'
+                          : 'Recebi meu pedido'}
+                      </span>
+                    </button>
+                  )}
+
                 {/* Itens do Pedido */}
                 <div className="bg-slate-50 rounded-2xl p-3 space-y-1 text-xs selectable-text">
                   {order.items.map((item) => (
@@ -4248,8 +4311,6 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
           adminMessage={adminMessage}
           setAdminMessage={setAdminMessage}
           initialSection={initialAdminSection}
-          canInstallApp={showInstallButton}
-          onInstallApp={() => void handleInstallApp()}
           productionContent={
             <ErrorBoundary compact>
               <Suspense fallback={<p className="text-center text-xs text-slate-400 py-6">Carregando produção...</p>}>
