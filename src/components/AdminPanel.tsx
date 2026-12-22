@@ -168,7 +168,9 @@ interface AdminPanelProps {
   onExitAdmin: () => Promise<void>;
   adminMessage: string;
   setAdminMessage: (msg: string) => void;
-  onOpenProduction?: () => void;
+  // Aba Estoque de produção: conteúdo (chunk lazy) vindo do App.
+  productionContent?: React.ReactNode;
+  initialSection?: 'orders' | 'production';
 }
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({
@@ -196,11 +198,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   onExitAdmin,
   adminMessage,
   setAdminMessage,
-  onOpenProduction,
+  productionContent,
+  initialSection = 'orders',
 }) => {
+  // Abas do topo em um nível só (pedido do Luan em 2026-12-22): Pedidos,
+  // Produtos, Cupons, Contabilidade, Moderação e Estoque de produção.
   const [adminSection, setAdminSection] = useState<
-    'orders' | 'products' | 'coupons' | 'accounting' | 'moderation'
-  >('orders');
+    'orders' | 'products' | 'coupons' | 'accounting' | 'moderation' | 'production'
+  >(initialSection);
 
   // Confirmação dentro do painel (QA admin): window.confirm não apareceu no
   // navegador do dono e excluir produto/cupom parecia "não responder".
@@ -1501,11 +1506,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-wrap gap-2">
+        <div role="tablist" aria-label="Abas da administração" className="flex flex-nowrap gap-2 overflow-x-auto pb-1 -mx-1 px-1">
           <button
             type="button"
+            role="tab"
+            aria-selected={adminSection === 'orders'}
             onClick={() => setAdminSection('orders')}
-            className={`px-3 py-1.5 rounded-full text-xs font-semibold ${
+            className={`px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 whitespace-nowrap ${
               adminSection === 'orders' ? 'bg-emerald-500 text-white' : 'bg-white/10'
             }`}
           >
@@ -1518,8 +1525,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={adminSection === 'products'}
             onClick={() => setAdminSection('products')}
-            className={`px-3 py-1.5 rounded-full text-xs font-semibold ${
+            className={`px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 whitespace-nowrap ${
               adminSection === 'products' ? 'bg-emerald-500 text-white' : 'bg-white/10'
             }`}
           >
@@ -1527,8 +1536,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={adminSection === 'coupons'}
             onClick={() => setAdminSection('coupons')}
-            className={`px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 ${
+            className={`px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 whitespace-nowrap inline-flex items-center gap-1 ${
               adminSection === 'coupons' ? 'bg-emerald-500 text-white' : 'bg-white/10'
             }`}
           >
@@ -1537,8 +1548,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={adminSection === 'accounting'}
             onClick={() => setAdminSection('accounting')}
-            className={`px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 ${
+            className={`px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 whitespace-nowrap inline-flex items-center gap-1 ${
               adminSection === 'accounting' ? 'bg-emerald-500 text-white' : 'bg-white/10'
             }`}
           >
@@ -1547,13 +1560,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={adminSection === 'moderation'}
             onClick={() => setAdminSection('moderation')}
-            className={`px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 ${
+            className={`px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 whitespace-nowrap inline-flex items-center gap-1 ${
               adminSection === 'moderation' ? 'bg-emerald-500 text-white' : 'bg-white/10'
             }`}
           >
             <MessageSquareWarning className="w-3.5 h-3.5" />
             <span>Moderação</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={adminSection === 'production'}
+            onClick={() => setAdminSection('production')}
+            className={`px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 whitespace-nowrap inline-flex items-center gap-1 ${
+              adminSection === 'production' ? 'bg-emerald-500 text-white' : 'bg-white/10'
+            }`}
+          >
+            <Factory className="w-3.5 h-3.5" />
+            <span>Estoque de produção</span>
           </button>
         </div>
 
@@ -1615,20 +1642,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 : scheduledEnabled
                   ? 'Desligar entrega agendada'
                   : 'Ligar entrega agendada'}
-            </button>
-          </div>
-          {/* Estoque de produção: seção dentro da administração */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2">
-            <span className="text-xs font-bold flex items-center gap-1.5">
-              <Factory className="w-3.5 h-3.5" />
-              Estoque de produção (insumos e receitas)
-            </span>
-            <button
-              type="button"
-              onClick={() => onOpenProduction?.()}
-              className="px-3 py-1 rounded-full text-xs font-bold transition-all bg-amber-500 hover:bg-amber-600 text-white"
-            >
-              Abrir estoque de produção
             </button>
           </div>
           {!scheduledEnabled && (
@@ -1718,6 +1731,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           {adminMessage}
         </p>
       )}
+
+      {adminSection === 'production' && productionContent}
 
       {adminSection === 'products' && (
         <div className="space-y-3">
