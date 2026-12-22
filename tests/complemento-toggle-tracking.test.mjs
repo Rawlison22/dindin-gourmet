@@ -479,12 +479,12 @@ test('notificação saiu: site redireciona só dono flash a caminho com link', (
 // ---------- 5) Destino de clique de todas as notificações ----------
 test('destinos: admin vai ao pedido / moderação; cliente ao pedido/produto/avaliação', () => {
   // Admin: pedido novo, aguardando pagamento, pago, atenção de pagamento
-  assert.equal(adminOrderPushUrl('PED-ABC123'), '/?tab=admin&adminOrder=PED-ABC123');
-  assert.equal(adminOrderPushUrl(''), '/?tab=admin');
+  assert.equal(adminOrderPushUrl('PED-ABC123'), '/admin?adminOrder=PED-ABC123');
+  assert.equal(adminOrderPushUrl(''), '/admin');
   // Admin: nova avaliação e novo feedback/voto -> item na moderação
-  assert.equal(adminModerationPushUrl('reviews', 'rev1'), '/?tab=admin&adminSection=reviews&adminItem=rev1');
-  assert.equal(adminModerationPushUrl('feedbacks', 'fb1'), '/?tab=admin&adminSection=feedbacks&adminItem=fb1');
-  assert.equal(adminModerationPushUrl('reviews', ''), '/?tab=admin&adminSection=reviews');
+  assert.equal(adminModerationPushUrl('reviews', 'rev1'), '/admin?adminSection=reviews&adminItem=rev1');
+  assert.equal(adminModerationPushUrl('feedbacks', 'fb1'), '/admin?adminSection=feedbacks&adminItem=fb1');
+  assert.equal(adminModerationPushUrl('reviews', ''), '/admin?adminSection=reviews');
   // Cliente: reposição, sabor novo/disponível, últimas unidades, promo do sabor
   assert.equal(productPushUrl('manga'), '/?produto=manga');
   assert.equal(productPushUrl(''), '/');

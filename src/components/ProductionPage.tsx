@@ -65,7 +65,7 @@ function movementLabel(m: ProductionState['movements'][number]): string {
   return `${when} — Ajuste: ${m.ingredientName} ${(m.delta ?? 0) >= 0 ? '+' : ''}${formatQuantity(m.delta ?? 0)} ${m.unit} (ficou ${formatQuantity(m.balanceAfter ?? 0)} ${m.unit})${m.note ? ` — ${m.note}` : ''}`;
 }
 
-export function ProductionPage() {
+export function ProductionPage({ embedded = false }: { embedded?: boolean } = {}) {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(!firebaseReady);
   const [email, setEmail] = useState('');
@@ -251,12 +251,14 @@ export function ProductionPage() {
         <h1 className="font-extrabold text-2xl text-slate-800 flex items-center gap-2">
           <Factory className="w-7 h-7 text-amber-500" /> Estoque de Produção
         </h1>
-        <div className="flex gap-2">
-          <a href="/" className={ghostBtn}>Ver loja</a>
-          <button type="button" className={ghostBtn} onClick={() => auth && void signOut(auth)}>
-            Sair
-          </button>
-        </div>
+        {!embedded && (
+          <div className="flex gap-2">
+            <a href="/" className={ghostBtn}>Ver loja</a>
+            <button type="button" className={ghostBtn} onClick={() => auth && void signOut(auth)}>
+              Sair
+            </button>
+          </div>
+        )}
       </header>
       <p className="text-sm text-slate-500 -mt-3">
         Insumos para produzir os dindins: cadastre o que tem, monte a receita de cada sabor e, ao dar

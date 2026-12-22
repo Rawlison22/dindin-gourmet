@@ -1,8 +1,8 @@
 // Estoque de produção (2026-12-21): insumos, receitas por sabor, entrada de
 // produção com débito automático e lista de compras. Cobre o núcleo do
 // servidor (api/_production.js) com Firestore falso transacional, a lógica
-// pura do front (prévia/lista) e a fiação (página separada /producao, botão
-// no painel abrindo em aba nova, endpoint só admin).
+// pura do front (prévia/lista) e a fiação (produção como seção do admin,
+// /producao redirecionando para /admin, endpoint só admin).
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -321,14 +321,16 @@ test('parseQuantityBR aceita formato brasileiro', () => {
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 
-test('página /producao separada, botão no painel abre em aba nova', () => {
+test('produção é seção dentro do admin; /producao redireciona para /admin', () => {
   const main = read('src/main.tsx');
   assert.match(main, /'\/producao'/);
-  assert.match(main, /ProductionPage/);
+  assert.match(main, /secao', 'producao'/);
   const vercel = JSON.parse(read('vercel.json'));
   assert.ok(vercel.rewrites.some((r) => r.source === '/producao' && r.destination === '/index.html'));
+  assert.ok(vercel.rewrites.some((r) => r.source === '/admin' && r.destination === '/index.html'));
   const panel = read('src/components/AdminPanel.tsx');
-  assert.match(panel, /href="\/producao"[\s\S]{0,120}target="_blank"/);
+  assert.match(panel, /onOpenProduction/);
+  assert.doesNotMatch(panel, /href="\/producao"/);
   const page = read('src/components/ProductionPage.tsx');
   // Sem login admin não mostra dados: formulário de login antes do conteúdo.
   assert.match(page, /if \(!unlocked\)/);

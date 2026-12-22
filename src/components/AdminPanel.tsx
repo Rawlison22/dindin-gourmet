@@ -168,6 +168,7 @@ interface AdminPanelProps {
   onExitAdmin: () => Promise<void>;
   adminMessage: string;
   setAdminMessage: (msg: string) => void;
+  onOpenProduction?: () => void;
 }
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({
@@ -195,6 +196,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   onExitAdmin,
   adminMessage,
   setAdminMessage,
+  onOpenProduction,
 }) => {
   const [adminSection, setAdminSection] = useState<
     'orders' | 'products' | 'coupons' | 'accounting' | 'moderation'
@@ -1615,20 +1617,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   : 'Ligar entrega agendada'}
             </button>
           </div>
-          {/* Estoque de produção: página separada, abre em aba nova */}
+          {/* Estoque de produção: seção dentro da administração */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2">
             <span className="text-xs font-bold flex items-center gap-1.5">
               <Factory className="w-3.5 h-3.5" />
               Estoque de produção (insumos e receitas)
             </span>
-            <a
-              href="/producao"
-              target="_blank"
-              rel="noopener noreferrer"
+            <button
+              type="button"
+              onClick={() => onOpenProduction?.()}
               className="px-3 py-1 rounded-full text-xs font-bold transition-all bg-amber-500 hover:bg-amber-600 text-white"
             >
               Abrir estoque de produção
-            </a>
+            </button>
           </div>
           {!scheduledEnabled && (
             <p className="text-[11px] text-slate-200">

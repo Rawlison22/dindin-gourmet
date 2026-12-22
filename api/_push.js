@@ -214,14 +214,14 @@ const STATUS_COPY = {
 // Cliente: pedido específico, produto específico ou avaliação do pedido.
 export function adminOrderPushUrl(orderId) {
   return orderId
-    ? `/?tab=admin&adminOrder=${encodeURIComponent(orderId)}`
-    : '/?tab=admin';
+    ? `/admin?adminOrder=${encodeURIComponent(orderId)}`
+    : '/admin';
 }
 export function adminModerationPushUrl(kind, itemId) {
   const section = kind === 'feedbacks' ? 'feedbacks' : 'reviews';
   return itemId
-    ? `/?tab=admin&adminSection=${section}&adminItem=${encodeURIComponent(itemId)}`
-    : `/?tab=admin&adminSection=${section}`;
+    ? `/admin?adminSection=${section}&adminItem=${encodeURIComponent(itemId)}`
+    : `/admin?adminSection=${section}`;
 }
 export function productPushUrl(productId) {
   return productId ? `/?produto=${encodeURIComponent(productId)}` : '/';
@@ -314,7 +314,7 @@ export async function sendOrderStatusPush(orderId, status) {
 export async function sendAdminPush({
   title,
   body,
-  url = '/?tab=admin',
+  url = '/admin',
   tag = 'admin-alert',
   quotaChannel = 'admin',
 }) {
