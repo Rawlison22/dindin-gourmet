@@ -4248,6 +4248,8 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
           adminMessage={adminMessage}
           setAdminMessage={setAdminMessage}
           initialSection={initialAdminSection}
+          canInstallApp={showInstallButton}
+          onInstallApp={() => void handleInstallApp()}
           productionContent={
             <ErrorBoundary compact>
               <Suspense fallback={<p className="text-center text-xs text-slate-400 py-6">Carregando produção...</p>}>
@@ -4852,6 +4854,21 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
             </div>
           </section>
         </div>
+
+        {showInstallButton && (
+          <div className="px-5 pt-5">
+            <section aria-label="Instalar aplicativo">
+              <p className="text-xs font-bold text-slate-500 dark:text-slate-400 mb-2">Aplicativo</p>
+              <button
+                type="button"
+                onClick={() => void handleInstallApp()}
+                className="w-full flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-2xl text-sm font-bold border bg-rose-50 dark:bg-rose-500/15 border-rose-200 dark:border-rose-400/40 text-rose-700 dark:text-rose-200"
+              >
+                <Download className="w-4 h-4" /> Instalar app
+              </button>
+            </section>
+          </div>
+        )}
 
         <div className="mt-auto px-5 pb-6 pt-4 flex justify-center">
           <a

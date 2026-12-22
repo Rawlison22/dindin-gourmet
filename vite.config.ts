@@ -11,6 +11,12 @@ import {
   adminIcon192,
   adminIcon512,
 } from './build/admin-icons-data.ts';
+import {
+  adminMaskable192,
+  adminMaskable512,
+  storeMaskable192,
+  storeMaskable512,
+} from './build/maskable-icons-data.ts';
 
 // Ícones do app do administrador: PNGs reais gravados no build a partir do
 // base64 em build/admin-icons-data.ts (logo do Luan sobre fundo escuro com
@@ -19,6 +25,11 @@ const ADMIN_ICONS: Record<string, string> = {
   'admin-icon-512.png': adminIcon512,
   'admin-icon-192.png': adminIcon192,
   'admin-apple-touch-icon.png': adminAppleTouchIcon,
+  // Maskable (Android/Chrome): logo na zona segura, fundo cheio.
+  'admin-icon-maskable-512.png': adminMaskable512,
+  'admin-icon-maskable-192.png': adminMaskable192,
+  'icon-maskable-512.png': storeMaskable512,
+  'icon-maskable-192.png': storeMaskable192,
 };
 
 function adminIconsPlugin(): Plugin {

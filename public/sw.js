@@ -6,6 +6,14 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim());
 });
 
+// Fetch handler (critério de instalação do Chrome no Android/desktop):
+// rede direta, sem cache — a loja precisa de dado fresco (estoque, pedido)
+// e o escopo "/" cobre loja e /admin sem um atropelar o outro.
+self.addEventListener('fetch', (event) => {
+  if (event.request.method !== 'GET') return;
+  event.respondWith(fetch(event.request));
+});
+
 // Recebe a notificação push mesmo com o app/navegador fechado
 self.addEventListener('push', (event) => {
   let data = {
