@@ -18,8 +18,9 @@ function paramsOf(search: string): URLSearchParams {
   return new URLSearchParams(String(search || '').replace(/\?/g, '&'));
 }
 
-// Admin: ?tab=admin&adminOrder=<id> (pedido) ou
-// ?tab=admin&adminSection=reviews|feedbacks&adminItem=<id> (moderação).
+// Admin (entrada /admin): ?adminOrder=<id> (pedido) ou
+// ?adminSection=reviews|feedbacks&adminItem=<id> (moderação).
+// Links antigos ?tab=admin&... continuam interpretados (main.tsx redireciona).
 export function parseAdminNotificationTarget(
   search: string
 ): AdminNotificationTarget | null {

@@ -55,6 +55,18 @@
   ],
   "rewrites": [
     {
+      "source": "/api/production",
+      "destination": "/api/stock-logs?production=1"
+    },
+    {
+      "source": "/admin",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/producao",
+      "destination": "/index.html"
+    },
+    {
       "destination": "/api/share-product",
       "has": [
         {

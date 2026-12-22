@@ -145,9 +145,36 @@ export async function enablePushForAdmin(
   }
 }
 
+// Cliente desligou as notificações no menu: remove a assinatura do
+// servidor e do navegador. A permissão do navegador continua como está
+// (quem decide ela é o navegador); religar cria assinatura nova.
+export async function disablePushForGuest(): Promise<boolean> {
+  try {
+    const reg = await registerServiceWorker();
+    const sub = await reg?.pushManager?.getSubscription();
+    if (sub?.endpoint) {
+      await fetch('/api/push', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'unsubscribe', endpoint: sub.endpoint }),
+      }).catch(() => null);
+      await sub.unsubscribe().catch(() => false);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // Re-sincroniza silenciosamente se o cliente já deu permissão antes
 export async function syncExistingPushSubscription(_guestId?: string): Promise<void> {
   if (!isPushSupported() || Notification.permission !== 'granted') return;
+  // Cliente desligou no menu: não recria a assinatura sozinho.
+  try {
+    if (localStorage.getItem('dindin_notif_enabled') === 'off') return;
+  } catch {
+    // ignore
+  }
   try {
     const sub = await getOrCreateBrowserSubscription();
     if (!sub) return;

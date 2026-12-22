@@ -260,6 +260,20 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Estoque de produção (insumos/receitas/histórico): privado, só admin.
+    // O fluxo normal passa pelo servidor (/api/production, Admin SDK), então
+    // a página funciona mesmo antes de republicar estas regras; aqui é a
+    // defesa da leitura/escrita direta pelo cliente.
+    match /production_ingredients/{doc} {
+      allow read, write: if isAdmin();
+    }
+    match /production_recipes/{doc} {
+      allow read, write: if isAdmin();
+    }
+    match /production_movements/{doc} {
+      allow read, write: if isAdmin();
+    }
+
     // Bloqueia o resto
     match /{document=**} {
       allow read, write: if false;

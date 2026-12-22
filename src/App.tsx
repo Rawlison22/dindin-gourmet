@@ -14,7 +14,6 @@ import {
   Banknote,
   ChevronRight,
   Store,
-  User as UserIcon,
   ShieldCheck,
   Sun,
   Moon,
@@ -31,6 +30,10 @@ import {
   Tag,
   Calendar,
   Zap,
+  Menu,
+  Volume2,
+  VolumeX,
+  BellOff,
 } from 'lucide-react';
 import type {
   Product,
@@ -85,6 +88,7 @@ import {
 } from './services/orderService';
 import { notifyOrder } from './services/notifyService';
 import {
+  disablePushForGuest,
   enablePushForAdmin,
   enablePushForGuest,
   isPushSupported,
@@ -131,6 +135,14 @@ import {
   validateTrackingUrl,
 } from './services/deliveryTracking';
 import {
+  NOTIF_ENABLED_KEY,
+  NOTIF_SOUND_KEY,
+  notificationPrefState,
+  playNotificationSound,
+  readBoolPref,
+  writeBoolPref,
+} from './services/customerPrefs';
+import {
   parseAdminNotificationTarget,
   parseGuestOrderTarget,
   type AdminNotificationTarget,
@@ -144,6 +156,9 @@ const ReviewsModal = lazy(() =>
 );
 const AdminPanel = lazy(() =>
   import('./components/AdminPanel').then((m) => ({ default: m.AdminPanel }))
+);
+const ProductionPage = lazy(() =>
+  import('./components/ProductionPage').then((m) => ({ default: m.ProductionPage }))
 );
 
 const CART_KEY = 'dindin_cart';
@@ -275,7 +290,19 @@ function WhatsAppIcon({ className }: { className?: string }) {
   );
 }
 
-export function App() {
+// Separação cliente × administrador (pedido do Luan em 2026-12-21):
+// - Entrada do cliente (/): só a loja. Sem botão, aba ou login de admin;
+//   painel e produção são chunks separados, carregados só na entrada do
+//   administrador — o cliente nunca baixa esse código no carregamento inicial.
+// - Entrada do administrador (/admin): login normal de sempre (mesmo
+//   e-mail/senha) e tudo da administração junto — painel completo e estoque
+//   de produção como seção dentro do admin. Mesmo banco/APIs da loja.
+export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
+  const [adminSection, setAdminSection] = useState<'painel' | 'producao'>(() => {
+    if (typeof window === 'undefined') return 'painel';
+    const params = new URLSearchParams(window.location.search);
+    return params.get('secao') === 'producao' ? 'producao' : 'painel';
+  });
   // Consentimento de cookies
   const [consent, setConsent] = useState<Consent>(() => {
     const v = localStorage.getItem(CONSENT_KEY);
@@ -301,12 +328,13 @@ export function App() {
 
   // Aba ativa (inicializada a partir da URL caso venha de notificação push ou #admin)
   const [activeTab, setActiveTab] = useState<'shop' | 'cart' | 'orders' | 'admin'>(() => {
+    if (adminEntry) return 'admin';
     if (typeof window === 'undefined') return 'shop';
-    if (window.location.hash === '#admin') return 'admin';
     const params = new URLSearchParams(window.location.search.replace(/\?/g, '&'));
     if (params.get('order_id') || parseTrackOrderId(window.location.search)) return 'orders';
-    const tabParam = params.get('tab');
-    if (tabParam === 'orders' || tabParam === 'admin') return tabParam;
+    // Link antigo ?tab=admin/#admin é redirecionado para /admin em main.tsx;
+    // na loja do cliente não existe aba de administrador.
+    if (params.get('tab') === 'orders') return 'orders';
     return 'shop';
   });
 
@@ -332,8 +360,7 @@ export function App() {
     void syncExistingPushSubscription();
 
     const params = new URLSearchParams(window.location.search);
-    const tabParam = params.get('tab');
-    if (tabParam === 'orders' || tabParam === 'admin') {
+    if (params.get('tab') === 'orders') {
       window.history.replaceState({}, document.title, window.location.pathname);
     }
 
@@ -483,7 +510,7 @@ export function App() {
   };
 
   const handleEnablePush = async (mode: 'guest' | 'admin' = 'guest') => {
-    if (enablingPush) return;
+    if (enablingPush) return 'error' as const;
     setEnablingPush(true);
     try {
       await resolveDeviceSession(saveAllowed);
@@ -509,6 +536,7 @@ export function App() {
       } else {
         showStockNotice('Não foi possível ativar as notificações agora. Tente novamente.');
       }
+      return res;
     } finally {
       setEnablingPush(false);
     }
@@ -520,6 +548,48 @@ export function App() {
     if (saved === 'dark' || saved === 'light') return saved;
     return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   });
+
+  // Menu hambúrguer do cliente + preferências salvas no aparelho
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [notifSound, setNotifSound] = useState<boolean>(() => readBoolPref(NOTIF_SOUND_KEY, true));
+  const [notifEnabled, setNotifEnabled] = useState<boolean>(() =>
+    readBoolPref(NOTIF_ENABLED_KEY, true)
+  );
+  const drawerCloseRef = useRef<HTMLButtonElement | null>(null);
+  const notifState = notificationPrefState(pushPermission, notifEnabled);
+
+  useEffect(() => {
+    if (!drawerOpen) return;
+    drawerCloseRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDrawerOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [drawerOpen]);
+
+  const toggleNotifSound = (on: boolean) => {
+    setNotifSound(on);
+    writeBoolPref(NOTIF_SOUND_KEY, on);
+    if (on) playNotificationSound(true);
+  };
+
+  const toggleNotifications = async (on: boolean) => {
+    if (on) {
+      const res = await handleEnablePush('guest');
+      if (res === 'granted') {
+        setNotifEnabled(true);
+        writeBoolPref(NOTIF_ENABLED_KEY, true);
+      }
+      // denied/unsupported: estado continua mostrando bloqueado/sem suporte,
+      // sem fingir que ligou.
+    } else {
+      setNotifEnabled(false);
+      writeBoolPref(NOTIF_ENABLED_KEY, false);
+      await disablePushForGuest();
+      showStockNotice('Notificações desligadas neste aparelho.');
+    }
+  };
 
   // Login do administrador (Firebase Auth)
   const [adminUser, setAdminUser] = useState<User | null>(null);
@@ -808,14 +878,6 @@ export function App() {
     if (firebaseReady) void sweepExpiredOnServer();
   }, []);
 
-  // Suporte opcional via hash #admin
-  useEffect(() => {
-    const sync = () => {
-      if (window.location.hash === '#admin') setActiveTab('admin');
-    };
-    window.addEventListener('hashchange', sync);
-    return () => window.removeEventListener('hashchange', sync);
-  }, []);
 
   // Retorno da InfinitePay após pagamento (N14): voltar sem pagar preserva
   // o carrinho (snapshot de sessão feito antes de redirecionar).
@@ -1085,8 +1147,8 @@ export function App() {
   const exitAdmin = async () => {
     await unregisterAdminPushSubscription();
     if (auth) void signOut(auth);
-    window.location.hash = '';
-    setActiveTab('shop');
+    // Sair do admin volta para a tela de login da entrada /admin
+    // (a loja do cliente é outro endereço, sem rastro de admin).
   };
 
   // Estoque (vem do Firestore em tempo real)
@@ -2166,11 +2228,13 @@ export function App() {
         target.items.map((it) => it.product.name).slice(0, 2).join(' e ') || 'seus dindins';
       const msg = REMINDER_LINES[Math.floor(Math.random() * REMINDER_LINES.length)](flavor);
       setReviewReminderToast(msg);
+      playNotificationSound(notifSound);
 
       if (
         typeof window !== 'undefined' &&
         'Notification' in window &&
         Notification.permission === 'granted' &&
+        notifEnabled &&
         'serviceWorker' in navigator
       ) {
         void navigator.serviceWorker.ready
@@ -2204,7 +2268,7 @@ export function App() {
       if (nextTimer) window.clearTimeout(nextTimer);
       if (hideTimer) window.clearTimeout(hideTimer);
     };
-  }, [pendingReviewOrders.length, isReviewsOpen]);
+  }, [pendingReviewOrders.length, isReviewsOpen, notifEnabled, notifSound]);
 
   const mergedStockLogs = useMemo(
     () => mergeStockLogsWithOrders(stockLogs, ordersToShowInAdmin),
@@ -2212,7 +2276,7 @@ export function App() {
   );
 
   const showPushPromptBanner =
-    !pushBannerDismissed && (pushPermission === 'default' || (isIos && !isStandalone));
+    !pushBannerDismissed && notifEnabled && (pushPermission === 'default' || (isIos && !isStandalone));
 
   const renderPushBanner = () => {
     if (!showPushPromptBanner) return null;
@@ -2255,7 +2319,7 @@ export function App() {
         <div className="max-w-4xl lg:max-w-7xl mx-auto px-3 sm:px-4 lg:px-8 pt-3 sm:pt-4 lg:pt-6 pb-4 sm:pb-5 lg:pb-7">
           <div className="flex items-start justify-between gap-2.5 mb-3">
             <div
-              onClick={() => setActiveTab('shop')}
+              onClick={() => { if (!adminEntry) setActiveTab('shop'); }}
               className="flex items-center gap-2 sm:gap-2.5 cursor-pointer min-w-0 flex-1 group"
             >
               <img
@@ -2289,44 +2353,33 @@ export function App() {
                   <Share2 className="w-4 h-4" />
                 </button>
 
-                {/* WhatsApp da loja */}
-                <a
-                  href={STORE_WHATSAPP_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="bg-white/15 hover:bg-white/25 backdrop-blur-md p-2 rounded-full border border-white/20 hover:-translate-y-0.5 active:scale-90 transition-all duration-200"
-                  aria-label="Falar com a loja no WhatsApp"
-                  title="Falar com a loja no WhatsApp"
-                >
-                  <WhatsAppIcon className="w-4 h-4" />
-                </a>
-
-                <button
-                  type="button"
-                  onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-                  className="bg-white/15 hover:bg-white/25 backdrop-blur-md p-2 rounded-full border border-white/20 hover:-translate-y-0.5 active:scale-90 transition-all duration-200"
-                  aria-label={theme === 'dark' ? 'Ativar tema claro' : 'Ativar tema escuro'}
-                >
-                  {theme === 'dark' ? (
-                    <Sun className="w-4 h-4 text-yellow-200" />
-                  ) : (
-                    <Moon className="w-4 h-4" />
-                  )}
-                </button>
-
-                {/* Ícone discreto de usuário para acesso direto ao login/painel Admin */}
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('admin')}
-                  className={`p-2 rounded-full border hover:-translate-y-0.5 transition-all duration-200 active:scale-90 ${adminUnlocked
-                    ? 'bg-emerald-500/90 border-emerald-200 text-white'
-                    : 'bg-white/15 backdrop-blur-md border-white/20 text-white hover:bg-white/25'
-                    }`}
-                  aria-label="Área do Administrador"
-                  title="Acesso Administrativo"
-                >
-                  <UserIcon className="w-4 h-4" />
-                </button>
+                {adminEntry ? (
+                  <button
+                    type="button"
+                    onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+                    className="bg-white/15 hover:bg-white/25 backdrop-blur-md p-2 rounded-full border border-white/20 hover:-translate-y-0.5 active:scale-90 transition-all duration-200"
+                    aria-label={theme === 'dark' ? 'Ativar tema claro' : 'Ativar tema escuro'}
+                  >
+                    {theme === 'dark' ? (
+                      <Sun className="w-4 h-4 text-yellow-200" />
+                    ) : (
+                      <Moon className="w-4 h-4" />
+                    )}
+                  </button>
+                ) : (
+                  /* Menu do cliente (três tracinhos): abre a aba lateral de
+                     configurações — tema, som, notificações e WhatsApp. */
+                  <button
+                    type="button"
+                    onClick={() => setDrawerOpen(true)}
+                    aria-label="Abrir configurações"
+                    aria-haspopup="dialog"
+                    aria-expanded={drawerOpen}
+                    className="bg-white/15 hover:bg-white/25 backdrop-blur-md p-2 rounded-full border border-white/20 hover:-translate-y-0.5 active:scale-90 transition-all duration-200"
+                  >
+                    <Menu className="w-4 h-4" />
+                  </button>
+                )}
               </div>
 
               {showInstallButton && (
@@ -3943,7 +3996,7 @@ export function App() {
 
   {/* ABA 4: LOGIN / PAINEL ADMIN */ }
   {
-    activeTab === 'admin' && !adminUnlocked && (
+    adminEntry && !adminUnlocked && (
       <form
         onSubmit={handleAdminLogin}
         className="bg-white rounded-3xl p-6 shadow-sm border border-slate-100 space-y-3 max-w-sm mx-auto"
@@ -3980,15 +4033,39 @@ export function App() {
         >
           Entrar
         </button>
-        <button type="button" onClick={() => void exitAdmin()} className="w-full text-xs text-slate-400">
-          Voltar para a loja
-        </button>
+        <a href="/" className="block text-center w-full text-xs text-slate-400">
+          Ir para a loja do cliente
+        </a>
       </form>
     )
   }
 
   {
-    activeTab === 'admin' && adminUnlocked && (
+    adminEntry && adminUnlocked && (
+      <div className="space-y-4">
+        <nav aria-label="Seções da administração" className="flex gap-2 justify-center">
+          <button
+            type="button"
+            onClick={() => setAdminSection('painel')}
+            className={`px-4 py-2 rounded-full text-sm font-bold ${adminSection === 'painel' ? 'bg-slate-800 text-white' : 'bg-white text-slate-600 border border-slate-200'}`}
+          >
+            Painel da loja
+          </button>
+          <button
+            type="button"
+            onClick={() => setAdminSection('producao')}
+            className={`px-4 py-2 rounded-full text-sm font-bold ${adminSection === 'producao' ? 'bg-slate-800 text-white' : 'bg-white text-slate-600 border border-slate-200'}`}
+          >
+            Estoque de produção
+          </button>
+        </nav>
+        {adminSection === 'producao' ? (
+          <ErrorBoundary compact>
+            <Suspense fallback={<p className="text-center text-xs text-slate-400 py-6">Carregando produção...</p>}>
+              <ProductionPage embedded />
+            </Suspense>
+          </ErrorBoundary>
+        ) : (
       <ErrorBoundary compact>
       <Suspense fallback={<p className="text-center text-xs text-slate-400 py-6">Carregando painel...</p>}>
         <AdminPanel
@@ -4024,9 +4101,12 @@ export function App() {
           onExitAdmin={exitAdmin}
           adminMessage={adminMessage}
           setAdminMessage={setAdminMessage}
+          onOpenProduction={() => setAdminSection('producao')}
         />
       </Suspense>
       </ErrorBoundary>
+        )}
+      </div>
     )
   }
 
@@ -4503,7 +4583,142 @@ export function App() {
     )
   }
 
-  {/* Barra de Navegação Inferior Fixa */ }
+
+  {/* Aba lateral de configurações do cliente (menu hambúrguer):
+      desliza da direita para a esquerda; WhatsApp em bolinha no final. */}
+  {!adminEntry && (
+    <div
+      className={`fixed inset-0 z-50 ${drawerOpen ? '' : 'pointer-events-none'}`}
+      aria-hidden={!drawerOpen}
+    >
+      <div
+        className={`absolute inset-0 bg-slate-900/50 transition-opacity duration-300 ${drawerOpen ? 'opacity-100' : 'opacity-0'}`}
+        onClick={() => setDrawerOpen(false)}
+      />
+      <aside
+        role="dialog"
+        aria-modal="true"
+        aria-label="Configurações"
+        className={`absolute top-0 right-0 h-full w-72 max-w-[85vw] bg-white dark:bg-slate-900 shadow-2xl flex flex-col transition-transform duration-300 ease-out ${drawerOpen ? 'translate-x-0' : 'translate-x-full'}`}
+      >
+        <div className="flex items-center justify-between px-5 pt-5 pb-3">
+          <h2 className="font-extrabold text-base text-slate-800 dark:text-slate-100">Configurações</h2>
+          <button
+            type="button"
+            ref={drawerCloseRef}
+            onClick={() => setDrawerOpen(false)}
+            aria-label="Fechar configurações"
+            className="p-2 -m-1 rounded-full text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="px-5 space-y-5 overflow-y-auto">
+          <section aria-label="Tema">
+            <p className="text-xs font-bold text-slate-500 dark:text-slate-400 mb-2">Tema</p>
+            <div className="grid grid-cols-2 gap-2" role="group" aria-label="Escolher tema">
+              <button
+                type="button"
+                aria-pressed={theme === 'light'}
+                onClick={() => setTheme('light')}
+                className={`flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-2xl text-sm font-bold border ${theme === 'light' ? 'bg-amber-100 border-amber-300 text-amber-900' : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'}`}
+              >
+                <Sun className="w-4 h-4" /> Claro
+              </button>
+              <button
+                type="button"
+                aria-pressed={theme === 'dark'}
+                onClick={() => setTheme('dark')}
+                className={`flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-2xl text-sm font-bold border ${theme === 'dark' ? 'bg-slate-800 border-slate-600 text-white' : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'}`}
+              >
+                <Moon className="w-4 h-4" /> Escuro
+              </button>
+            </div>
+          </section>
+
+          <section aria-label="Notificações">
+            <p className="text-xs font-bold text-slate-500 dark:text-slate-400 mb-2">Notificações</p>
+            <div className="grid grid-cols-2 gap-2" role="group" aria-label="Receber notificações">
+              <button
+                type="button"
+                aria-pressed={notifState === 'on'}
+                disabled={enablingPush || notifState === 'blocked' || notifState === 'unsupported'}
+                onClick={() => void toggleNotifications(true)}
+                className={`flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-2xl text-sm font-bold border disabled:opacity-40 ${notifState === 'on' ? 'bg-emerald-100 border-emerald-300 text-emerald-900' : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'}`}
+              >
+                <Bell className="w-4 h-4" /> Receber
+              </button>
+              <button
+                type="button"
+                aria-pressed={notifState === 'off'}
+                disabled={enablingPush}
+                onClick={() => void toggleNotifications(false)}
+                className={`flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-2xl text-sm font-bold border disabled:opacity-40 ${notifState === 'off' ? 'bg-rose-100 border-rose-300 text-rose-900' : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'}`}
+              >
+                <BellOff className="w-4 h-4" /> Não receber
+              </button>
+            </div>
+            {notifState === 'blocked' && (
+              <p className="text-[11px] text-rose-600 mt-2 leading-relaxed">
+                As notificações estão bloqueadas nas configurações do navegador. Libere por lá
+                para conseguir ativar aqui.
+              </p>
+            )}
+            {notifState === 'unsupported' && (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-2 leading-relaxed">
+                Este navegador não suporta notificações. No iPhone/iPad, instale o aplicativo na
+                Tela de Início para ativar.
+              </p>
+            )}
+            {notifState === 'ask' && (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-2 leading-relaxed">
+                Toque em "Receber" e confirme a permissão do navegador.
+              </p>
+            )}
+          </section>
+
+          <section aria-label="Som da notificação">
+            <p className="text-xs font-bold text-slate-500 dark:text-slate-400 mb-2">Som da notificação</p>
+            <div className="grid grid-cols-2 gap-2" role="group" aria-label="Som da notificação">
+              <button
+                type="button"
+                aria-pressed={notifSound}
+                onClick={() => toggleNotifSound(true)}
+                className={`flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-2xl text-sm font-bold border ${notifSound ? 'bg-emerald-100 border-emerald-300 text-emerald-900' : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'}`}
+              >
+                <Volume2 className="w-4 h-4" /> Com som
+              </button>
+              <button
+                type="button"
+                aria-pressed={!notifSound}
+                onClick={() => toggleNotifSound(false)}
+                className={`flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-2xl text-sm font-bold border ${!notifSound ? 'bg-rose-100 border-rose-300 text-rose-900' : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'}`}
+              >
+                <VolumeX className="w-4 h-4" /> Sem som
+              </button>
+            </div>
+          </section>
+        </div>
+
+        <div className="mt-auto px-5 pb-6 pt-4 flex justify-center">
+          <a
+            href={STORE_WHATSAPP_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Falar com a loja no WhatsApp"
+            title="Falar com a loja no WhatsApp"
+            className="w-14 h-14 rounded-full bg-emerald-500 hover:bg-emerald-600 text-white flex items-center justify-center shadow-lg active:scale-95 transition-all"
+          >
+            <WhatsAppIcon className="w-7 h-7" />
+          </a>
+        </div>
+      </aside>
+    </div>
+  )}
+
+  {/* Barra de Navegação Inferior Fixa — só na loja do cliente */ }
+  {!adminEntry && (
       <nav className="fixed bottom-0 inset-x-0 z-30 safe-bottom-bar bg-white/90 backdrop-blur-lg border-t border-slate-200 rounded-t-3xl shadow-lg overflow-hidden">
         <div className="max-w-4xl lg:max-w-7xl mx-auto grid grid-cols-3 lg:px-8">
           <button
@@ -4547,6 +4762,7 @@ export function App() {
           </button>
         </div>
       </nav>
+  )}
 
       {/* Popup de nova versão disponível */}
       {updateAvailable && !updateDismissed && (

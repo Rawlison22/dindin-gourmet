@@ -208,6 +208,27 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true });
     }
 
+    // 1b. Cliente desligou as notificações no menu: apaga a própria
+    // assinatura (sessão verificada; só apaga se for dela).
+    if (action === 'unsubscribe') {
+      const guestId = getVerifiedGuestId(req);
+      if (!guestId) {
+        return res
+          .status(401)
+          .json({ error: 'Sessão não identificada. Recarregue a página e tente novamente.' });
+      }
+      const endpoint = typeof body.endpoint === 'string' ? body.endpoint.trim() : '';
+      if (!isAllowedPushEndpoint(endpoint)) {
+        return res.status(400).json({ error: 'Endpoint inválido.' });
+      }
+      const ref = getDb().collection('push_subscriptions').doc(subscriptionDocId(endpoint));
+      const snap = await ref.get();
+      if (snap.exists && (snap.data() || {}).guestId === guestId) {
+        await ref.delete();
+      }
+      return res.status(200).json({ ok: true });
+    }
+
     // 2. Administrador salva/atualiza sua assinatura push exclusiva para receber novos pedidos e feedbacks
     if (action === 'subscribe-admin') {
       const isAdmin = await verifyAdmin(req.headers.authorization);
