@@ -4630,7 +4630,7 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
                 type="button"
                 aria-pressed={theme === 'dark'}
                 onClick={() => setTheme('dark')}
-                className={`flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-2xl text-sm font-bold border ${theme === 'dark' ? 'bg-slate-800 border-slate-600 text-white' : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'}`}
+                className={`flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-2xl text-sm font-bold border ${theme === 'dark' ? 'bg-indigo-600 border-indigo-500 text-white dark:bg-indigo-500/25 dark:border-indigo-400/60 dark:text-indigo-100' : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'}`}
               >
                 <Moon className="w-4 h-4" /> Escuro
               </button>

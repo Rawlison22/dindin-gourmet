@@ -89,6 +89,17 @@ test('ícone do admin é diferente do da loja (logo com selo ADMIN)', () => {
   }
 });
 
+test('drawer de configurações legível no tema escuro', () => {
+  const css = read('src/index.css');
+  // Selecionado verde (Receber/Com som): texto e borda claros no escuro.
+  assert.match(css, /\.dark \.text-emerald-900,/);
+  assert.match(css, /\.dark \.border-emerald-300 \{ border-color: rgba\(16, 185, 129, 0\.45\); \}/);
+  // Botão "Escuro" selecionado em indigo, sem sumir no fundo do drawer.
+  const app = read('src/App.tsx');
+  assert.match(app, /bg-indigo-600 border-indigo-500 text-white dark:bg-indigo-500\/25/);
+  assert.doesNotMatch(app, /bg-slate-800 border-slate-600 text-white/);
+});
+
 test('clique em notificação reutiliza a janela da mesma área (admin × loja)', () => {
   const sw = read('public/sw.js');
   assert.match(sw, /targetIsAdmin/);
