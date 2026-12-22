@@ -6,7 +6,6 @@ import {
   ChevronRight,
   ClipboardList,
   Download,
-  Eye,
   Factory,
   Film,
   ImagePlus,
@@ -173,8 +172,6 @@ interface AdminPanelProps {
   productionContent?: React.ReactNode;
   initialSection?: 'orders' | 'production';
   // Instalação do app do admin (Android/PC/iOS): botão só quando instalável.
-  canInstallApp?: boolean;
-  onInstallApp?: () => void;
 }
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({
@@ -204,8 +201,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   setAdminMessage,
   productionContent,
   initialSection = 'orders',
-  canInstallApp = false,
-  onInstallApp,
 }) => {
   // Abas do topo em um nível só (pedido do Luan em 2026-12-22): Painel da
   // loja, Pedidos, Produtos, Cupons, Contabilidade, Moderação e Estoque de
@@ -580,14 +575,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // Contabilidade
   const [accountingPeriod, setAccountingPeriod] = useState<'today' | '7d' | 'month' | 'all'>('today');
   const [nowTs, setNowTs] = useState<number>(() => Date.now());
+  // Relógio do painel: atualiza a cada minuto para o aviso de flash a
+  // caminho há mais de 1 hora aparecer sem precisar recarregar.
+  useEffect(() => {
+    const timer = setInterval(() => setNowTs(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
   const [showAccountingLog, setShowAccountingLog] = useState(false);
   const [stockLogFilter, setStockLogFilter] = useState<'all' | 'in' | 'out'>('all');
 
   const adminActiveOrders = ordersToShowInAdmin.filter((o) => !isFinalStatus(o.status));
   const adminFinishedOrders = ordersToShowInAdmin.filter((o) => isFinalStatus(o.status));
+  // Flash a caminho há muito tempo (>60 min desde "Saiu para Entrega"):
+  // entra em "Precisa de atenção" para o Luan marcar entregue com um toque
+  // (ou o cliente confirma em "Recebi meu pedido" e sai daqui sozinho).
+  const isStaleFlashOrder = (o: Order) =>
+    o.status === 'Saiu para Entrega' &&
+    o.deliveryMode !== 'pickup' &&
+    o.deliveryMode !== 'scheduled' &&
+    typeof o.statusUpdatedAt === 'number' &&
+    nowTs - o.statusUpdatedAt > 60 * 60 * 1000;
   // D5: atenção visível mesmo em pedido finalizado/cancelado pago.
   const attentionOrders = ordersToShowInAdmin.filter(
-    (o) => (o.needsAdminAttention && !o.attentionResolvedAt) || o.refundPending
+    (o) =>
+      (o.needsAdminAttention && !o.attentionResolvedAt) || o.refundPending || isStaleFlashOrder(o)
   );
 
   const openNewProduct = () => {
@@ -1332,6 +1343,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </button>
               </div>
             )}
+            {isStaleFlashOrder(order) && (
+              <p className="text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-2 py-1 mt-1">
+                🛵 Entrega flash a caminho há mais de 1 hora — confira se já entregou e toque em
+                “Entregue” (o cliente também pode confirmar em “Recebi meu pedido”).
+              </p>
+            )}
+            {order.deliveredBy === 'customer' && order.status === 'Entregue' && (
+              <p className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl px-2 py-1 mt-1">
+                ✅ Cliente confirmou o recebimento (“Recebi meu pedido”).
+              </p>
+            )}
             {order.cashConfirmationPending && order.status === 'Aguardando Pagamento' && (
               <p className="text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-2 py-1 mt-1">
                 💵 Pedido em dinheiro aguardando confirmação — toque em “Pedido Recebido” para
@@ -1485,8 +1507,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   return (
     <div className="space-y-4 animate-tab-enter">
-      <div className="flex items-center gap-2">
-      <div role="tablist" aria-label="Abas da administração" className="flex flex-1 flex-nowrap gap-2 overflow-x-auto pb-1 -mx-1 px-1 lg:justify-center">
+      <div role="tablist" aria-label="Abas da administração" className="flex flex-nowrap gap-2 overflow-x-auto pb-1 -mx-1 px-1 lg:justify-center">
         <button
           type="button"
           role="tab"
@@ -1560,30 +1581,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           <Factory className="w-4 h-4 sm:w-5 sm:h-5" />
           <span>Estoque de produção</span>
         </button>
-      </div>
-        {/* Atalho discreto para a loja do cliente, em nova aba para o
-            admin continuar aberto atrás. */}
-        <a
-          href="/"
-          target="_blank"
-          rel="noopener noreferrer"
-          title="Abrir a loja do cliente em nova aba"
-          className="min-h-11 shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full text-sm font-semibold border border-dashed border-slate-300 text-slate-600 hover:bg-white dark:border-slate-500 dark:text-slate-200 dark:hover:bg-slate-700/80 transition-colors"
-        >
-          <Eye className="w-4 h-4" />
-          <span>Ver a vitrine</span>
-        </a>
-        {canInstallApp && onInstallApp && (
-          <button
-            type="button"
-            onClick={onInstallApp}
-            title="Instalar o app do administrador neste aparelho"
-            className="min-h-11 shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full text-sm font-semibold border border-dashed border-slate-300 text-slate-600 hover:bg-white dark:border-slate-500 dark:text-slate-200 dark:hover:bg-slate-700/80 transition-colors"
-          >
-            <Download className="w-4 h-4" />
-            <span>Instalar app</span>
-          </button>
-        )}
       </div>
 
       {/* Aba Painel da loja: card de controle (loja aberta/fechada, entrega

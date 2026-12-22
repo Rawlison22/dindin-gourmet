@@ -1,5 +1,7 @@
 import { checkRateLimit, clientIp, getDb, isOrderId, readBody, verifyAdmin } from './_lib.js';
-import { OrderError, updateOrderStatusAdmin } from './_stock.js';
+import { getVerifiedGuestId } from './_session.js';
+import { adminOrderPushUrl, sendAdminPush } from './_push.js';
+import { confirmOrderReceivedByCustomer, OrderError, updateOrderStatusAdmin } from './_stock.js';
 
 const STATUSES = [
   'Pedido Recebido',
@@ -15,11 +17,53 @@ const STATUSES = [
 // /api/cancel-order (devolve estoque/cupom).
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Método não permitido.' });
+  const body = readBody(req);
+  // Cliente confirma o recebimento ("Recebi meu pedido"): posse pelo cookie
+  // assinado, servidor confere dono + estado. Dobrado neste endpoint por
+  // causa do limite de funções da Vercel. Não cancela nem muda outro status.
+  if (body.action === 'customer-received') {
+    try {
+      if (!isOrderId(body.orderId)) {
+        return res.status(400).json({ error: 'Pedido inválido.' });
+      }
+      const db = getDb();
+      const rl = await checkRateLimit(db, `customer-received:ip:${clientIp(req)}`, {
+        limit: 30,
+        windowMs: 60 * 60 * 1000,
+      });
+      if (!rl.ok) {
+        return res.status(429).json({ error: 'Muitas tentativas. Aguarde alguns minutos.' });
+      }
+      const guestId = getVerifiedGuestId(req);
+      if (!guestId) {
+        return res.status(403).json({ error: 'Não foi possível confirmar este pedido.' });
+      }
+      const result = await confirmOrderReceivedByCustomer(db, body.orderId, guestId);
+      if (!result.alreadyConfirmed) {
+        // Avisa o Luan; clique cai direto naquele pedido na aba Pedidos.
+        await sendAdminPush({
+          title: `Cliente confirmou a entrega ${body.orderId}`,
+          body: `${result.order?.customer?.name || 'Cliente'} tocou em "Recebi meu pedido" — pedido marcado como entregue.`,
+          url: adminOrderPushUrl(body.orderId),
+          tag: `admin-order-${body.orderId}-customer-received`,
+          quotaChannel: 'order',
+        }).catch((err) => console.error('customer-received push admin', err?.message || err));
+      }
+      return res.status(200).json({ ok: true, status: result.status, alreadyConfirmed: result.alreadyConfirmed });
+    } catch (err) {
+      if (err instanceof OrderError) {
+        const status = err.code === 'not_owner' || err.code === 'not_found' ? 403 : 409;
+        const error = status === 403 ? 'Não foi possível confirmar este pedido.' : err.message;
+        return res.status(status).json({ error, code: err.code });
+      }
+      console.error('customer-received', err);
+      return res.status(500).json({ error: 'Erro ao confirmar o recebimento. Tente novamente.' });
+    }
+  }
   try {
     if (!(await verifyAdmin(req.headers.authorization))) {
       return res.status(403).json({ error: 'Acesso restrito ao administrador.' });
     }
-    const body = readBody(req);
     if (!isOrderId(body.orderId) || !STATUSES.includes(body.status)) {
       return res.status(400).json({ error: 'Pedido ou status inválido.' });
     }

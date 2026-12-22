@@ -27,7 +27,7 @@ test('sete abas lado a lado no topo, na ordem pedida, com contadores', () => {
   }
   // Uma fileira só, rolável na horizontal no celular.
   assert.match(panel, /role="tablist" aria-label="Abas da administração"/);
-  assert.match(panel, /flex flex-1 flex-nowrap gap-2 overflow-x-auto/);
+  assert.match(panel, /flex flex-nowrap gap-2 overflow-x-auto/);
   for (const sec of ['panel', 'orders', 'products', 'coupons', 'accounting', 'moderation', 'production']) {
     assert.match(panel, new RegExp(`aria-selected=\\{adminSection === '${sec}'\\}`), sec);
     assert.match(panel, new RegExp(`setAdminSection\\('${sec}'\\)`), sec);
@@ -86,12 +86,16 @@ test('abas no estilo grande do topo, sem botãozinho verde', () => {
   assert.match(panel, /initialSection = 'orders'/);
 });
 
-test('botão Ver a vitrine leva à loja do cliente em nova aba', () => {
+test('botão Ver a vitrine fica no cabeçalho do admin, não ao lado das abas', () => {
+  const app = read('src/App.tsx');
   const panel = read('src/components/AdminPanel.tsx');
-  assert.match(panel, /<span>Ver a vitrine<\/span>/);
-  assert.match(panel, /href="\/"\s+target="_blank"\s+rel="noopener noreferrer"/);
-  // Fora do tablist, para não confundir com aba.
-  assert.ok(panel.indexOf('Ver a vitrine') > panel.indexOf('aria-label="Abas da administração"'));
+  // No cabeçalho (só na entrada do admin), nova aba, fora do tablist.
+  assert.match(app, /adminEntry && \([\s\S]*?<span>Ver a vitrine<\/span>/);
+  assert.match(app, /href="\/"\s+target="_blank"\s+rel="noopener noreferrer"/);
+  assert.ok(app.indexOf('Ver a vitrine') < app.indexOf('</header>'));
+  // Nada de botão fixo quebrando a fila de abas.
+  assert.doesNotMatch(panel, /Ver a vitrine/);
+  assert.match(panel, /className="flex flex-nowrap gap-2 overflow-x-auto/);
 });
 
 test('notificação sempre cai no local certo, mesmo com a aba Painel nova', () => {
