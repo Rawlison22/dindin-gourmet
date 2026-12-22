@@ -6,6 +6,7 @@ import {
   ChevronRight,
   ClipboardList,
   Download,
+  Eye,
   Factory,
   Film,
   ImagePlus,
@@ -1465,8 +1466,98 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     );
   };
 
+  // Abas grandes do topo, no estilo das antigas "Painel da loja | Estoque
+  // de produção" (pedido do Luan em 2026-12-22): pílula grande, fundo
+  // escuro translúcido e borda clara na selecionada; nada de botãozinho
+  // pequeno com selecionada verde.
+  const adminTabClass = (active: boolean) =>
+    `min-h-11 px-5 py-2.5 rounded-full text-sm sm:text-base font-bold shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 border transition-colors ${
+      active
+        ? 'bg-slate-800 text-white border-slate-800 dark:bg-slate-700/80 dark:border-slate-300'
+        : 'bg-white/70 text-slate-600 border-slate-200 hover:bg-white dark:bg-slate-800/60 dark:text-slate-200 dark:border-slate-600 dark:hover:bg-slate-700/80'
+    }`;
+
   return (
     <div className="space-y-4 animate-tab-enter">
+      <div className="flex items-center gap-2">
+      <div role="tablist" aria-label="Abas da administração" className="flex flex-1 flex-nowrap gap-2 overflow-x-auto pb-1 -mx-1 px-1 lg:justify-center">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={adminSection === 'orders'}
+          onClick={() => setAdminSection('orders')}
+          className={adminTabClass(adminSection === 'orders')}
+        >
+          Pedidos ({ordersToShowInAdmin.length})
+          {attentionOrders.length > 0 && (
+            <span className="ml-1 bg-red-500 text-white text-[10px] font-extrabold px-1.5 py-0.5 rounded-full">
+              ⚠️ {attentionOrders.length}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={adminSection === 'products'}
+          onClick={() => setAdminSection('products')}
+          className={adminTabClass(adminSection === 'products')}
+        >
+          Produtos ({products.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={adminSection === 'coupons'}
+          onClick={() => setAdminSection('coupons')}
+          className={adminTabClass(adminSection === 'coupons')}
+        >
+          <Tag className="w-4 h-4 sm:w-5 sm:h-5" />
+          <span>Cupons ({coupons.length})</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={adminSection === 'accounting'}
+          onClick={() => setAdminSection('accounting')}
+          className={adminTabClass(adminSection === 'accounting')}
+        >
+          <ClipboardList className="w-4 h-4 sm:w-5 sm:h-5" />
+          <span>Contabilidade</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={adminSection === 'moderation'}
+          onClick={() => setAdminSection('moderation')}
+          className={adminTabClass(adminSection === 'moderation')}
+        >
+          <MessageSquareWarning className="w-4 h-4 sm:w-5 sm:h-5" />
+          <span>Moderação</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={adminSection === 'production'}
+          onClick={() => setAdminSection('production')}
+          className={adminTabClass(adminSection === 'production')}
+        >
+          <Factory className="w-4 h-4 sm:w-5 sm:h-5" />
+          <span>Estoque de produção</span>
+        </button>
+      </div>
+        {/* Atalho discreto para a loja do cliente, em nova aba para o
+            admin continuar aberto atrás. */}
+        <a
+          href="/"
+          target="_blank"
+          rel="noopener noreferrer"
+          title="Abrir a loja do cliente em nova aba"
+          className="min-h-11 shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full text-sm font-semibold border border-dashed border-slate-300 text-slate-600 hover:bg-white dark:border-slate-500 dark:text-slate-200 dark:hover:bg-slate-700/80 transition-colors"
+        >
+          <Eye className="w-4 h-4" />
+          <span>Ver a vitrine</span>
+        </a>
+      </div>
       <div className="bg-slate-800 text-white rounded-3xl p-4 space-y-3">
         <div className="flex items-start justify-between gap-2">
           <div>
@@ -1504,84 +1595,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               Sair
             </button>
           </div>
-        </div>
-
-        <div role="tablist" aria-label="Abas da administração" className="flex flex-nowrap gap-2 overflow-x-auto pb-1 -mx-1 px-1">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={adminSection === 'orders'}
-            onClick={() => setAdminSection('orders')}
-            className={`px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 whitespace-nowrap ${
-              adminSection === 'orders' ? 'bg-emerald-500 text-white' : 'bg-white/10'
-            }`}
-          >
-            Pedidos ({ordersToShowInAdmin.length})
-            {attentionOrders.length > 0 && (
-              <span className="ml-1 bg-red-500 text-white text-[10px] font-extrabold px-1.5 py-0.5 rounded-full">
-                ⚠️ {attentionOrders.length}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={adminSection === 'products'}
-            onClick={() => setAdminSection('products')}
-            className={`px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 whitespace-nowrap ${
-              adminSection === 'products' ? 'bg-emerald-500 text-white' : 'bg-white/10'
-            }`}
-          >
-            Produtos ({products.length})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={adminSection === 'coupons'}
-            onClick={() => setAdminSection('coupons')}
-            className={`px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 whitespace-nowrap inline-flex items-center gap-1 ${
-              adminSection === 'coupons' ? 'bg-emerald-500 text-white' : 'bg-white/10'
-            }`}
-          >
-            <Tag className="w-3.5 h-3.5" />
-            <span>Cupons ({coupons.length})</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={adminSection === 'accounting'}
-            onClick={() => setAdminSection('accounting')}
-            className={`px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 whitespace-nowrap inline-flex items-center gap-1 ${
-              adminSection === 'accounting' ? 'bg-emerald-500 text-white' : 'bg-white/10'
-            }`}
-          >
-            <ClipboardList className="w-3.5 h-3.5" />
-            <span>Contabilidade</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={adminSection === 'moderation'}
-            onClick={() => setAdminSection('moderation')}
-            className={`px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 whitespace-nowrap inline-flex items-center gap-1 ${
-              adminSection === 'moderation' ? 'bg-emerald-500 text-white' : 'bg-white/10'
-            }`}
-          >
-            <MessageSquareWarning className="w-3.5 h-3.5" />
-            <span>Moderação</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={adminSection === 'production'}
-            onClick={() => setAdminSection('production')}
-            className={`px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 whitespace-nowrap inline-flex items-center gap-1 ${
-              adminSection === 'production' ? 'bg-emerald-500 text-white' : 'bg-white/10'
-            }`}
-          >
-            <Factory className="w-3.5 h-3.5" />
-            <span>Estoque de produção</span>
-          </button>
         </div>
 
         {/* Controle rápido: Loja Aberta / Fechada */}
