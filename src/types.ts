@@ -193,3 +193,80 @@ export interface StockLogEntry {
   createdAtTimestamp: number;
   source?: 'firestore' | 'order_history';
 }
+
+// ---------- Estoque de produção (insumos) — só admin, página /producao ----------
+export type IngredientUnit = 'ml' | 'g' | 'un';
+
+export interface ProductionIngredient {
+  id: string;
+  name: string;
+  unit: IngredientUnit;
+  quantity: number;
+  minQuantity: number | null;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+export interface RecipeItem {
+  ingredientId: string;
+  quantityPerUnit: number; // na unidade do insumo, por 1 dindin
+}
+
+export interface ProductionRecipe {
+  id: string; // = productId
+  productId: string;
+  productName: string;
+  items: RecipeItem[];
+  updatedAt?: number;
+}
+
+export interface ProductionDebit {
+  ingredientId: string;
+  ingredientName: string;
+  unit: IngredientUnit;
+  quantity: number;
+  balanceAfter: number;
+}
+
+export interface ProductionMovement {
+  id: string;
+  type: 'production' | 'purchase' | 'adjustment';
+  createdAt: number;
+  productId?: string;
+  productName?: string;
+  quantity?: number;
+  stockAfter?: number;
+  noRecipe?: boolean;
+  debits?: ProductionDebit[];
+  ingredientId?: string;
+  ingredientName?: string;
+  unit?: IngredientUnit;
+  delta?: number;
+  balanceAfter?: number;
+  note?: string;
+}
+
+export interface ProductionProduct {
+  id: string;
+  name: string;
+  stock: number;
+  available: boolean;
+  isCombo: boolean;
+}
+
+export interface ShoppingListItem {
+  ingredientId: string;
+  name: string;
+  unit: IngredientUnit;
+  quantity: number;
+  minQuantity: number | null;
+  missing: number;
+}
+
+export interface ProductionState {
+  ingredients: ProductionIngredient[];
+  recipes: ProductionRecipe[];
+  movements: ProductionMovement[];
+  products: ProductionProduct[];
+  shoppingList: ShoppingListItem[];
+}

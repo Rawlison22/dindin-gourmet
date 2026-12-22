@@ -55,6 +55,10 @@
   ],
   "rewrites": [
     {
+      "source": "/producao",
+      "destination": "/index.html"
+    },
+    {
       "destination": "/api/share-product",
       "has": [
         {

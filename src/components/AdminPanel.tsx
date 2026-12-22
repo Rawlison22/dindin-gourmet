@@ -6,6 +6,7 @@ import {
   ChevronRight,
   ClipboardList,
   Download,
+  Factory,
   Film,
   ImagePlus,
   MessageSquareWarning,
@@ -1613,6 +1614,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   ? 'Desligar entrega agendada'
                   : 'Ligar entrega agendada'}
             </button>
+          </div>
+          {/* Estoque de produção: página separada, abre em aba nova */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2">
+            <span className="text-xs font-bold flex items-center gap-1.5">
+              <Factory className="w-3.5 h-3.5" />
+              Estoque de produção (insumos e receitas)
+            </span>
+            <a
+              href="/producao"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-3 py-1 rounded-full text-xs font-bold transition-all bg-amber-500 hover:bg-amber-600 text-white"
+            >
+              Abrir estoque de produção
+            </a>
           </div>
           {!scheduledEnabled && (
             <p className="text-[11px] text-slate-200">
