@@ -147,6 +147,12 @@ import {
   parseGuestOrderTarget,
   type AdminNotificationTarget,
 } from './services/notificationTarget';
+import {
+  SWIPE_EDGE_PX,
+  resistedOffset,
+  swipeDecision,
+  type ClientTab,
+} from './services/tabSwipe';
 
 const FeedbackModal = lazy(() =>
   import('./components/FeedbackModal').then((m) => ({ default: m.FeedbackModal }))
@@ -632,6 +638,153 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
     const params = new URLSearchParams(window.location.search);
     return params.get('reviews') === '1' || params.get('tab') === 'reviews' ? 'rate' : undefined;
   });
+
+  // Gesto de arrastar entre as abas do cliente (Início → Carrinho →
+  // Pedidos): a página acompanha o dedo e completa/volta conforme
+  // distância e velocidade. Só nas páginas principais das abas: com o
+  // menu dos três tracinhos, detalhe de dindin ou qualquer modal aberto,
+  // o gesto não funciona. Também não começa em campo de formulário,
+  // carrossel horizontal nem na borda (gesto de voltar do iOS).
+  const mainRef = useRef<HTMLElement | null>(null);
+  const [swipeOffset, setSwipeOffset] = useState(0);
+  const [swipeAnimating, setSwipeAnimating] = useState(false);
+  const swipeRef = useRef<{
+    startX: number;
+    startY: number;
+    startTime: number;
+    lastX: number;
+    lastTime: number;
+    axis: 'pending' | 'horizontal' | 'vertical';
+    tab: ClientTab;
+  } | null>(null);
+  const suppressClickUntilRef = useRef(0);
+  const swipeBlocked =
+    adminEntry ||
+    drawerOpen ||
+    !!selectedProductId ||
+    isFeedbackOpen ||
+    isReviewsOpen ||
+    showIosInstallHelp;
+  const swipeStateRef = useRef({ blocked: swipeBlocked, tab: activeTab });
+  swipeStateRef.current = { blocked: swipeBlocked, tab: activeTab };
+
+  useEffect(() => {
+    // Escuta na página inteira (a aba pode ser curta, ex.: carrinho vazio,
+    // e o dedo arrasta abaixo do conteúdo); o deslize é só no <main>.
+    const el = document;
+
+    const isInteractiveTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof Element)) return true;
+      if (
+        target.closest(
+          'input, textarea, select, [contenteditable="true"], [data-no-swipe], header, nav, aside, [role="dialog"]'
+        )
+      ) {
+        return true;
+      }
+      // Carrossel/galeria com rolagem horizontal própria fica com o gesto.
+      let node: Element | null = target;
+      while (node && node !== document.body) {
+        if (node instanceof HTMLElement && node.scrollWidth > node.clientWidth + 4) {
+          const overflowX = window.getComputedStyle(node).overflowX;
+          if (overflowX === 'auto' || overflowX === 'scroll') return true;
+        }
+        node = node.parentElement;
+      }
+      return false;
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      const { blocked, tab } = swipeStateRef.current;
+      if (blocked || e.touches.length !== 1) return;
+      if (tab !== 'shop' && tab !== 'cart' && tab !== 'orders') return;
+      const touch = e.touches[0];
+      if (touch.clientX < SWIPE_EDGE_PX || touch.clientX > window.innerWidth - SWIPE_EDGE_PX) {
+        return;
+      }
+      if (isInteractiveTarget(e.target)) return;
+      swipeRef.current = {
+        startX: touch.clientX,
+        startY: touch.clientY,
+        startTime: e.timeStamp,
+        lastX: touch.clientX,
+        lastTime: e.timeStamp,
+        axis: 'pending',
+        tab,
+      };
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      const swipe = swipeRef.current;
+      if (!swipe || e.touches.length !== 1) return;
+      const touch = e.touches[0];
+      const dx = touch.clientX - swipe.startX;
+      const dy = touch.clientY - swipe.startY;
+      if (swipe.axis === 'pending') {
+        if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+        // Rolagem vertical ganha: o gesto de aba desiste sem travar a página.
+        swipe.axis = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'horizontal' : 'vertical';
+        if (swipe.axis === 'vertical') {
+          swipeRef.current = null;
+          return;
+        }
+      }
+      if (swipe.axis !== 'horizontal') return;
+      e.preventDefault();
+      swipe.lastX = touch.clientX;
+      swipe.lastTime = e.timeStamp;
+      setSwipeAnimating(false);
+      setSwipeOffset(resistedOffset(swipe.tab, dx));
+    };
+
+    const finishSwipe = (e: TouchEvent, cancelled: boolean) => {
+      const swipe = swipeRef.current;
+      swipeRef.current = null;
+      if (!swipe || swipe.axis !== 'horizontal') return;
+      const touch = e.changedTouches[0];
+      const dx = (touch ? touch.clientX : swipe.lastX) - swipe.startX;
+      const elapsed = Math.max(1, e.timeStamp - swipe.startTime);
+      const velocity = dx / elapsed;
+      const target = cancelled
+        ? null
+        : swipeDecision(swipe.tab, dx, velocity, window.innerWidth);
+      // Arrastou de verdade: o clique que o toque geraria ao soltar não vale.
+      if (Math.abs(dx) > 12) suppressClickUntilRef.current = Date.now() + 350;
+      setSwipeAnimating(true);
+      if (!target) {
+        setSwipeOffset(0);
+        return;
+      }
+      // Completa deslizando para fora e a aba nova entra do outro lado.
+      const direction = dx < 0 ? -1 : 1;
+      setSwipeOffset(direction * window.innerWidth * 0.4);
+      window.setTimeout(() => {
+        setActiveTab(target);
+        setSwipeAnimating(false);
+        setSwipeOffset(-direction * window.innerWidth * 0.25);
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            setSwipeAnimating(true);
+            setSwipeOffset(0);
+          });
+        });
+      }, 170);
+    };
+
+    const onTouchEnd = (e: TouchEvent) => finishSwipe(e, false);
+    const onTouchCancel = (e: TouchEvent) => finishSwipe(e, true);
+
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', onTouchEnd, { passive: true });
+    el.addEventListener('touchcancel', onTouchCancel, { passive: true });
+    return () => {
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchcancel', onTouchCancel);
+    };
+  }, []);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -2428,7 +2581,21 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
       </header>
 
       {/* Conteúdo Principal */}
-      <main className="max-w-4xl lg:max-w-7xl mx-auto px-3 sm:px-4 lg:px-8 pt-4 lg:pt-7">
+      <main
+        ref={mainRef}
+        onClickCapture={(e) => {
+          if (Date.now() < suppressClickUntilRef.current) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        }}
+        style={{
+          transform: swipeOffset ? `translateX(${swipeOffset}px)` : undefined,
+          transition: swipeAnimating ? 'transform 200ms ease-out' : undefined,
+          touchAction: 'pan-y',
+        }}
+        className="max-w-4xl lg:max-w-7xl mx-auto px-3 sm:px-4 lg:px-8 pt-4 lg:pt-7"
+      >
         {/* ABA 1: LOJA / CATÁLOGO (Sem abas de categorias) */}
   {
     activeTab === 'shop' && (

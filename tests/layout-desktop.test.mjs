@@ -8,7 +8,7 @@ const css = readFileSync(new URL('../src/index.css', import.meta.url), 'utf8');
 test('desktop: containers largos só a partir de lg (mobile/tablet intactos)', () => {
   // base continua max-w-4xl; o alargamento é só lg:
   assert.match(app, /max-w-4xl lg:max-w-7xl mx-auto px-3 sm:px-4 lg:px-8 pt-3/);
-  assert.match(app, /<main className="max-w-4xl lg:max-w-7xl/);
+  assert.match(app, /<main[\s\S]{0,600}className="max-w-4xl lg:max-w-7xl/);
   assert.match(app, /max-w-4xl lg:max-w-7xl mx-auto grid grid-cols-3/);
 });
 
