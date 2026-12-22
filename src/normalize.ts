@@ -641,6 +641,18 @@ export function normalizeStoreSettings(raw: unknown): StoreSettings {
   };
 }
 
+// Loja fechada (pedido do Luan em 2026-12-22): na loja do cliente, o
+// aviso vira popup sobrepondo tudo, com o app desfocado atrás e sem nada
+// para confirmar — o cliente não mexe em nada até a loja reabrir. No
+// admin NUNCA: é lá que ele reabre a loja. Só `open: false` explícito
+// (normalizeStoreSettings já trata ausente/malformado como aberta).
+export function storeClosedOverlayVisible(
+  settings: Pick<StoreSettings, 'open'>,
+  adminEntry: boolean
+): boolean {
+  return !adminEntry && settings.open === false;
+}
+
 // Banner da página inicial: com a agendada desligada no painel, ele NÃO
 // pode continuar anunciando frete grátis da agendada (confunde o cliente —
 // o checkout bloqueia, mas a promessa ficava na vitrine). Desligada, o

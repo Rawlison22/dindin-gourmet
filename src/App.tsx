@@ -114,6 +114,7 @@ import {
   normalizePendingAttempt,
   normalizeProfile,
   resolveAttemptOrderId,
+  storeClosedOverlayVisible,
   validateChangeFor,
   type PendingOrderAttempt,
 } from './normalize';
@@ -662,8 +663,13 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
     tab: ClientTab;
   } | null>(null);
   const suppressClickUntilRef = useRef(0);
+  // Loja fechada: popup sobrepondo tudo na loja do cliente (sem botão,
+  // sem fechar) até reabrir; no admin nunca aparece. O estado vem do
+  // onSnapshot de settings/store, então some sozinho ao reabrir.
+  const storeClosedOverlay = storeClosedOverlayVisible(storeSettings, adminEntry);
   const swipeBlocked =
     adminEntry ||
+    storeClosedOverlay ||
     drawerOpen ||
     !!selectedProductId ||
     isFeedbackOpen ||
@@ -1139,6 +1145,28 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
       () => setSettingsError(true)
     );
   }, []);
+
+  // Overlay de loja fechada: trava a rolagem do app atrás, prende o foco
+  // no aviso e não fecha por Esc/Tab — só some quando a loja reabrir
+  // (o onSnapshot acima atualiza storeSettings em tempo real).
+  const closedOverlayRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!storeClosedOverlay) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    closedOverlayRef.current?.focus();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Tab' || e.key === 'Escape') {
+        e.preventDefault();
+        closedOverlayRef.current?.focus();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [storeClosedOverlay]);
 
   // Cardápio em tempo real (também sincroniza preços atualizados no carrinho salvo)
   useEffect(() => {
@@ -2645,20 +2673,6 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
   {
     activeTab === 'shop' && (
       <div key="tab-shop" className="space-y-4 sm:space-y-5 animate-tab-enter">
-        {!storeSettings.open && (
-          <div className="bg-amber-50 border border-amber-200 rounded-3xl p-4 flex items-start gap-3 shadow-sm">
-            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-            <div className="space-y-0.5">
-              <p className="font-extrabold text-sm text-amber-900">
-                Loja temporariamente fechada
-              </p>
-              <p className="text-xs text-amber-800 leading-relaxed">
-                {storeSettings.closedMessage || 'Voltamos em breve! Você já pode conferir os sabores.'}
-              </p>
-            </div>
-          </div>
-        )}
-
         {settingsError && storeSettings.open && (
           <div className="bg-amber-50 border border-amber-200 rounded-3xl p-3.5 flex items-start gap-2.5">
             <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
@@ -5051,6 +5065,41 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
           onOrderReviewed={handleOrderReviewed}
         />
       </Suspense>
+
+      {/* Loja fechada: popup sobrepondo TUDO, app desfocado atrás, sem
+          nada para confirmar e sem como fechar — só reabrindo a loja
+          (some sozinho pelo onSnapshot de settings/store). Vale para
+          todas as abas do cliente; no admin nunca aparece. */}
+      {storeClosedOverlay && (
+        <div
+          ref={closedOverlayRef}
+          tabIndex={-1}
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="loja-fechada-titulo"
+          aria-describedby="loja-fechada-mensagem"
+          data-testid="loja-fechada-overlay"
+          className="fixed inset-0 z-[90] flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-md outline-none"
+          onClickCapture={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onTouchMoveCapture={(e) => e.preventDefault()}
+        >
+          <div className="w-full max-w-md rounded-3xl border border-amber-500/70 bg-[#2a1e05] px-5 py-5 shadow-2xl flex items-start gap-3">
+            <AlertTriangle className="w-6 h-6 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="space-y-1">
+              <p id="loja-fechada-titulo" className="font-extrabold text-base text-amber-300">
+                Loja temporariamente fechada
+              </p>
+              <p id="loja-fechada-mensagem" className="text-sm text-amber-100/90 leading-relaxed">
+                {storeSettings.closedMessage ||
+                  'Estamos fechados no momento! Voltamos em breve com dindins fresquinhos.'}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
