@@ -55,6 +55,10 @@
   ],
   "rewrites": [
     {
+      "source": "/api/production",
+      "destination": "/api/stock-logs?production=1"
+    },
+    {
       "source": "/producao",
       "destination": "/index.html"
     },

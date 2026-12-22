@@ -338,9 +338,18 @@ test('página /producao separada, botão no painel abre em aba nova', () => {
 });
 
 test('endpoint de produção exige admin e regras restringem as coleções', () => {
-  const handler = read('api/production.js');
+  // /api/production é rewrite para o endpoint existente (limite de 12
+  // funções do plano): a autenticação admin continua valendo lá.
+  const vercel = JSON.parse(read('vercel.json'));
+  assert.ok(
+    vercel.rewrites.some(
+      (r) => r.source === '/api/production' && r.destination === '/api/stock-logs?production=1'
+    )
+  );
+  const handler = read('api/stock-logs.js');
   assert.match(handler, /verifyAdmin\(req\.headers\.authorization\)/);
   assert.match(handler, /403/);
+  assert.match(handler, /handleProductionRequest/);
   const rules = read('firestore.rules');
   for (const collection of ['production_ingredients', 'production_recipes', 'production_movements']) {
     assert.match(rules, new RegExp(`match /${collection}/\\{doc\\} \\{\\s*allow read, write: if isAdmin\\(\\);`));

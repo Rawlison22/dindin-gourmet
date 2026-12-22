@@ -1,4 +1,5 @@
-import { clean, getDb, readBody, verifyAdmin } from './_lib.js';
+import { checkRateLimit, clean, clientIp, getDb, readBody, verifyAdmin } from './_lib.js';
+import { ProductionError, handleProductionRequest } from './_production.js';
 import { isSameSiteRequest } from './_session.js';
 
 const COLLECTION = 'stock_logs';
@@ -53,6 +54,29 @@ export default async function handler(req, res) {
     if (!isAdmin) return res.status(403).json({ error: 'Acesso negado.' });
 
     const db = getDb();
+
+    // Estoque de produção (/api/production via rewrite): mesmo endpoint
+    // físico porque o plano da Vercel aceita no máximo 12 funções.
+    if (req.query?.production) {
+      const rl = await checkRateLimit(db, `production:ip:${clientIp(req)}`, {
+        limit: 600,
+        windowMs: 60 * 60 * 1000,
+      });
+      if (!rl.ok) {
+        return res.status(429).json({ error: 'Muitas tentativas. Aguarde alguns minutos.' });
+      }
+      try {
+        return await handleProductionRequest(req, res, { db, readBody });
+      } catch (err) {
+        if (err instanceof ProductionError) {
+          return res
+            .status(err.code === 'not_found' ? 404 : 409)
+            .json({ error: err.message, code: err.code });
+        }
+        throw err;
+      }
+    }
+
     const col = db.collection(COLLECTION);
 
     if (req.method === 'GET') {

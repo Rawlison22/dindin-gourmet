@@ -423,3 +423,31 @@ export async function registerProduction(db, input = {}, { now = Date.now() } = 
     };
   });
 }
+
+// Handler HTTP (chamado por api/stock-logs.js via rewrite /api/production).
+// Não é um arquivo de função próprio porque o plano da Vercel aceita no
+// máximo 12 funções e a loja já usa as 12 — a 13ª quebra o deploy.
+// verifyAdmin/rate-limit são injetados por quem chama (api/_lib.js).
+const PRODUCTION_ACTIONS = {
+  saveIngredient: (db, body) => saveIngredient(db, body),
+  deleteIngredient: (db, body) => deleteIngredient(db, body.ingredientId),
+  purchase: (db, body) => registerPurchase(db, body),
+  adjustment: (db, body) => registerAdjustment(db, body),
+  saveRecipe: (db, body) => saveRecipe(db, body),
+  deleteRecipe: (db, body) => deleteRecipe(db, body.productId),
+  production: (db, body) => registerProduction(db, body),
+};
+
+export async function handleProductionRequest(req, res, { db, readBody }) {
+  if (req.method === 'GET') {
+    return res.status(200).json({ ok: true, ...(await getProductionState(db)) });
+  }
+  if (req.method !== 'POST') {
+    return res.status(405).json({ error: 'Método não permitido.' });
+  }
+  const body = readBody(req);
+  const run = PRODUCTION_ACTIONS[body.action];
+  if (!run) return res.status(400).json({ error: 'Ação inválida.' });
+  const result = await run(db, body);
+  return res.status(200).json({ ok: true, ...result });
+}
