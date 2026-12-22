@@ -140,6 +140,7 @@ import {
 import {
   NOTIF_ENABLED_KEY,
   NOTIF_SOUND_KEY,
+  initNotificationSound,
   notificationPrefState,
   playNotificationSound,
   readBoolPref,
@@ -429,6 +430,12 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
         document.removeEventListener('dragstart', blockDrag);
       }
     };
+  }, []);
+
+  // Som de notificação personalizado: pré-carrega e destrava na primeira
+  // interação (loja do cliente e admin, mesmo App).
+  useEffect(() => {
+    initNotificationSound();
   }, []);
 
   // Força tela cheia no Android quando aberto como aplicativo instalado (oculta botões do sistema)

@@ -32,6 +32,7 @@ import {
 import { sweepExpiredOnServer } from '../services/orderService';
 import { adminMessageKind, escapeCsvCell, parseStockInput, summarizeAccounting } from '../normalize';
 import { parseMoneyBR } from '../services/shippingService';
+import { playNotificationSound } from '../services/notificationSound';
 import { deleteCoupon, normalizeCouponCode, saveCoupon, toggleCouponActive } from '../services/couponService';
 import {
   INLINE_BUDGET_CHARS,
@@ -85,31 +86,6 @@ function formatWhatsAppLink(raw: string, orderId: string, name: string): string 
   if (digits.length !== 10 && digits.length !== 11) return null;
   const text = encodeURIComponent(`Olá ${name || ''}! Sobre seu pedido ${orderId} na Dindins Gourmet | Sonho Realizado:`);
   return `https://wa.me/55${digits}?text=${text}`;
-}
-
-function playNewOrderChime(): void {
-  if (typeof window === 'undefined') return;
-  try {
-    const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!Ctx) return;
-    const ctx = new Ctx();
-    const now = ctx.currentTime;
-    [660, 880].forEach((freq, i) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now + i * 0.12);
-      gain.gain.setValueAtTime(0.14, now + i * 0.12);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.12 + 0.25);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now + i * 0.12);
-      osc.stop(now + i * 0.12 + 0.26);
-    });
-    window.setTimeout(() => void ctx.close().catch(() => {}), 800);
-  } catch {
-    // navegador bloqueou áudio antes de interação
-  }
 }
 
 interface ProductDraft {
@@ -433,7 +409,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const prevOrderCountRef = useRef<number | null>(null);
   useEffect(() => {
     if (prevOrderCountRef.current !== null && ordersToShowInAdmin.length > prevOrderCountRef.current) {
-      if (soundEnabled) playNewOrderChime();
+      playNotificationSound(soundEnabled, { vibrate: true });
     }
     prevOrderCountRef.current = ordersToShowInAdmin.length;
   }, [ordersToShowInAdmin.length, soundEnabled]);
@@ -446,7 +422,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       } catch {
         // ignore
       }
-      if (next) playNewOrderChime();
+      if (next) playNotificationSound(true, { vibrate: true });
       return next;
     });
   };
