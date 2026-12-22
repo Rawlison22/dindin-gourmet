@@ -142,7 +142,11 @@ input[type='search']::-webkit-search-cancel-button {
 
 .dark .bg-emerald-50 { background-color: rgba(16, 185, 129, 0.14); }
 .dark .bg-emerald-100 { background-color: rgba(16, 185, 129, 0.22); }
-.dark .border-emerald-200 { border-color: rgba(16, 185, 129, 0.4); }
+.dark .border-emerald-200,
+.dark .border-emerald-300 { border-color: rgba(16, 185, 129, 0.45); }
+/* text-emerald-900 faltava: botão selecionado do drawer (Receber/Com som)
+   ficava verde-escuro sobre fundo escuro, ilegível */
+.dark .text-emerald-900,
 .dark .text-emerald-800,
 .dark .text-emerald-700,
 .dark .text-emerald-600 { color: #86efc4; }

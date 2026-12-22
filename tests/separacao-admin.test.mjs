@@ -24,7 +24,7 @@ test('entrada /admin separada; cliente não carrega painel/produção no início
   assert.match(app, /const AdminPanel = lazy/);
   assert.match(app, /const ProductionPage = lazy/);
   const vercel = JSON.parse(read('vercel.json'));
-  assert.ok(vercel.rewrites.some((r) => r.source === '/admin' && r.destination === '/index.html'));
+  assert.ok(vercel.rewrites.some((r) => r.source === '/admin' && r.destination === '/admin.html'));
 });
 
 test('loja do cliente sem botão, aba ou login de administrador', () => {

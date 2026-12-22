@@ -38,13 +38,16 @@ self.addEventListener('push', (event) => {
 });
 
 // Ao tocar na notificação, leva direto ao assunto dela (pedido no painel,
-// produto, avaliação, acompanhamento...). Com o app já aberto em outra
-// tela, navega a aba existente para a rota certa e foca; se navegar
-// falhar, abre uma nova janela na rota — nunca só foca a tela principal.
+// produto, avaliação, acompanhamento...). Loja e administração são dois
+// apps instaláveis no mesmo domínio: a notificação do admin reutiliza a
+// janela do admin e a do cliente, a da loja — nunca navega o outro app
+// por cima. Sem janela da mesma área aberta, abre uma nova na rota.
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const targetPath = event.notification.data?.url || '/?tab=orders';
-  const fullUrl = new URL(targetPath, self.location.origin).href;
+  const targetUrl = new URL(targetPath, self.location.origin);
+  const fullUrl = targetUrl.href;
+  const targetIsAdmin = targetUrl.pathname.replace(/\/+$/, '') === '/admin';
 
   event.waitUntil(
     (async () => {
@@ -59,7 +62,16 @@ self.addEventListener('notificationclick', (event) => {
           return false;
         }
       });
-      for (const client of sameOrigin) {
+      const sameArea = sameOrigin.filter((client) => {
+        try {
+          const clientIsAdmin =
+            new URL(client.url).pathname.replace(/\/+$/, '') === '/admin';
+          return clientIsAdmin === targetIsAdmin;
+        } catch {
+          return false;
+        }
+      });
+      for (const client of sameArea) {
         if ('navigate' in client) {
           try {
             const navigated = await client.navigate(fullUrl);
@@ -73,7 +85,7 @@ self.addEventListener('notificationclick', (event) => {
       if (self.clients.openWindow) {
         return self.clients.openWindow(fullUrl);
       }
-      const first = sameOrigin[0];
+      const first = sameArea[0];
       if (first && 'focus' in first) return first.focus();
     })()
   );

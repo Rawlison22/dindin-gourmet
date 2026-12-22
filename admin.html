@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- Entrada própria do administrador: manifest e título separados da
+         loja para o iPhone/Android instalarem o /admin como um segundo
+         app na tela inicial (o manifest da loja tem start_url "/"). -->
+    <link rel="manifest" href="/admin-manifest.webmanifest" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/admin-apple-touch-icon.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/admin-icon-192.png" />
+    <link rel="icon" type="image/png" sizes="512x512" href="/admin-icon-512.png" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta
+      name="description"
+      content="Administração da Dindins Gourmet | Sonho Realizado — painel da loja e estoque de produção."
+    />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="theme-color" content="#0f172a" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Admin Dindins" />
+    <title>Administração | Dindins Gourmet</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <noscript>
+      <p style="font-family: system-ui, sans-serif; text-align: center; padding: 2rem 1rem">
+        A administração da Dindins Gourmet precisa de JavaScript ativado. Ative o JavaScript no
+        navegador e recarregue a página.
+      </p>
+    </noscript>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
