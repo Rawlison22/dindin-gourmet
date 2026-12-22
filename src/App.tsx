@@ -304,11 +304,13 @@ function WhatsAppIcon({ className }: { className?: string }) {
 //   e-mail/senha) e tudo da administração junto — painel completo e estoque
 //   de produção como seção dentro do admin. Mesmo banco/APIs da loja.
 export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
-  const [adminSection, setAdminSection] = useState<'painel' | 'producao'>(() => {
-    if (typeof window === 'undefined') return 'painel';
-    const params = new URLSearchParams(window.location.search);
-    return params.get('secao') === 'producao' ? 'producao' : 'painel';
-  });
+  // Aba inicial do admin pode vir da URL (/admin?secao=producao, link antigo
+  // /producao): abre direto na aba Estoque de produção do topo único.
+  const initialAdminSection: 'orders' | 'production' =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('secao') === 'producao'
+      ? 'production'
+      : 'orders';
   // Consentimento de cookies
   const [consent, setConsent] = useState<Consent>(() => {
     const v = localStorage.getItem(CONSENT_KEY);
@@ -4210,32 +4212,9 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
   {
     adminEntry && adminUnlocked && (
       <div className="space-y-4">
-        <nav aria-label="Seções da administração" className="flex gap-2 justify-center">
-          <button
-            type="button"
-            onClick={() => setAdminSection('painel')}
-            className={`px-4 py-2 rounded-full text-sm font-bold ${adminSection === 'painel' ? 'bg-slate-800 text-white' : 'bg-white text-slate-600 border border-slate-200'}`}
-          >
-            Painel da loja
-          </button>
-          <button
-            type="button"
-            onClick={() => setAdminSection('producao')}
-            className={`px-4 py-2 rounded-full text-sm font-bold ${adminSection === 'producao' ? 'bg-slate-800 text-white' : 'bg-white text-slate-600 border border-slate-200'}`}
-          >
-            Estoque de produção
-          </button>
-        </nav>
-        {adminSection === 'producao' ? (
-          <ErrorBoundary compact>
-            <Suspense fallback={<p className="text-center text-xs text-slate-400 py-6">Carregando produção...</p>}>
-              <ProductionPage embedded />
-            </Suspense>
-          </ErrorBoundary>
-        ) : (
-      <ErrorBoundary compact>
-      <Suspense fallback={<p className="text-center text-xs text-slate-400 py-6">Carregando painel...</p>}>
-        <AdminPanel
+        <ErrorBoundary compact>
+          <Suspense fallback={<p className="text-center text-xs text-slate-400 py-6">Carregando painel...</p>}>
+            <AdminPanel
           firebaseReady={firebaseReady}
           productsLoading={productsLoading}
           productsError={productsError}
@@ -4268,11 +4247,17 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
           onExitAdmin={exitAdmin}
           adminMessage={adminMessage}
           setAdminMessage={setAdminMessage}
-          onOpenProduction={() => setAdminSection('producao')}
+          initialSection={initialAdminSection}
+          productionContent={
+            <ErrorBoundary compact>
+              <Suspense fallback={<p className="text-center text-xs text-slate-400 py-6">Carregando produção...</p>}>
+                <ProductionPage embedded />
+              </Suspense>
+            </ErrorBoundary>
+          }
         />
       </Suspense>
       </ErrorBoundary>
-        )}
       </div>
     )
   }

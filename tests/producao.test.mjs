@@ -329,7 +329,9 @@ test('produção é seção dentro do admin; /producao redireciona para /admin',
   assert.ok(vercel.rewrites.some((r) => r.source === '/producao' && r.destination === '/index.html'));
   assert.ok(vercel.rewrites.some((r) => r.source === '/admin' && r.destination === '/admin.html'));
   const panel = read('src/components/AdminPanel.tsx');
-  assert.match(panel, /onOpenProduction/);
+  // Produção é aba do topo do painel (2026-12-22), sem botão amarelo.
+  assert.match(panel, /<span>Estoque de produção<\/span>/);
+  assert.doesNotMatch(panel, /Abrir estoque de produção/);
   assert.doesNotMatch(panel, /href="\/producao"/);
   const page = read('src/components/ProductionPage.tsx');
   // Sem login admin não mostra dados: formulário de login antes do conteúdo.

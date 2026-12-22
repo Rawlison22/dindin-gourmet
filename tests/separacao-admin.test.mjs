@@ -41,15 +41,18 @@ test('loja do cliente sem botão, aba ou login de administrador', () => {
 
 test('admin junta painel completo e produção como seção, login de sempre', () => {
   const app = read('src/App.tsx');
-  assert.match(app, /Painel da loja/);
-  assert.match(app, /Estoque de produção/);
+  // Abas em um nível só no topo do painel (2026-12-22), produção inclusa.
+  assert.doesNotMatch(app, /Painel da loja/);
   assert.match(app, /<ProductionPage embedded \/>/);
-  assert.match(app, /onOpenProduction=\{\(\) => setAdminSection\('producao'\)\}/);
+  assert.match(app, /productionContent=\{/);
+  const panel = read('src/components/AdminPanel.tsx');
+  assert.match(panel, /Estoque de produção/);
+  assert.doesNotMatch(panel, /Abrir estoque de produção/);
   // Mesmo login: e-mail/senha do admin via Firebase Auth, sem mudar fluxo.
   assert.match(app, /signInWithEmailAndPassword\(auth, adminEmail\.trim\(\), adminPassword\)/);
   assert.match(app, /Acesso do Administrador/);
   // Seção inicial pode vir da URL (/admin?secao=producao).
-  assert.match(app, /params\.get\('secao'\) === 'producao'/);
+  assert.match(app, /get\('secao'\) === 'producao'/);
 });
 
 test('links antigos redirecionam para /admin preservando o destino', () => {
