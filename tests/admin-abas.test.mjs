@@ -26,7 +26,7 @@ test('seis abas lado a lado no topo, na ordem pedida, com contadores', () => {
   }
   // Uma fileira só, rolável na horizontal no celular.
   assert.match(panel, /role="tablist" aria-label="Abas da administração"/);
-  assert.match(panel, /flex flex-nowrap gap-2 overflow-x-auto/);
+  assert.match(panel, /flex flex-1 flex-nowrap gap-2 overflow-x-auto/);
   for (const sec of ['orders', 'products', 'coupons', 'accounting', 'moderation', 'production']) {
     assert.match(panel, new RegExp(`aria-selected=\\{adminSection === '${sec}'\\}`), sec);
     assert.match(panel, new RegExp(`setAdminSection\\('${sec}'\\)`), sec);
@@ -60,4 +60,29 @@ test('produção é aba do painel; controles da loja seguem visíveis', () => {
   // Destino de notificação continua mandando na aba (pedido/moderação).
   assert.match(panel, /setAdminSection\('orders'\)/);
   assert.match(panel, /setAdminSection\('moderation'\)/);
+});
+
+test('abas no estilo grande do topo, sem botãozinho verde', () => {
+  const panel = read('src/components/AdminPanel.tsx');
+  // Pílula grande: altura de toque confortável, texto grande, borda.
+  assert.match(panel, /const adminTabClass = \(active: boolean\)/);
+  assert.match(panel, /min-h-11 px-5 py-2\.5 rounded-full text-sm sm:text-base font-bold/);
+  // Selecionada: fundo escuro translúcido com borda clara no escuro.
+  assert.match(panel, /bg-slate-800 text-white border-slate-800 dark:bg-slate-700\/80 dark:border-slate-300/);
+  // Nada do formato pequeno com selecionada verde nas abas.
+  assert.doesNotMatch(panel, /adminSection === '\w+' \? 'bg-emerald-500 text-white'/);
+  // A fileira fica acima do card de controle, como as antigas abas do topo.
+  assert.ok(
+    panel.indexOf('aria-label="Abas da administração"') <
+      panel.indexOf('bg-slate-800 text-white rounded-3xl'),
+    'abas devem ficar acima do card',
+  );
+});
+
+test('botão Ver a vitrine leva à loja do cliente em nova aba', () => {
+  const panel = read('src/components/AdminPanel.tsx');
+  assert.match(panel, /<span>Ver a vitrine<\/span>/);
+  assert.match(panel, /href="\/"\s+target="_blank"\s+rel="noopener noreferrer"/);
+  // Fora do tablist, para não confundir com aba.
+  assert.ok(panel.indexOf('Ver a vitrine') > panel.indexOf('aria-label="Abas da administração"'));
 });
