@@ -327,7 +327,7 @@ test('produção é seção dentro do admin; /producao redireciona para /admin',
   assert.match(main, /secao', 'producao'/);
   const vercel = JSON.parse(read('vercel.json'));
   assert.ok(vercel.rewrites.some((r) => r.source === '/producao' && r.destination === '/index.html'));
-  assert.ok(vercel.rewrites.some((r) => r.source === '/admin' && r.destination === '/index.html'));
+  assert.ok(vercel.rewrites.some((r) => r.source === '/admin' && r.destination === '/admin.html'));
   const panel = read('src/components/AdminPanel.tsx');
   assert.match(panel, /onOpenProduction/);
   assert.doesNotMatch(panel, /href="\/producao"/);

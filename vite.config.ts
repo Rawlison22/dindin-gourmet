@@ -1,8 +1,45 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const rootDir = path.dirname(fileURLToPath(import.meta.url));
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+import {
+  adminAppleTouchIcon,
+  adminIcon192,
+  adminIcon512,
+} from './build/admin-icons-data.ts';
+
+// Ícones do app do administrador: PNGs reais gravados no build a partir do
+// base64 em build/admin-icons-data.ts (logo do Luan sobre fundo escuro com
+// selo ADMIN — diferente do ícone da loja, que segue como está).
+const ADMIN_ICONS: Record<string, string> = {
+  'admin-icon-512.png': adminIcon512,
+  'admin-icon-192.png': adminIcon192,
+  'admin-apple-touch-icon.png': adminAppleTouchIcon,
+};
+
+function adminIconsPlugin(): Plugin {
+  return {
+    name: 'admin-icons',
+    configureServer(server) {
+      for (const [file, base64] of Object.entries(ADMIN_ICONS)) {
+        server.middlewares.use(`/${file}`, (_req, res) => {
+          res.setHeader('Content-Type', 'image/png');
+          res.end(Buffer.from(base64, 'base64'));
+        });
+      }
+    },
+    writeBundle(options) {
+      const outDir = options.dir ? path.resolve(options.dir) : path.resolve('dist');
+      for (const [file, base64] of Object.entries(ADMIN_ICONS)) {
+        fs.writeFileSync(path.join(outDir, file), Buffer.from(base64, 'base64'));
+      }
+    },
+  };
+}
 
 const buildVersion = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 
@@ -31,5 +68,16 @@ export default defineConfig({
   define: {
     __APP_VERSION__: JSON.stringify(buildVersion),
   },
-  plugins: [react(), tailwindcss(), versionManifestPlugin(buildVersion)],
+  plugins: [react(), tailwindcss(), versionManifestPlugin(buildVersion), adminIconsPlugin()],
+  build: {
+    rollupOptions: {
+      // Dois HTMLs no mesmo domínio: a loja (index.html, manifest da loja)
+      // e a administração (admin.html, manifest próprio com start_url
+      // /admin) — assim cada um instala como app separado na tela inicial.
+      input: {
+        main: path.resolve(rootDir, 'index.html'),
+        admin: path.resolve(rootDir, 'admin.html'),
+      },
+    },
+  },
 });
