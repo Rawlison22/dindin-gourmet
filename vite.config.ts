@@ -17,6 +17,7 @@ import {
   storeMaskable192,
   storeMaskable512,
 } from './build/maskable-icons-data.ts';
+import { notificationSoundMp3 } from './build/notification-sound-data.ts';
 
 // Ícones do app do administrador: PNGs reais gravados no build a partir do
 // base64 em build/admin-icons-data.ts (logo do Luan sobre fundo escuro com
@@ -52,6 +53,29 @@ function adminIconsPlugin(): Plugin {
   };
 }
 
+// Som de notificação personalizado do Luan: MP3 real gravado no build a
+// partir do base64 em build/notification-sound-data.ts (o envio ao GitHub
+// só aceita texto). Servido em /sounds/notificacao.mp3.
+function notificationSoundPlugin(): Plugin {
+  return {
+    name: 'notification-sound',
+    configureServer(server) {
+      server.middlewares.use('/sounds/notificacao.mp3', (_req, res) => {
+        res.setHeader('Content-Type', 'audio/mpeg');
+        res.end(Buffer.from(notificationSoundMp3, 'base64'));
+      });
+    },
+    writeBundle(options) {
+      const outDir = options.dir ? path.resolve(options.dir) : path.resolve('dist');
+      fs.mkdirSync(path.join(outDir, 'sounds'), { recursive: true });
+      fs.writeFileSync(
+        path.join(outDir, 'sounds', 'notificacao.mp3'),
+        Buffer.from(notificationSoundMp3, 'base64')
+      );
+    },
+  };
+}
+
 const buildVersion = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 
 function versionManifestPlugin(version: string): Plugin {
@@ -79,7 +103,13 @@ export default defineConfig({
   define: {
     __APP_VERSION__: JSON.stringify(buildVersion),
   },
-  plugins: [react(), tailwindcss(), versionManifestPlugin(buildVersion), adminIconsPlugin()],
+  plugins: [
+    react(),
+    tailwindcss(),
+    versionManifestPlugin(buildVersion),
+    adminIconsPlugin(),
+    notificationSoundPlugin(),
+  ],
   build: {
     rollupOptions: {
       // Dois HTMLs no mesmo domínio: a loja (index.html, manifest da loja)

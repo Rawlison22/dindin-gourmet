@@ -43,35 +43,6 @@ export function writeBoolPref(key: string, value: boolean): void {
   }
 }
 
-// Som curto de notificação dentro do site (WebAudio, sem arquivo).
-// Só toca se a preferência estiver ligada; navegador pode exigir interação
-// prévia do usuário — nesse caso falha em silêncio, sem quebrar nada.
-export function playNotificationSound(enabled: boolean): void {
-  if (!enabled || typeof window === 'undefined') return;
-  try {
-    const Ctx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!Ctx) return;
-    const ctx = new Ctx();
-    const notes: Array<[number, number]> = [
-      [880, 0],
-      [1318.5, 0.12],
-    ];
-    for (const [freq, delay] of notes) {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.value = freq;
-      gain.gain.setValueAtTime(0.0001, ctx.currentTime + delay);
-      gain.gain.exponentialRampToValueAtTime(0.18, ctx.currentTime + delay + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + delay + 0.28);
-      osc.connect(gain).connect(ctx.destination);
-      osc.start(ctx.currentTime + delay);
-      osc.stop(ctx.currentTime + delay + 0.3);
-    }
-    window.setTimeout(() => void ctx.close().catch(() => {}), 700);
-  } catch {
-    // ignore
-  }
-}
+// Som de notificação dentro do site: arquivo personalizado do Luan
+// (src/services/notificationSound.ts), respeitando a preferência com/sem.
+export { initNotificationSound, playNotificationSound } from './notificationSound.ts';
