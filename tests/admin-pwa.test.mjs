@@ -67,7 +67,7 @@ test('build gera os dois HTMLs e o rewrite /admin aponta para o do admin', () =>
 test('ícone do admin é diferente do da loja (logo com selo ADMIN)', () => {
   const manifest = readJson('public/admin-manifest.webmanifest');
   assert.deepEqual(
-    manifest.icons.map((i) => i.src),
+    manifest.icons.filter((i) => i.purpose === 'any').map((i) => i.src),
     ['/admin-icon-192.png', '/admin-icon-512.png'],
   );
   const adminHtml = read('admin.html');
@@ -75,7 +75,7 @@ test('ícone do admin é diferente do da loja (logo com selo ADMIN)', () => {
   // Loja continua com os ícones dela, intocados.
   const loja = readJson('public/manifest.webmanifest');
   assert.deepEqual(
-    loja.icons.map((i) => i.src),
+    loja.icons.filter((i) => i.purpose === 'any').map((i) => i.src),
     ['/icon-192.png', '/icon-512.png'],
   );
   assert.match(read('index.html'), /href="\/apple-touch-icon\.png"/);
@@ -107,4 +107,39 @@ test('clique em notificação reutiliza a janela da mesma área (admin × loja)'
   assert.match(sw, /for \(const client of sameArea\)/);
   // Sem janela da mesma área, abre nova na rota do destino.
   assert.match(sw, /openWindow\(fullUrl\)/);
+});
+
+test('instalável no Android/PC: critérios do Chrome nos dois manifests', () => {
+  for (const [path, id] of [['public/manifest.webmanifest', '/'], ['public/admin-manifest.webmanifest', '/admin']]) {
+    const m = readJson(path);
+    assert.equal(m.id, id, path);
+    assert.ok(m.name && m.short_name && m.short_name.length <= 13, path);
+    assert.ok(m.start_url.startsWith(m.scope), path);
+    assert.ok(['standalone', 'fullscreen', 'minimal-ui'].includes(m.display), path);
+    assert.equal(m.prefer_related_applications, false, path);
+    for (const purpose of ['any', 'maskable']) {
+      const sizes = m.icons.filter((i) => i.purpose === purpose).map((i) => i.sizes);
+      assert.ok(sizes.includes('192x192') && sizes.includes('512x512'), `${path} ${purpose}`);
+    }
+  }
+  // Ícones maskable gravados no build a partir do base64 versionado.
+  const vite = read('vite.config.ts');
+  for (const f of ['icon-maskable-512.png', 'admin-icon-maskable-512.png']) assert.match(vite, new RegExp(f.replace('.', '\\.')));
+  const data = read('build/maskable-icons-data.ts');
+  for (const name of ['storeMaskable512', 'adminMaskable512']) assert.match(data, new RegExp(`export const ${name}`));
+});
+
+test('service worker com fetch handler e botão Instalar app nos dois lados', () => {
+  const sw = read('public/sw.js');
+  assert.match(sw, /addEventListener\('fetch'/);
+  assert.match(sw, /event\.respondWith\(fetch\(event\.request\)\)/);
+  const app = read('src/App.tsx');
+  // Loja: botão dentro do menu dos três tracinhos; some já instalado.
+  assert.match(app, /aria-label="Instalar aplicativo"/);
+  assert.match(app, /const showInstallButton = !isStandalone/);
+  assert.match(app, /canInstallApp=\{showInstallButton\}/);
+  // Admin: botão perto do Ver a vitrine, só quando instalável.
+  const panel = read('src/components/AdminPanel.tsx');
+  assert.match(panel, /canInstallApp && onInstallApp/);
+  assert.match(panel, /<span>Instalar app<\/span>/);
 });

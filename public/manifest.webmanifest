@@ -1,11 +1,14 @@
 {
   "name": "Dindins Gourmet | Sonho Realizado",
-  "short_name": "Dindins Gourmet | Sonho Realizado",
+  "short_name": "Dindins",
   "description": "Dindins Gourmet artesanais em João Pessoa - PB. Peça online e acompanhe seu pedido em tempo real.",
   "start_url": "/",
   "scope": "/",
   "display": "fullscreen",
-  "display_override": ["fullscreen", "standalone"],
+  "display_override": [
+    "fullscreen",
+    "standalone"
+  ],
   "orientation": "portrait",
   "background_color": "#f8fafc",
   "theme_color": "#f43f5e",
@@ -14,13 +17,29 @@
       "src": "/icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
     },
     {
       "src": "/icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-maskable-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
-  ]
+  ],
+  "id": "/",
+  "lang": "pt-BR",
+  "dir": "ltr",
+  "prefer_related_applications": false
 }

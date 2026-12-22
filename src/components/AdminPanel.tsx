@@ -172,6 +172,9 @@ interface AdminPanelProps {
   // Aba Estoque de produção: conteúdo (chunk lazy) vindo do App.
   productionContent?: React.ReactNode;
   initialSection?: 'orders' | 'production';
+  // Instalação do app do admin (Android/PC/iOS): botão só quando instalável.
+  canInstallApp?: boolean;
+  onInstallApp?: () => void;
 }
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({
@@ -201,11 +204,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   setAdminMessage,
   productionContent,
   initialSection = 'orders',
+  canInstallApp = false,
+  onInstallApp,
 }) => {
-  // Abas do topo em um nível só (pedido do Luan em 2026-12-22): Pedidos,
-  // Produtos, Cupons, Contabilidade, Moderação e Estoque de produção.
+  // Abas do topo em um nível só (pedido do Luan em 2026-12-22): Painel da
+  // loja, Pedidos, Produtos, Cupons, Contabilidade, Moderação e Estoque de
+  // produção. O card de controle da loja é o conteúdo da aba Painel.
   const [adminSection, setAdminSection] = useState<
-    'orders' | 'products' | 'coupons' | 'accounting' | 'moderation' | 'production'
+    'panel' | 'orders' | 'products' | 'coupons' | 'accounting' | 'moderation' | 'production'
   >(initialSection);
 
   // Confirmação dentro do painel (QA admin): window.confirm não apareceu no
@@ -1484,6 +1490,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         <button
           type="button"
           role="tab"
+          aria-selected={adminSection === 'panel'}
+          onClick={() => setAdminSection('panel')}
+          className={adminTabClass(adminSection === 'panel')}
+        >
+          <Store className="w-4 h-4 sm:w-5 sm:h-5" />
+          <span>Painel da loja</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={adminSection === 'orders'}
           onClick={() => setAdminSection('orders')}
           className={adminTabClass(adminSection === 'orders')}
@@ -1557,7 +1573,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           <Eye className="w-4 h-4" />
           <span>Ver a vitrine</span>
         </a>
+        {canInstallApp && onInstallApp && (
+          <button
+            type="button"
+            onClick={onInstallApp}
+            title="Instalar o app do administrador neste aparelho"
+            className="min-h-11 shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full text-sm font-semibold border border-dashed border-slate-300 text-slate-600 hover:bg-white dark:border-slate-500 dark:text-slate-200 dark:hover:bg-slate-700/80 transition-colors"
+          >
+            <Download className="w-4 h-4" />
+            <span>Instalar app</span>
+          </button>
+        )}
       </div>
+
+      {/* Aba Painel da loja: card de controle (loja aberta/fechada, entrega
+          agendada, alertas, som e Sair) só aparece aqui, não acima das
+          outras abas. */}
+      {adminSection === 'panel' && (
+        <>
       <div className="bg-slate-800 text-white rounded-3xl p-4 space-y-3">
         <div className="flex items-start justify-between gap-2">
           <div>
@@ -1728,6 +1761,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </button>
           )}
         </div>
+      )}
+        </>
       )}
 
       {adminMessage && (

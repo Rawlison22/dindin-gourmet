@@ -1,16 +1,17 @@
-// Topo do admin em um nível só de abas (pedido do Luan em 2026-12-22, com
-// print): Pedidos, Produtos, Cupons, Contabilidade, Moderação e Estoque de
-// produção lado a lado; sem o nível "Painel da loja | Estoque de produção"
-// e sem a linha/botão amarelo "Abrir estoque de produção".
+// Topo do admin em um nível só de abas (pedidos do Luan em 2026-12-22):
+// Painel da loja, Pedidos, Produtos, Cupons, Contabilidade, Moderação e
+// Estoque de produção lado a lado; sem a linha/botão amarelo "Abrir
+// estoque de produção". O card de controle é o conteúdo da aba Painel.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 
-test('seis abas lado a lado no topo, na ordem pedida, com contadores', () => {
+test('sete abas lado a lado no topo, na ordem pedida, com contadores', () => {
   const panel = read('src/components/AdminPanel.tsx');
   const labels = [
+    '<span>Painel da loja</span>',
     'Pedidos ({ordersToShowInAdmin.length})',
     'Produtos ({products.length})',
     'Cupons ({coupons.length})',
@@ -20,14 +21,14 @@ test('seis abas lado a lado no topo, na ordem pedida, com contadores', () => {
   ];
   let last = -1;
   for (const label of labels) {
-    const idx = panel.indexOf(label);
+    const idx = label.includes('Sair') ? panel.lastIndexOf('Sair') : panel.indexOf(label);
     assert.ok(idx > last, `aba fora de ordem ou ausente: ${label}`);
     last = idx;
   }
   // Uma fileira só, rolável na horizontal no celular.
   assert.match(panel, /role="tablist" aria-label="Abas da administração"/);
   assert.match(panel, /flex flex-1 flex-nowrap gap-2 overflow-x-auto/);
-  for (const sec of ['orders', 'products', 'coupons', 'accounting', 'moderation', 'production']) {
+  for (const sec of ['panel', 'orders', 'products', 'coupons', 'accounting', 'moderation', 'production']) {
     assert.match(panel, new RegExp(`aria-selected=\\{adminSection === '${sec}'\\}`), sec);
     assert.match(panel, new RegExp(`setAdminSection\\('${sec}'\\)`), sec);
   }
@@ -43,7 +44,7 @@ test('sem nível Painel/Produção e sem botão amarelo de produção', () => {
   assert.doesNotMatch(panel, /onOpenProduction/);
 });
 
-test('produção é aba do painel; controles da loja seguem visíveis', () => {
+test('produção é aba do painel; controles ficam na aba Painel da loja', () => {
   const app = read('src/App.tsx');
   const panel = read('src/components/AdminPanel.tsx');
   // Conteúdo da produção (chunk lazy) entra como aba do painel.
@@ -53,9 +54,13 @@ test('produção é aba do painel; controles da loja seguem visíveis', () => {
   // Link antigo /admin?secao=producao abre direto na aba de produção.
   assert.match(app, /get\('secao'\) === 'producao'/);
   assert.match(app, /initialSection=\{initialAdminSection\}/);
-  // Controles acessíveis acima do conteúdo de qualquer aba.
-  for (const label of ['Loja ABERTA para pedidos', 'Entrega agendada DISPONÍVEL', 'Alertas do administrador', 'Sair']) {
-    assert.match(panel, new RegExp(label), label);
+  // Card de controle + alertas só dentro da aba Painel da loja.
+  assert.match(panel, /\{adminSection === 'panel' && \(/);
+  const panelTab = panel.indexOf("adminSection === 'panel' && (");
+  const message = panel.indexOf('{adminMessage && (');
+  for (const label of ['Loja ABERTA para pedidos', 'Entrega agendada DISPONÍVEL', 'Alertas do administrador', '>\n              Sair']) {
+    const idx = label.includes('Sair') ? panel.lastIndexOf('Sair') : panel.indexOf(label);
+    assert.ok(idx > panelTab && idx < message, `${label} fora da aba Painel`);
   }
   // Destino de notificação continua mandando na aba (pedido/moderação).
   assert.match(panel, /setAdminSection\('orders'\)/);
@@ -71,12 +76,14 @@ test('abas no estilo grande do topo, sem botãozinho verde', () => {
   assert.match(panel, /bg-slate-800 text-white border-slate-800 dark:bg-slate-700\/80 dark:border-slate-300/);
   // Nada do formato pequeno com selecionada verde nas abas.
   assert.doesNotMatch(panel, /adminSection === '\w+' \? 'bg-emerald-500 text-white'/);
-  // A fileira fica acima do card de controle, como as antigas abas do topo.
+  // A fileira fica acima do conteúdo, como as antigas abas do topo.
   assert.ok(
     panel.indexOf('aria-label="Abas da administração"') <
       panel.indexOf('bg-slate-800 text-white rounded-3xl'),
     'abas devem ficar acima do card',
   );
+  // Aba inicial continua Pedidos (notificação manda na aba certa).
+  assert.match(panel, /initialSection = 'orders'/);
 });
 
 test('botão Ver a vitrine leva à loja do cliente em nova aba', () => {
@@ -85,4 +92,16 @@ test('botão Ver a vitrine leva à loja do cliente em nova aba', () => {
   assert.match(panel, /href="\/"\s+target="_blank"\s+rel="noopener noreferrer"/);
   // Fora do tablist, para não confundir com aba.
   assert.ok(panel.indexOf('Ver a vitrine') > panel.indexOf('aria-label="Abas da administração"'));
+});
+
+test('notificação sempre cai no local certo, mesmo com a aba Painel nova', () => {
+  const panel = read('src/components/AdminPanel.tsx');
+  // Pedido novo/atenção: aba Pedidos, rolado e destacado naquele pedido.
+  assert.match(panel, /if \(notificationTarget\.orderId\) \{[\s\S]*?setAdminSection\('orders'\)/);
+  assert.match(panel, /`admin-order-\$\{notificationTarget\.orderId\}`/);
+  // Avaliação/feedback: aba Moderação, no item.
+  assert.match(panel, /else if \(notificationTarget\.section\) \{[\s\S]*?setAdminSection\('moderation'\)/);
+  assert.match(panel, /`admin-moderation-\$\{notificationTarget\.itemId\}`/);
+  // A aba Painel nunca é destino de notificação.
+  assert.doesNotMatch(panel, /notificationTarget[\s\S]{0,200}setAdminSection\('panel'\)/);
 });
