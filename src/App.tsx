@@ -153,7 +153,10 @@ import {
 } from './services/notificationTarget';
 import {
   SWIPE_EDGE_PX,
+  neighborTab,
+  neighborTranslateX,
   resistedOffset,
+  swipeCompleteOffset,
   swipeDecision,
   type ClientTab,
 } from './services/tabSwipe';
@@ -658,8 +661,19 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
   // o gesto não funciona. Também não começa em campo de formulário,
   // carrossel horizontal nem na borda (gesto de voltar do iOS).
   const mainRef = useRef<HTMLElement | null>(null);
+  const swipeTrackRef = useRef<HTMLDivElement | null>(null);
   const [swipeOffset, setSwipeOffset] = useState(0);
   const [swipeAnimating, setSwipeAnimating] = useState(false);
+  // Página vizinha renderizada ao lado durante o arrasto (slide): quem
+  // arrasta já vê a página que vai entrar, sem tela em branco atrás
+  // (pedido do Luan em 2026-12-23).
+  const [swipeNeighbor, setSwipeNeighbor] = useState<ClientTab | null>(null);
+  const [swipeNeighborTop, setSwipeNeighborTop] = useState(0);
+  const swipeAnimTimeoutRef = useRef<number | null>(null);
+  const swipeCompletedRef = useRef(false);
+  // Aba que deve tocar a animação de entrada (clique na barra); no gesto
+  // a própria página já deslizou, então nada de animar de novo no fim.
+  const [animateTab, setAnimateTab] = useState<string | null>(activeTab);
   const swipeRef = useRef<{
     startX: number;
     startY: number;
@@ -684,6 +698,57 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
     showIosInstallHelp;
   const swipeStateRef = useRef({ blocked: swipeBlocked, tab: activeTab });
   swipeStateRef.current = { blocked: swipeBlocked, tab: activeTab };
+
+  useEffect(() => {
+    if (swipeCompletedRef.current) {
+      swipeCompletedRef.current = false;
+      setAnimateTab(null);
+    } else {
+      setAnimateTab(activeTab);
+    }
+  }, [activeTab]);
+
+  // Estilo de cada página principal dentro da trilha do slide: a atual
+  // acompanha o dedo e a vizinha fica encostada ao lado, no mesmo
+  // deslocamento, entrando pela direita ou pela esquerda.
+  const tabSlideStyle = (tab: ClientTab): React.CSSProperties | undefined => {
+    const transition = swipeAnimating
+      ? 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)'
+      : undefined;
+    if (tab === swipeNeighbor && tab !== activeTab) {
+      return {
+        position: 'absolute',
+        top: swipeNeighborTop,
+        left: 0,
+        right: 0,
+        zIndex: 10,
+        pointerEvents: 'none',
+        minHeight: '70dvh',
+        transform: neighborTranslateX(activeTab as ClientTab, tab, swipeOffset),
+        transition,
+        willChange: 'transform',
+      };
+    }
+    if (tab === activeTab && (swipeNeighbor || swipeOffset)) {
+      return {
+        position: 'relative',
+        zIndex: 1,
+        transform: `translateX(${swipeOffset}px)`,
+        transition,
+        willChange: 'transform',
+      };
+    }
+    return undefined;
+  };
+  const tabSlideClass = (tab: ClientTab, base: string): string => {
+    const enter =
+      tab === animateTab && !swipeNeighbor && !swipeOffset ? ' animate-tab-enter' : '';
+    const neighbor =
+      tab === swipeNeighbor && tab !== activeTab
+        ? ' bg-slate-50 px-3 sm:px-4 lg:px-8 pb-6'
+        : '';
+    return `${base}${enter}${neighbor}`;
+  };
 
   useEffect(() => {
     // Escuta na página inteira (a aba pode ser curta, ex.: carrinho vazio,
@@ -714,6 +779,13 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
     const onTouchStart = (e: TouchEvent) => {
       const { blocked, tab } = swipeStateRef.current;
       if (blocked || e.touches.length !== 1) return;
+      if (swipeAnimTimeoutRef.current !== null) {
+        window.clearTimeout(swipeAnimTimeoutRef.current);
+        swipeAnimTimeoutRef.current = null;
+        setSwipeAnimating(false);
+        setSwipeNeighbor(null);
+        setSwipeOffset(0);
+      }
       if (tab !== 'shop' && tab !== 'cart' && tab !== 'orders') return;
       const touch = e.touches[0];
       if (touch.clientX < SWIPE_EDGE_PX || touch.clientX > window.innerWidth - SWIPE_EDGE_PX) {
@@ -751,6 +823,19 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
       swipe.lastX = touch.clientX;
       swipe.lastTime = e.timeStamp;
       setSwipeAnimating(false);
+      setAnimateTab(null);
+      // A vizinha na direção do arrasto já aparece ao lado; se o dedo
+      // inverter a direção, troca a vizinha de lado. Nas pontas, sem
+      // vizinha, fica só a resistência.
+      const neighbor = neighborTab(swipe.tab, dx);
+      setSwipeNeighbor(neighbor);
+      if (neighbor && mainRef.current) {
+        // Alinha o topo da vizinha com a área visível (abaixo do
+        // cabeçalho fixo) quando a página atual está rolada para baixo.
+        const rect = mainRef.current.getBoundingClientRect();
+        const headerHeight = document.querySelector('header')?.clientHeight ?? 0;
+        setSwipeNeighborTop(rect.top < 0 ? -rect.top + headerHeight : 0);
+      }
       setSwipeOffset(resistedOffset(swipe.tab, dx));
     };
 
@@ -769,23 +854,30 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
       if (Math.abs(dx) > 12) suppressClickUntilRef.current = Date.now() + 350;
       setSwipeAnimating(true);
       if (!target) {
+        // Volta suave mostrando as duas páginas durante o retorno.
         setSwipeOffset(0);
+        swipeAnimTimeoutRef.current = window.setTimeout(() => {
+          swipeAnimTimeoutRef.current = null;
+          setSwipeNeighbor(null);
+          setSwipeNeighborTop(0);
+          setSwipeAnimating(false);
+        }, 250);
         return;
       }
-      // Completa deslizando para fora e a aba nova entra do outro lado.
-      const direction = dx < 0 ? -1 : 1;
-      setSwipeOffset(direction * window.innerWidth * 0.4);
-      window.setTimeout(() => {
+      // Completa o slide: a atual sai inteira e a vizinha, que já estava
+      // ao lado acompanhando o dedo, ocupa o lugar dela sem salto.
+      setSwipeNeighbor(target);
+      const pageWidth = swipeTrackRef.current?.clientWidth ?? window.innerWidth;
+      setSwipeOffset(swipeCompleteOffset(swipe.tab, target, pageWidth));
+      swipeAnimTimeoutRef.current = window.setTimeout(() => {
+        swipeAnimTimeoutRef.current = null;
+        swipeCompletedRef.current = true;
         setActiveTab(target);
+        setSwipeNeighbor(null);
+        setSwipeNeighborTop(0);
+        setSwipeOffset(0);
         setSwipeAnimating(false);
-        setSwipeOffset(-direction * window.innerWidth * 0.25);
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
-            setSwipeAnimating(true);
-            setSwipeOffset(0);
-          });
-        });
-      }, 170);
+      }, 250);
     };
 
     const onTouchEnd = (e: TouchEvent) => finishSwipe(e, false);
@@ -2670,16 +2762,26 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
           }
         }}
         style={{
-          transform: swipeOffset ? `translateX(${swipeOffset}px)` : undefined,
-          transition: swipeAnimating ? 'transform 200ms ease-out' : undefined,
           touchAction: 'pan-y',
         }}
         className="max-w-4xl lg:max-w-7xl mx-auto px-3 sm:px-4 lg:px-8 pt-4 lg:pt-7"
       >
+        {/* Trilha do slide entre as abas do cliente: durante o arrasto a
+            página vizinha renderiza ao lado da atual (ver tabSlideStyle),
+            recortada na largura da tela, sem tela em branco atrás. */}
+        <div
+          ref={swipeTrackRef}
+          className="relative overflow-x-clip -mx-3 sm:-mx-4 lg:-mx-8 px-3 sm:px-4 lg:px-8"
+        >
         {/* ABA 1: LOJA / CATÁLOGO (Sem abas de categorias) */}
   {
-    activeTab === 'shop' && (
-      <div key="tab-shop" className="space-y-4 sm:space-y-5 animate-tab-enter">
+    (activeTab === 'shop' || swipeNeighbor === 'shop') && (
+      <div
+        key="tab-shop"
+        aria-hidden={swipeNeighbor === 'shop' && activeTab !== 'shop'}
+        style={tabSlideStyle('shop')}
+        className={tabSlideClass('shop', 'space-y-4 sm:space-y-5')}
+      >
         {settingsError && storeSettings.open && (
           <div className="bg-amber-50 border border-amber-200 rounded-3xl p-3.5 flex items-start gap-2.5">
             <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
@@ -2994,8 +3096,13 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
 
   {/* ABA 2: CARRINHO E CHECKOUT */ }
   {
-    activeTab === 'cart' && (
-      <div key="tab-cart" className="space-y-4 animate-tab-enter">
+    (activeTab === 'cart' || swipeNeighbor === 'cart') && (
+      <div
+        key="tab-cart"
+        aria-hidden={swipeNeighbor === 'cart' && activeTab !== 'cart'}
+        style={tabSlideStyle('cart')}
+        className={tabSlideClass('cart', 'space-y-4')}
+      >
         <h2 className="font-extrabold text-lg text-slate-800 flex items-center gap-2">
           <ShoppingBag className="w-5 h-5 text-rose-500" /> Seu Carrinho
         </h2>
@@ -3904,8 +4011,13 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
 
   {/* ABA 3: MEUS PEDIDOS E ACOMPANHAMENTO */ }
   {
-    activeTab === 'orders' && (
-      <div key="tab-orders" className="space-y-4 animate-tab-enter">
+    (activeTab === 'orders' || swipeNeighbor === 'orders') && (
+      <div
+        key="tab-orders"
+        aria-hidden={swipeNeighbor === 'orders' && activeTab !== 'orders'}
+        style={tabSlideStyle('orders')}
+        className={tabSlideClass('orders', 'space-y-4')}
+      >
         <h2 className="font-extrabold text-lg text-slate-800 flex items-center gap-2">
           <Clock className="w-5 h-5 text-rose-500" /> Meus Pedidos
         </h2>
@@ -4246,6 +4358,8 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
       </div>
     )
   }
+
+        </div>
 
   {/* ABA 4: LOGIN / PAINEL ADMIN */ }
   {
