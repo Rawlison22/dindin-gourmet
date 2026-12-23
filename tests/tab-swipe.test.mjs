@@ -8,8 +8,12 @@ import { readFileSync } from 'node:fs';
 
 import {
   CLIENT_TAB_ORDER,
+  SWIPE_PAGE_GAP_PX,
+  neighborSide,
   neighborTab,
+  neighborTranslateX,
   resistedOffset,
+  swipeCompleteOffset,
   swipeDecision,
 } from '../src/services/tabSwipe.ts';
 
@@ -72,4 +76,44 @@ test('gesto só nas páginas principais: trava com drawer, detalhe e modal', () 
   assert.match(app, /touchAction: 'pan-y'/);
   // Só toque: nenhum handler de mouse, clique do desktop intacto.
   assert.doesNotMatch(app, /onMouseDown.*swipe|swipe.*onMouseDown/);
+});
+
+test('vizinha nasce ao lado da atual e acompanha o dedo (sem tela branca)', () => {
+  // Arrastando para a esquerda no Início: Carrinho entra pela direita,
+  // encostado na página atual (100% + respiro) e seguindo o offset.
+  assert.equal(neighborSide('shop', 'cart'), 1);
+  assert.equal(
+    neighborTranslateX('shop', 'cart', -80),
+    `translateX(calc(100% + ${SWIPE_PAGE_GAP_PX - 80}px))`
+  );
+  // Arrastando para a direita no Carrinho: Início entra pela esquerda.
+  assert.equal(neighborSide('cart', 'shop'), -1);
+  assert.equal(
+    neighborTranslateX('cart', 'shop', 80),
+    `translateX(calc(-100% + ${-SWIPE_PAGE_GAP_PX + 80}px))`
+  );
+  // Sem vizinha (pontas) ou aba não vizinha: nada renderiza ao lado.
+  assert.equal(neighborTranslateX('shop', null, 80), undefined);
+  assert.equal(neighborSide('shop', 'orders'), null);
+  // Completar: atual sai a largura inteira + respiro, vizinha ocupa o lugar.
+  assert.equal(swipeCompleteOffset('shop', 'cart', 390), -(390 + SWIPE_PAGE_GAP_PX));
+  assert.equal(swipeCompleteOffset('orders', 'cart', 390), 390 + SWIPE_PAGE_GAP_PX);
+  assert.equal(swipeCompleteOffset('shop', null, 390), 0);
+});
+
+test('App renderiza a vizinha durante o arrasto e completa sem salto', () => {
+  const app = read('src/App.tsx');
+  // As três páginas principais renderizam também como vizinha do slide.
+  assert.match(app, /activeTab === 'shop' \|\| swipeNeighbor === 'shop'/);
+  assert.match(app, /activeTab === 'cart' \|\| swipeNeighbor === 'cart'/);
+  assert.match(app, /activeTab === 'orders' \|\| swipeNeighbor === 'orders'/);
+  // Vizinha posicionada ao lado, sem receber toque, recortada na trilha.
+  assert.match(app, /neighborTranslateX\(activeTab as ClientTab, tab, swipeOffset\)/);
+  assert.match(app, /pointerEvents: 'none'/);
+  assert.match(app, /overflow-x-clip/);
+  // Completar usa a largura da página; voltar limpa a vizinha no fim.
+  assert.match(app, /swipeCompleteOffset\(swipe\.tab, target, pageWidth\)/);
+  assert.match(app, /setSwipeNeighbor\(neighborTab\(swipe\.tab, dx\)\)|const neighbor = neighborTab\(swipe\.tab, dx\)/);
+  // Quem desliza são as páginas, não mais o <main> sobre o fundo branco.
+  assert.doesNotMatch(app, /transform: swipeOffset \? `translateX/);
 });

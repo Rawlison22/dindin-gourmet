@@ -17,6 +17,8 @@ export const SWIPE_MIN_DISTANCE_PX = 70;
 export const SWIPE_MIN_DISTANCE_RATIO = 0.18;
 // Velocidade (px/ms) que completa a troca mesmo com arrasto curto.
 export const SWIPE_MIN_VELOCITY = 0.35;
+// Respiro entre a página atual e a vizinha durante o arrasto (slide).
+export const SWIPE_PAGE_GAP_PX = 16;
 
 /** Aba vizinha na direção do arrasto (dx<0 avança, dx>0 volta) ou null nas pontas. */
 export function neighborTab(tab: ClientTab, dx: number): ClientTab | null {
@@ -58,4 +60,47 @@ export function swipeDecision(
     Math.sign(velocityPxPerMs) === Math.sign(dx) &&
     distance >= 24;
   return enoughDistance || enoughVelocity ? target : null;
+}
+
+/**
+ * Lado em que a página vizinha fica em relação à atual: +1 quando ela
+ * entra pela direita (aba seguinte), -1 quando entra pela esquerda
+ * (aba anterior), null se não forem vizinhas.
+ */
+export function neighborSide(tab: ClientTab, neighbor: ClientTab | null): 1 | -1 | null {
+  if (!neighbor) return null;
+  const diff = CLIENT_TAB_ORDER.indexOf(neighbor) - CLIENT_TAB_ORDER.indexOf(tab);
+  if (diff === 1) return 1;
+  if (diff === -1) return -1;
+  return null;
+}
+
+/**
+ * Transform da página vizinha durante o arrasto/animação: ela já nasce
+ * encostada ao lado da atual (100% da largura + respiro) e acompanha o
+ * mesmo deslocamento do dedo, então nunca aparece tela em branco atrás
+ * da página que está saindo (pedido do Luan em 2026-12-23).
+ */
+export function neighborTranslateX(
+  tab: ClientTab,
+  neighbor: ClientTab | null,
+  offsetPx: number
+): string | undefined {
+  const side = neighborSide(tab, neighbor);
+  if (!side) return undefined;
+  return `translateX(calc(${side * 100}% + ${side * SWIPE_PAGE_GAP_PX + offsetPx}px))`;
+}
+
+/**
+ * Deslocamento final para completar a troca: a página atual sai inteira
+ * (largura da página + respiro) e a vizinha ocupa o lugar dela.
+ */
+export function swipeCompleteOffset(
+  tab: ClientTab,
+  neighbor: ClientTab | null,
+  pageWidthPx: number
+): number {
+  const side = neighborSide(tab, neighbor);
+  if (!side) return 0;
+  return -side * (pageWidthPx + SWIPE_PAGE_GAP_PX);
 }
