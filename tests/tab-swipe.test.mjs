@@ -117,3 +117,22 @@ test('App renderiza a vizinha durante o arrasto e completa sem salto', () => {
   // Quem desliza são as páginas, não mais o <main> sobre o fundo branco.
   assert.doesNotMatch(app, /transform: swipeOffset \? `translateX/);
 });
+
+test('toque rápido durante a animação não reverte a aba nem clica na página anterior', () => {
+  const app = read('src/App.tsx');
+  // O destino da animação fica guardado e é assentado se um toque
+  // chegar no meio dela — nunca cancelado de volta para a aba anterior.
+  assert.match(app, /swipePendingRef = useRef<\{ target: ClientTab \| null \} \| null>\(null\)/);
+  assert.match(app, /swipePendingRef\.current = \{ target \}/);
+  assert.match(app, /const pendingTarget = swipePendingRef\.current\?\.target \?\? null/);
+  assert.match(app, /if \(pendingTarget\) \{\s+swipeCompletedRef\.current = true;\s+setActiveTab\(pendingTarget\);/);
+  // O clique do toque rápido é suprimido no documento inteiro
+  // (página saindo, barra inferior e cabeçalho), não só no <main>.
+  assert.match(app, /suppressClickUntilRef\.current = Date\.now\(\) \+ 450/);
+  assert.match(app, /el\.addEventListener\('click', onClickCapture, \{ capture: true \}\)/);
+  assert.match(app, /el\.removeEventListener\('click', onClickCapture, \{ capture: true \}\)/);
+  // Durante a animação, a página atual/saindo não recebe toque.
+  assert.match(app, /pointerEvents: swipeAnimating \? 'none' : undefined/);
+  // Os timeouts de conclusão e de retorno limpam o destino pendente.
+  assert.equal((app.match(/swipePendingRef\.current = null/g) || []).length, 3);
+});

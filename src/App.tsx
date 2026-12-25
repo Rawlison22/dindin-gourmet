@@ -670,6 +670,11 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
   const [swipeNeighbor, setSwipeNeighbor] = useState<ClientTab | null>(null);
   const [swipeNeighborTop, setSwipeNeighborTop] = useState(0);
   const swipeAnimTimeoutRef = useRef<number | null>(null);
+  // Destino da animação de conclusão/retorno em andamento: se um toque
+  // chegar no meio dela, a navegação assenta nesse destino em vez de
+  // ser cancelada e voltar para a aba anterior (bug relatado pelo
+  // Luan em 2026-12-25: soltar o swipe e tocar rápido revertia a aba).
+  const swipePendingRef = useRef<{ target: ClientTab | null } | null>(null);
   const swipeCompletedRef = useRef(false);
   // Aba que deve tocar a animação de entrada (clique na barra); no gesto
   // a própria página já deslizou, então nada de animar de novo no fim.
@@ -733,6 +738,9 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
       return {
         position: 'relative',
         zIndex: 1,
+        // Durante a animação de conclusão/retorno a página que está
+        // saindo (ou voltando) não recebe toque/clique.
+        pointerEvents: swipeAnimating ? 'none' : undefined,
         transform: `translateX(${swipeOffset}px)`,
         transition,
         willChange: 'transform',
@@ -777,14 +785,29 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
     };
 
     const onTouchStart = (e: TouchEvent) => {
-      const { blocked, tab } = swipeStateRef.current;
+      const { blocked } = swipeStateRef.current;
+      let { tab } = swipeStateRef.current;
       if (blocked || e.touches.length !== 1) return;
       if (swipeAnimTimeoutRef.current !== null) {
+        // Toque no meio da animação: assenta a navegação no destino já
+        // decidido (nunca reverte para a aba anterior) e o clique que
+        // esse toque rápido geraria não vale — ele acertaria a página
+        // que estava saindo. Um novo arrasto a partir daqui já parte
+        // da aba destino.
         window.clearTimeout(swipeAnimTimeoutRef.current);
         swipeAnimTimeoutRef.current = null;
+        const pendingTarget = swipePendingRef.current?.target ?? null;
+        swipePendingRef.current = null;
+        suppressClickUntilRef.current = Date.now() + 450;
         setSwipeAnimating(false);
         setSwipeNeighbor(null);
+        setSwipeNeighborTop(0);
         setSwipeOffset(0);
+        if (pendingTarget) {
+          swipeCompletedRef.current = true;
+          setActiveTab(pendingTarget);
+          tab = pendingTarget;
+        }
       }
       if (tab !== 'shop' && tab !== 'cart' && tab !== 'orders') return;
       const touch = e.touches[0];
@@ -853,11 +876,13 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
       // Arrastou de verdade: o clique que o toque geraria ao soltar não vale.
       if (Math.abs(dx) > 12) suppressClickUntilRef.current = Date.now() + 350;
       setSwipeAnimating(true);
+      swipePendingRef.current = { target };
       if (!target) {
         // Volta suave mostrando as duas páginas durante o retorno.
         setSwipeOffset(0);
         swipeAnimTimeoutRef.current = window.setTimeout(() => {
           swipeAnimTimeoutRef.current = null;
+          swipePendingRef.current = null;
           setSwipeNeighbor(null);
           setSwipeNeighborTop(0);
           setSwipeAnimating(false);
@@ -871,6 +896,7 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
       setSwipeOffset(swipeCompleteOffset(swipe.tab, target, pageWidth));
       swipeAnimTimeoutRef.current = window.setTimeout(() => {
         swipeAnimTimeoutRef.current = null;
+        swipePendingRef.current = null;
         swipeCompletedRef.current = true;
         setActiveTab(target);
         setSwipeNeighbor(null);
@@ -883,15 +909,27 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
     const onTouchEnd = (e: TouchEvent) => finishSwipe(e, false);
     const onTouchCancel = (e: TouchEvent) => finishSwipe(e, true);
 
+    // Clique sintético pós-swipe (ou do toque rápido durante a
+    // animação) não aciona nada — nem na página que está saindo, nem
+    // na barra inferior/cabeçalho fora do <main>.
+    const onClickCapture = (e: MouseEvent) => {
+      if (Date.now() < suppressClickUntilRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+
     el.addEventListener('touchstart', onTouchStart, { passive: true });
     el.addEventListener('touchmove', onTouchMove, { passive: false });
     el.addEventListener('touchend', onTouchEnd, { passive: true });
     el.addEventListener('touchcancel', onTouchCancel, { passive: true });
+    el.addEventListener('click', onClickCapture, { capture: true });
     return () => {
       el.removeEventListener('touchstart', onTouchStart);
       el.removeEventListener('touchmove', onTouchMove);
       el.removeEventListener('touchend', onTouchEnd);
       el.removeEventListener('touchcancel', onTouchCancel);
+      el.removeEventListener('click', onClickCapture, { capture: true });
     };
   }, []);
 
