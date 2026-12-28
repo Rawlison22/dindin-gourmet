@@ -2,6 +2,7 @@ import { StrictMode, lazy, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import { ErrorBoundary } from './components/ErrorBoundary.tsx'
+import { Analytics } from '@vercel/analytics/react'
 
 // Separação cliente × administrador (pedido do Luan em 2026-12-21):
 // - Loja do cliente (/): só a loja, sem nenhum rastro de administrador.
@@ -36,6 +37,7 @@ if (isLegacyAdminLink || pathname === '/producao') {
       <ErrorBoundary>
         <Suspense fallback={<p className="text-center text-sm text-slate-500 py-16">Carregando…</p>}>
           <App adminEntry={adminEntry} />
+          <Analytics />
         </Suspense>
       </ErrorBoundary>
     </StrictMode>,
