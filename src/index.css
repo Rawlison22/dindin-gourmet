@@ -213,6 +213,20 @@ input[type='search']::-webkit-search-cancel-button {
 .dark .hover\:bg-rose-700:hover { background-color: #9f1239; }
 .dark .bg-red-500 { background-color: #dc2626; }
 
+/* Fúcsia (encomenda festa/evento, card da home e bloco do admin): sem isto
+   o fundo rosa-claro ficava com texto claro por cima no escuro, ilegível */
+.dark .bg-fuchsia-50 { background-color: rgba(217, 70, 239, 0.14); }
+.dark .bg-fuchsia-100 { background-color: rgba(217, 70, 239, 0.22); }
+.dark .border-fuchsia-200,
+.dark .border-fuchsia-300,
+.dark .border-fuchsia-400 { border-color: rgba(232, 121, 249, 0.45); }
+.dark .text-fuchsia-900,
+.dark .text-fuchsia-800,
+.dark .text-fuchsia-700,
+.dark .text-fuchsia-600 { color: #f0abfc; }
+.dark .ring-fuchsia-300 { --tw-ring-color: rgba(232, 121, 249, 0.55); }
+.dark .shadow-fuchsia-200 { --tw-shadow-color: transparent; }
+
 .dark input,
 .dark select,
 .dark textarea { color: #f1f5f9; }

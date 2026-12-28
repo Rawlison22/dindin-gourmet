@@ -158,6 +158,19 @@ class FakeDb {
 
 
 const NOW = Date.parse('2026-12-28T15:00:00Z');
+// Frete flash resolvido pelo servidor (calculateShippingOnServer) — nos
+// testes entra como o place-order passa: feeCents + endereço resolvido.
+const SHIPPING = {
+  feeCents: 500,
+  distanceKm: 0.8,
+  cep: '58066126',
+  street: 'Rua das Flores',
+  neighborhood: 'Muçumago',
+  city: 'João Pessoa - PB',
+  flashEstimateMin: 5,
+  flashEstimateMax: 7,
+  trafficRatio: 1,
+};
 
 function baseDb() {
   const db = new FakeDb();
@@ -173,10 +186,15 @@ function realPayload(overrides = {}) {
     eventDate: '2026-12-31',
     eventTime: '19:00',
     quantities: { manga: 10, oreo: 10 },
+    boxOption: 'buy',
+    boxQuantities: { media: 2 },
     tagText: 'Aniversário da Maria',
-    styrofoamBox: true,
-    fulfillment: 'delivery',
-    address: 'Rua das Flores, 123, Muçumago, João Pessoa',
+    fulfillment: 'flash',
+    cep: '58066126',
+    number: '123',
+    street: 'Rua das Flores',
+    neighborhood: 'Muçumago',
+    city: 'João Pessoa - PB',
     complement: 'Casa azul',
     notes: 'Chegar gelado',
     payPlan: 'half',
@@ -186,13 +204,25 @@ function realPayload(overrides = {}) {
   return { ...built, orderId: 'PED-ENCOMENDA-TESTE1', idempotencyKey: 'PED-ENCOMENDA-TESTE1-chave' };
 }
 
-test('encomenda 50% Pix: total, sinal, saldo e sem baixa de estoque', async () => {
+test('encomenda 50% Pix: total com frete flash, sinal, saldo e sem baixa de estoque', async () => {
   const db = baseDb();
-  const order = await placeEncomenda(db, realPayload(), { guestId: 'guest-teste-1', now: NOW });
+  const order = await placeEncomenda(db, realPayload(), {
+    guestId: 'guest-teste-1',
+    now: NOW,
+    shipping: SHIPPING,
+  });
   assert.equal(order.kind, 'encomenda');
-  assert.equal(order.total, 45); // 10x2,00 + 10x2,50
-  assert.equal(order.encomenda.dueNowCents, 2250);
-  assert.equal(order.encomenda.balanceCents, 2250);
+  assert.equal(order.total, 50); // 10x2,00 + 10x2,50 + frete flash R$ 5,00 (caixas a confirmar, fora)
+  assert.equal(order.deliveryFee, 5);
+  assert.equal(order.deliveryMode, 'flash');
+  assert.equal(order.encomenda.deliveryFeeCents, 500);
+  assert.equal(order.encomenda.dueNowCents, 2500);
+  assert.equal(order.encomenda.balanceCents, 2500);
+  assert.equal(order.encomenda.boxOption, 'buy');
+  assert.deepEqual(order.encomenda.boxes, [
+    { sizeId: 'media', name: 'Caixa média', quantity: 2, unitPriceCents: null },
+  ]);
+  assert.equal(order.encomenda.boxesPricePending, true);
   assert.equal(order.stockDebited, false);
   assert.equal(db.get('products/manga').stock, 10);
   assert.equal([...db.store.keys()].filter((k) => k.startsWith('stock_logs/')).length, 0);
@@ -201,23 +231,29 @@ test('encomenda 50% Pix: total, sinal, saldo e sem baixa de estoque', async () =
   assert.equal(normalized.kind, 'encomenda');
   assert.equal(normalized.encomenda.totalUnits, 20);
   assert.equal(normalized.encomenda.tagText, 'Aniversário da Maria');
+  assert.equal(normalized.encomenda.fulfillment, 'flash');
+  assert.equal(normalized.encomenda.boxes[0].quantity, 2);
 });
 
 test('webhook confirma pelo sinal de 50%, não pelo total', async () => {
   const db = baseDb();
-  const order = await placeEncomenda(db, realPayload(), { guestId: 'guest-teste-1', now: NOW });
-  const wrong = await confirmPaidOrder(db, order.id, { amountCents: 4500, paidAmountCents: 4500, now: NOW });
+  const order = await placeEncomenda(db, realPayload(), {
+    guestId: 'guest-teste-1',
+    now: NOW,
+    shipping: SHIPPING,
+  });
+  const wrong = await confirmPaidOrder(db, order.id, { amountCents: 5000, paidAmountCents: 5000, now: NOW });
   assert.equal(wrong.outcome, 'amount_mismatch');
-  const ok = await confirmPaidOrder(db, order.id, { amountCents: 2250, paidAmountCents: 2250, now: NOW });
+  const ok = await confirmPaidOrder(db, order.id, { amountCents: 2500, paidAmountCents: 2500, now: NOW });
   assert.equal(ok.outcome, 'confirmed');
   const saved = db.get(`orders/${order.id}`);
   assert.equal(saved.status, 'Pedido Recebido');
-  assert.equal(saved.encomenda.paidCents, 2250);
-  assert.equal(saved.encomenda.balanceCents, 2250);
+  assert.equal(saved.encomenda.paidCents, 2500);
+  assert.equal(saved.encomenda.balanceCents, 2500);
   // contabilidade: recebido = sinal, saldo a receber
   const summary = summarizeAccounting([normalizeOrder(saved)], [], 0);
-  assert.equal(summary.receivedTotal, 22.5);
-  assert.equal(summary.receivableTotal, 22.5);
+  assert.equal(summary.receivedTotal, 25);
+  assert.equal(summary.receivableTotal, 25);
 });
 
 test('encomenda 100% cartão e dinheiro aguardando confirmação', async () => {
@@ -225,17 +261,19 @@ test('encomenda 100% cartão e dinheiro aguardando confirmação', async () => {
   const full = await placeEncomenda(
     db,
     { ...realPayload({ payPlan: 'full', paymentMethod: 'credit_card' }), orderId: 'PED-ENCOMENDA-FULL1', idempotencyKey: 'full-chave-1' },
-    { guestId: 'guest-teste-1', now: NOW }
+    { guestId: 'guest-teste-1', now: NOW, shipping: SHIPPING }
   );
-  assert.equal(full.encomenda.dueNowCents, 4500);
+  assert.equal(full.encomenda.dueNowCents, 5000);
   assert.equal(full.encomenda.balanceCents, 0);
   const cash = await placeEncomenda(
     db,
-    { ...realPayload({ paymentMethod: 'cash', fulfillment: 'pickup', address: '' }), orderId: 'PED-ENCOMENDA-CASH1', idempotencyKey: 'cash-chave-1' },
+    { ...realPayload({ paymentMethod: 'cash', fulfillment: 'pickup' }), orderId: 'PED-ENCOMENDA-CASH1', idempotencyKey: 'cash-chave-1' },
     { guestId: 'guest-teste-1', now: NOW }
   );
   assert.equal(cash.cashConfirmationPending, true);
   assert.equal(cash.deliveryMode, 'pickup');
+  assert.equal(cash.deliveryFee, 0);
+  assert.equal(cash.total, 45);
 });
 
 test('validações: mínimo, 5 em 5, até 4 sabores, data e endereço', async () => {
@@ -246,11 +284,25 @@ test('validações: mínimo, 5 em 5, até 4 sabores, data e endereço', async ()
     /até 4 sabores/
   );
   assert.throws(() => priceEncomenda(realPayload({ eventDate: '2026-12-20' }), { now: NOW }), /já passou/);
-  assert.throws(() => priceEncomenda(realPayload({ address: '' }), { now: NOW }), /endereço/);
+  assert.throws(() => priceEncomenda(realPayload({ cep: '' }), { now: NOW }), /CEP/);
+  assert.throws(() => priceEncomenda(realPayload({ number: '' }), { now: NOW }), /número/);
+  assert.throws(() => priceEncomenda(realPayload({ street: '' }), { now: NOW }), /rua/);
+  // caixas compradas sem tamanho/quantidade e tag sem compra
+  assert.throws(
+    () => priceEncomenda(realPayload({ boxQuantities: {} }), { now: NOW, shipping: SHIPPING }),
+    /tamanho e a quantidade das caixas/
+  );
+  const devolucao = priceEncomenda(
+    realPayload({ boxOption: 'return', boxQuantities: { grande: 3 } }),
+    { now: NOW, shipping: SHIPPING }
+  );
+  assert.equal(devolucao.boxOption, 'return');
+  assert.deepEqual(devolucao.boxes, []);
+  assert.equal(devolucao.tagText, ''); // tag só com compra das caixas
   const db = baseDb();
   db.seed('settings/store', { open: false, closedMessage: 'Fechada hoje.' });
   await assert.rejects(
-    () => placeEncomenda(db, realPayload(), { guestId: 'guest-teste-1', now: NOW }),
+    () => placeEncomenda(db, realPayload(), { guestId: 'guest-teste-1', now: NOW, shipping: SHIPPING }),
     /Fechada hoje/
   );
 });
@@ -258,15 +310,39 @@ test('validações: mínimo, 5 em 5, até 4 sabores, data e endereço', async ()
 test('idempotência, cancelamento sem devolver estoque e alerta do admin', async () => {
   const db = baseDb();
   const payload = realPayload();
-  const first = await placeEncomenda(db, payload, { guestId: 'guest-teste-1', now: NOW });
-  const replay = await placeEncomenda(db, payload, { guestId: 'guest-teste-1', now: NOW });
+  const first = await placeEncomenda(db, payload, { guestId: 'guest-teste-1', now: NOW, shipping: SHIPPING });
+  const replay = await placeEncomenda(db, payload, { guestId: 'guest-teste-1', now: NOW, shipping: SHIPPING });
   assert.equal(replay.idempotentReplay, true);
   assert.equal(replay.id, first.id);
   const alert = buildAlert(first);
   assert.match(alert.subject, /Encomenda festa/);
   assert.match(alert.text, /sinal de 50%/);
-  assert.match(alert.text, /Tagzinha: Aniversário da Maria/);
+  assert.match(alert.text, /Tag personalizada: Aniversário da Maria/);
+  assert.match(alert.text, /Caixas personalizadas compradas: 2x Caixa média/);
+  assert.match(alert.text, /Entrega Flash:/);
   const cancelled = await releaseOrder(db, first.id, 'cancel', { now: NOW });
   assert.equal(cancelled.ok, true);
   assert.equal(db.get('products/manga').stock, 10);
+});
+
+test('não ficar com as caixas: devolução obrigatória registrada, sem tag', async () => {
+  const db = baseDb();
+  const order = await placeEncomenda(
+    db,
+    {
+      ...realPayload({ boxOption: 'return', fulfillment: 'pickup' }),
+      orderId: 'PED-ENCOMENDA-DEVOLVE1',
+      idempotencyKey: 'devolve-chave-1',
+    },
+    { guestId: 'guest-teste-1', now: NOW }
+  );
+  assert.equal(order.encomenda.boxOption, 'return');
+  assert.deepEqual(order.encomenda.boxes, []);
+  assert.equal(order.encomenda.tagText, '');
+  assert.match(order.encomenda.boxReturnNotice, /devolução das caixas no mesmo estado/);
+  const alert = buildAlert(order);
+  assert.match(alert.text, /obrigatória a devolução das caixas no mesmo estado/);
+  const normalized = normalizeOrder(db.get(`orders/${order.id}`));
+  assert.equal(normalized.encomenda.boxOption, 'return');
+  assert.match(normalized.encomenda.boxReturnNotice, /mesmo estado/);
 });

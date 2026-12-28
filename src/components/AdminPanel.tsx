@@ -1445,11 +1445,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     : 'aguardando pagamento/confirmação'}
                 </p>
                 <p>
-                  {order.encomenda.fulfillment === 'delivery'
-                    ? `Entrega à combinar: ${order.encomenda.address || order.customer.street}`
+                  {order.encomenda.fulfillment === 'flash'
+                    ? `Entrega Flash: ${order.encomenda.address || order.customer.street}${
+                        order.encomenda.deliveryFeeCents
+                          ? ` · frete R$ ${(order.encomenda.deliveryFeeCents / 100).toFixed(2).replace('.', ',')}`
+                          : ''
+                      }`
                     : 'Retirada no local'}
-                  {order.encomenda.tagText ? ` · Tagzinha: ${order.encomenda.tagText}` : ''}
-                  {order.encomenda.styrofoamBox ? ' · Caixa de isopor (taxa, isenta ao devolver)' : ''}
+                </p>
+                <p>
+                  {order.encomenda.boxOption === 'buy'
+                    ? `Caixas personalizadas compradas: ${(order.encomenda.boxes || [])
+                        .map((b) => `${b.quantity}x ${b.name}`)
+                        .join(', ')}${
+                        order.encomenda.boxesPricePending ? ' · valor das caixas a confirmar' : ''
+                      }${order.encomenda.tagText ? ` · Tag: ${order.encomenda.tagText}` : ''}`
+                    : `Não fica com as caixas — ${
+                        order.encomenda.boxReturnNotice ||
+                        'devolução obrigatória no mesmo estado em que foram entregues.'
+                      }`}
                 </p>
                 {order.encomenda.notes && <p>Obs.: {order.encomenda.notes}</p>}
                 <p className="text-fuchsia-700">Sem baixa de estoque · manter congelado na caixa ao entregar.</p>

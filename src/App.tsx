@@ -2947,7 +2947,7 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
         <button
           type="button"
           onClick={() => setIsEncomendaOpen(true)}
-          className="w-full text-left rounded-3xl bg-gradient-to-r from-indigo-950 via-fuchsia-900 to-rose-600 text-white p-4 sm:p-5 lg:p-7 shadow-lg shadow-fuchsia-200 hover:shadow-xl active:scale-[0.99] transition-all"
+          className="w-full text-left rounded-3xl bg-gradient-to-r from-indigo-950 via-fuchsia-900 to-rose-600 text-white p-4 sm:p-5 lg:p-7 shadow-lg shadow-fuchsia-200 dark:shadow-none hover:shadow-xl active:scale-[0.99] transition-all"
         >
           <span className="inline-block bg-white/15 text-[10px] font-bold uppercase tracking-wide px-2.5 py-0.5 rounded-full">
             🎉 Serviços / Encomendas
@@ -2956,8 +2956,8 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
             Quero Encomendar para Festa ou Evento
           </span>
           <span className="block text-xs sm:text-sm text-white/85 mt-1 leading-snug">
-            Mini dindins (~5 cm) a partir de R$ 2,00, com tagzinha personalizada. Confirme com
-            50% agora e o restante na entrega.
+            Mini dindins (~5 cm) a partir de R$ 2,00. Confirme com 50% agora e o restante na
+            entrega.
           </span>
           <span className="inline-flex items-center gap-1.5 bg-white text-fuchsia-700 font-extrabold text-sm px-5 py-2.5 rounded-full mt-3 shadow">
             Montar minha encomenda <ChevronRight className="w-4 h-4" />
@@ -4222,7 +4222,7 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
                       {order.encomenda.totalUnits} mini dindins · festa em{' '}
                       {order.encomenda.eventDate.split('-').reverse().join('/')}
                       {order.encomenda.eventTime ? ` às ${order.encomenda.eventTime}` : ''} ·{' '}
-                      {order.encomenda.fulfillment === 'delivery' ? 'entrega à combinar' : 'retirada no local'}
+                      {order.encomenda.fulfillment === 'flash' ? 'entrega flash' : 'retirada no local'}
                     </p>
                     <p>
                       {order.encomenda.payPlan === 'half'
@@ -4678,6 +4678,11 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
         <EncomendaPage
           initialName={profile.name}
           initialWhatsapp={profile.whatsapp}
+          initialCep={profile.cep}
+          initialNumber={profile.number}
+          initialStreet={profile.street}
+          initialNeighborhood={profile.neighborhood}
+          initialCity={profile.city}
           storeOpen={storeSettings.open}
           closedMessage={storeSettings.closedMessage}
           onClose={() => setIsEncomendaOpen(false)}

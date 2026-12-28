@@ -190,12 +190,41 @@ function normalizeEncomenda(raw: unknown) {
     totalUnits: Math.max(0, Math.floor(Number(raw.totalUnits) || 0)),
     flavors,
     ...(asString(raw.tagText) ? { tagText: asString(raw.tagText).slice(0, 80) } : {}),
+    boxOption: raw.boxOption === 'buy' ? ('buy' as const) : ('return' as const),
+    boxes: (Array.isArray(raw.boxes) ? raw.boxes : [])
+      .filter(isRecord)
+      .map((b) => ({
+        sizeId: asString(b.sizeId).slice(0, 30),
+        name: asString(b.name).slice(0, 60),
+        quantity: Math.max(0, Math.floor(Number(b.quantity) || 0)),
+        unitPriceCents:
+          b.unitPriceCents == null ? null : Math.max(0, Math.floor(Number(b.unitPriceCents) || 0)),
+      }))
+      .filter((b) => b.name && b.quantity > 0),
+    boxesCents: Math.max(0, Math.floor(Number(raw.boxesCents) || 0)),
+    boxesPricePending: raw.boxesPricePending === true,
+    ...(asString(raw.boxReturnNotice)
+      ? { boxReturnNotice: asString(raw.boxReturnNotice).slice(0, 200) }
+      : {}),
     styrofoamBox: raw.styrofoamBox === true,
-    fulfillment: raw.fulfillment === 'delivery' ? ('delivery' as const) : ('pickup' as const),
+    fulfillment:
+      raw.fulfillment === 'flash' || raw.fulfillment === 'delivery'
+        ? ('flash' as const)
+        : ('pickup' as const),
     ...(asString(raw.address) ? { address: asString(raw.address).slice(0, 240) } : {}),
+    ...(asString(raw.cep) ? { cep: asString(raw.cep).slice(0, 12) } : {}),
+    ...(asString(raw.number) ? { number: asString(raw.number).slice(0, 20) } : {}),
+    ...(asString(raw.street) ? { street: asString(raw.street).slice(0, 160) } : {}),
+    ...(asString(raw.neighborhood)
+      ? { neighborhood: asString(raw.neighborhood).slice(0, 100) }
+      : {}),
+    ...(asString(raw.city) ? { city: asString(raw.city).slice(0, 100) } : {}),
+    distanceKm: Math.max(0, Number(raw.distanceKm) || 0),
+    deliveryFeeCents: Math.max(0, Math.floor(Number(raw.deliveryFeeCents) || 0)),
     ...(asString(raw.complement) ? { complement: asString(raw.complement).slice(0, 80) } : {}),
     ...(asString(raw.notes) ? { notes: asString(raw.notes).slice(0, 300) } : {}),
     payPlan: raw.payPlan === 'full' ? ('full' as const) : ('half' as const),
+    itemsCents: Math.max(0, Math.floor(Number(raw.itemsCents) || 0)),
     totalCents: Math.max(0, Math.floor(Number(raw.totalCents) || 0)),
     dueNowCents: Math.max(0, Math.floor(Number(raw.dueNowCents) || 0)),
     balanceCents: Math.max(0, Math.floor(Number(raw.balanceCents) || 0)),

@@ -79,10 +79,21 @@ export function buildAlert(order) {
     ? [
         `🎉 ENCOMENDA PARA FESTA/EVENTO — ${enc.totalUnits || ''} mini dindins (~5 cm)`,
         `Data do evento: ${(enc.eventDate || '').split('-').reverse().join('/')}${enc.eventTime ? ` às ${enc.eventTime}` : ''}`,
-        enc.tagText ? `Tagzinha: ${enc.tagText}` : 'Tagzinha: sem texto informado',
-        `Caixa de isopor: ${enc.styrofoamBox ? 'sim (taxa à combinar, isenta ao devolver)' : 'não'}`,
-        enc.fulfillment === 'delivery'
-          ? `Entrega à combinar: ${enc.address || ''}${enc.complement ? ` (${enc.complement})` : ''}`
+        enc.boxOption === 'buy'
+          ? `Caixas personalizadas compradas: ${(enc.boxes || [])
+              .map((b) => `${b.quantity}x ${b.name}`)
+              .join(', ')}${enc.boxesPricePending ? ' (valor das caixas a confirmar)' : ''}`
+          : `Caixas: cliente não fica com elas — ${
+              enc.boxReturnNotice ||
+              'devolução obrigatória no mesmo estado em que foram entregues.'
+            }`,
+        enc.boxOption === 'buy'
+          ? enc.tagText
+            ? `Tag personalizada: ${enc.tagText}`
+            : 'Tag personalizada: sem texto informado'
+          : '',
+        enc.fulfillment === 'flash'
+          ? `Entrega Flash: ${enc.address || ''}${enc.complement ? ` (${enc.complement})` : ''} · frete ${money((enc.deliveryFeeCents || 0) / 100)}`
           : 'Retirada no local',
         enc.notes ? `Observações: ${enc.notes}` : '',
         `Plano: ${enc.payPlan === 'half' ? `sinal de 50% (${money((enc.dueNowCents || 0) / 100)}) e restante de ${money((enc.balanceCents || 0) / 100)} na entrega` : 'pagamento integral'}`,

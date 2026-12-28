@@ -65,12 +65,28 @@ export interface EncomendaInfo {
   totalUnits: number;
   flavors: { flavorId: string; name: string; kind: 'fruta' | 'gourmet'; unitPrice: number; quantity: number }[];
   tagText?: string;
+  // Caixas: 'return' = não fica com as caixas (devolução obrigatória no
+  // mesmo estado); 'buy' = caixas personalizadas compradas (tamanho/qtd,
+  // tag liberada). styrofoamBox é o campo antigo, mantido p/ leitura.
+  boxOption?: 'return' | 'buy';
+  boxes?: { sizeId: string; name: string; quantity: number; unitPriceCents: number | null }[];
+  boxesCents?: number;
+  boxesPricePending?: boolean;
+  boxReturnNotice?: string;
   styrofoamBox?: boolean;
-  fulfillment: 'delivery' | 'pickup';
+  fulfillment: 'flash' | 'pickup';
   address?: string;
+  cep?: string;
+  number?: string;
+  street?: string;
+  neighborhood?: string;
+  city?: string;
+  distanceKm?: number;
+  deliveryFeeCents?: number;
   complement?: string;
   notes?: string;
   payPlan: 'half' | 'full';
+  itemsCents?: number;
   totalCents: number;
   dueNowCents: number;
   balanceCents: number;

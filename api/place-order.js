@@ -373,9 +373,53 @@ export default async function handler(req, res) {
         const cookie = sessionCookieHeader(req, guestIdEnc);
         if (cookie) res.setHeader('Set-Cookie', cookie);
       }
+      // Entrega da encomenda é só flash, com o mesmo cálculo do dindin
+      // normal: o servidor recalcula o frete pelo CEP/número (nunca o valor
+      // declarado pelo cliente) e o endereço gravado é o resolvido aqui.
+      let encShipping = null;
+      const encFulfillment = rawBody?.encomenda?.fulfillment;
+      if (encFulfillment === 'flash' || encFulfillment === 'delivery') {
+        const enc = rawBody.encomenda || {};
+        if (!String(enc.cep || '').replace(/\D/g, '') || !String(enc.number || '').trim()) {
+          return res.status(400).json({
+            error: 'Preencha CEP e número para calcular a entrega flash da encomenda.',
+            code: 'invalid',
+          });
+        }
+        const ship = await calculateShippingOnServer({
+          cep: enc.cep,
+          number: enc.number,
+          deliveryMode: 'flash',
+          street: enc.street,
+          neighborhood: enc.neighborhood,
+          city: enc.city,
+        });
+        if (!ship?.ok) {
+          return res.status(400).json({
+            error:
+              ship?.message ||
+              'Não foi possível conferir o frete desse endereço. Recalcule e tente novamente.',
+            code: ship?.error || 'shipping_error',
+          });
+        }
+        encShipping = {
+          feeCents: Math.round(Number(ship.fee) * 100),
+          distanceKm: ship.distanceKm,
+          cep: ship.cep,
+          street: ship.street,
+          neighborhood: ship.neighborhood,
+          city: ship.city,
+          flashEstimateMin: ship.flashEstimateMin,
+          flashEstimateMax: ship.flashEstimateMax,
+          trafficRatio: ship.trafficRatio,
+        };
+      }
       let encOrder;
       try {
-        encOrder = await placeEncomenda(db, rawBody, { guestId: guestIdEnc });
+        encOrder = await placeEncomenda(db, rawBody, {
+          guestId: guestIdEnc,
+          shipping: encShipping,
+        });
       } catch (err) {
         if (err instanceof OrderError) {
           const status = err.code === 'id_conflict' ? 409 : 400;
