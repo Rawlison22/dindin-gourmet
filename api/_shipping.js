@@ -643,6 +643,19 @@ function outOfAreaResult() {
   };
 }
 
+
+// Link de rota: destino é o ENDEREÇO com o número digitado, nunca as
+// coordenadas do centro da rua (o centroide da Rua Joaquim de Figueiredo
+// Braga cai no nº 160; digitando 272 o Maps mostrava 160 — relato do dono
+// em 2026-12-28). O Maps interpola o número certo a partir do texto.
+export function buildMapsRouteUrl(destinationAddress) {
+  return (
+    `https://www.google.com/maps/dir/?api=1` +
+    `&origin=${encodeURIComponent(`${ORIGIN_COORDS.lat},${ORIGIN_COORDS.lon}`)}` +
+    `&destination=${encodeURIComponent(destinationAddress)}&travelmode=driving`
+  );
+}
+
 export async function calculateShippingOnServer(input) {
   const opts = typeof input === 'object' && input !== null ? input : { cep: input };
   const cleanCep = String(opts.cep || '').replace(/\D/g, '').slice(0, 8);
@@ -672,7 +685,13 @@ export async function calculateShippingOnServer(input) {
   const fromCache = (cached) => {
     if (!cached) return null;
     if (cached.route.distanceKm > MAX_DELIVERY_DISTANCE_KM) return outOfAreaResult();
-    return { ...cached.base, deliveryMode, ...buildPricing(cached.route, deliveryMode) };
+    const cachedQuery = `${cached.base.street}, ${cached.base.number}, ${cached.base.city}, ${formatCep(cached.base.cep || cleanCep)}, Brasil`;
+    return {
+      ...cached.base,
+      mapsUrl: buildMapsRouteUrl(cachedQuery),
+      deliveryMode,
+      ...buildPricing(cached.route, deliveryMode),
+    };
   };
   const localHit = fromCache(getCachedShipping(cacheKey));
   if (localHit) return localHit;
@@ -764,10 +783,7 @@ export async function calculateShippingOnServer(input) {
     };
   }
 
-  const mapsUrl =
-    `https://www.google.com/maps/dir/?api=1` +
-    `&origin=${encodeURIComponent(`${ORIGIN_COORDS.lat},${ORIGIN_COORDS.lon}`)}` +
-    `&destination=${encodeURIComponent(`${destCoords.lat},${destCoords.lon}`)}&travelmode=driving`;
+  const mapsUrl = buildMapsRouteUrl(query);
 
   const base = {
     ok: true,

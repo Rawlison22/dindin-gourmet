@@ -384,6 +384,57 @@ export function isShippingApiUnavailable(status: number, data: unknown): boolean
   return Boolean(error) && typeof error !== 'string';
 }
 
+
+// Link de rota: destino é o ENDEREÇO com o número digitado, nunca as
+// coordenadas do centro da rua — o centroide da Rua Joaquim de Figueiredo
+// Braga cai no nº 160 e o Google Maps mostrava 160 mesmo digitando 272
+// (relato do dono em 2026-12-28). Com o endereço textual, o próprio Maps
+// interpola o número certo, igual nos dois fluxos (normal e encomenda).
+export function buildMapsRouteUrl(destinationAddress: string): string {
+  return `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(`${ORIGIN_COORDS.lat},${ORIGIN_COORDS.lon}`)}&destination=${encodeURIComponent(destinationAddress)}&travelmode=driving`;
+}
+
+export interface FallbackGeocodeExpected {
+  street: string;
+  houseNumber: string;
+  city: string;
+}
+
+// Reserva do navegador alinhada ao servidor (api/_shipping.js): só aceita
+// resultado de rua/casa na mesma rua e cidade, preferindo o número exato.
+// Antes pegava a primeira feature dentro da região, sem conferir rua/número.
+export function pickFallbackGeocode(
+  features: Array<{ geometry?: { coordinates?: number[] }; properties?: Record<string, unknown> }>,
+  expected: FallbackGeocodeExpected
+): { lat: number; lon: number } | null {
+  const norm = (v: unknown) =>
+    String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const streetTokens = (v: unknown) =>
+    norm(v).replace(/^(rua|avenida|av|travessa|alameda|estrada|rodovia|praca|largo|beco|via)\s+/, '').split(' ').filter((t) => t.length > 2);
+  const expectedTokens = streetTokens(expected.street);
+  let streetLevel: { lat: number; lon: number } | null = null;
+  for (const feature of features) {
+    const coords = feature?.geometry?.coordinates;
+    if (!Array.isArray(coords) || coords.length < 2) continue;
+    const lon = Number(coords[0]);
+    const lat = Number(coords[1]);
+    if (!isWithinRegion(lat, lon)) continue;
+    const props = feature.properties || {};
+    if (props.countrycode && String(props.countrycode).toUpperCase() !== 'BR') continue;
+    const type = String(props.type || '').toLowerCase();
+    const osmKey = String(props.osm_key || '').toLowerCase();
+    if (!['house', 'street'].includes(type) && !['highway', 'building'].includes(osmKey)) continue;
+    if (props.city && norm(props.city) !== norm(expected.city)) continue;
+    const candidateTokens = new Set(streetTokens(props.street || props.name));
+    const hits = expectedTokens.filter((t) => candidateTokens.has(t)).length;
+    if (expectedTokens.length === 0 || hits < Math.ceil(expectedTokens.length * 0.6)) continue;
+    const houseNumber = String(props.housenumber || '').trim();
+    if (houseNumber && houseNumber === expected.houseNumber.trim()) return { lat, lon };
+    if (!streetLevel && !houseNumber) streetLevel = { lat, lon };
+  }
+  return streetLevel;
+}
+
 export async function calculateShippingByCep(input: string | ShippingInput): Promise<ShippingResult> {
   const opts: ShippingInput = typeof input === 'string' ? { cep: input, number: '' } : input;
   const cleanCep = opts.cep.replace(/\D/g, '');
@@ -467,7 +518,7 @@ export async function calculateShippingByCep(input: string | ShippingInput): Pro
   const streetQuery = [street ? `${street}, ${houseNumber}` : '', localidade, uf, cepFmt, 'Brasil']
     .filter(Boolean)
     .join(', ');
-  const mapsUrl = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(`${ORIGIN_COORDS.lat},${ORIGIN_COORDS.lon}`)}&destination=${encodeURIComponent(streetQuery)}&travelmode=driving`;
+  const mapsUrl = buildMapsRouteUrl(streetQuery);
 
   if (cleanCep === ORIGIN_CEP) {
     const flashFee = FLASH_EXTRA_BASE;
@@ -507,13 +558,14 @@ export async function calculateShippingByCep(input: string | ShippingInput): Pro
       );
       if (phoRes.ok) {
         const pho = await phoRes.json();
-        const feat = (pho?.features || []).find((f: { geometry?: { coordinates?: number[] } }) => {
-          const c = f?.geometry?.coordinates;
-          return Array.isArray(c) && isWithinRegion(Number(c[1]), Number(c[0]));
+        const picked = pickFallbackGeocode(pho?.features || [], {
+          street,
+          houseNumber,
+          city: localidade,
         });
-        if (feat) {
-          destLon = Number(feat.geometry.coordinates[0]);
-          destLat = Number(feat.geometry.coordinates[1]);
+        if (picked) {
+          destLon = picked.lon;
+          destLat = picked.lat;
           break;
         }
       }
@@ -558,7 +610,7 @@ export async function calculateShippingByCep(input: string | ShippingInput): Pro
     distanceKm <= FREE_RADIUS_KM ? 0 : Number((extraKm * EXTRA_FEE_PER_KM).toFixed(2));
   const flashFee = Number((normalFee + FLASH_EXTRA_BASE).toFixed(2));
 
-  const resolvedMapsUrl = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(`${ORIGIN_COORDS.lat},${ORIGIN_COORDS.lon}`)}&destination=${encodeURIComponent(`${destLat},${destLon}`)}&travelmode=driving`;
+  const resolvedMapsUrl = mapsUrl;
 
   return {
     street,
