@@ -288,6 +288,11 @@ test('rota Maps: destino é o endereço com o número digitado, não o centro da
     assert.equal(destination, address);
     assert.match(destination, /, 272,/);
     assert.doesNotMatch(destination, /^-?\d+\.\d+,-?\d+\.\d+$/);
+    // Origem também é endereço com número: Rua Rosa Mística, 33 — a
+    // coordenada crua antiga era rotulada pelo Maps como nº 90.
+    const origin = new URL(url).searchParams.get('origin');
+    assert.equal(origin, 'Rua Rosa Mística, 33, Muçumagro, João Pessoa - PB, 58066-126, Brasil');
+    assert.doesNotMatch(origin, /, 90,/);
   }
 });
 

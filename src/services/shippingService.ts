@@ -2,10 +2,13 @@
 import type { DeliveryMode } from '../types';
 
 const ORIGIN_CEP = '58066126';
+// Coordenadas do Residencial Bosque Tropical (Rua Rosa Mística, 33). As
+// anteriores caíam num ponto que o Google Maps rotula como nº 90.
 const ORIGIN_COORDS = {
-  lat: -7.2150118,
-  lon: -34.8373835,
+  lat: -7.214565,
+  lon: -34.837685,
 };
+const ORIGIN_ADDRESS = 'Rua Rosa Mística, 33, Muçumagro, João Pessoa - PB, 58066-126, Brasil';
 
 const FREE_RADIUS_KM = 1;
 const EXTRA_FEE_PER_KM = 2;
@@ -385,13 +388,14 @@ export function isShippingApiUnavailable(status: number, data: unknown): boolean
 }
 
 
-// Link de rota: destino é o ENDEREÇO com o número digitado, nunca as
-// coordenadas do centro da rua — o centroide da Rua Joaquim de Figueiredo
-// Braga cai no nº 160 e o Google Maps mostrava 160 mesmo digitando 272
-// (relato do dono em 2026-12-28). Com o endereço textual, o próprio Maps
+// Link de rota: origem e destino são ENDEREÇOS com número, nunca
+// coordenadas cruas — o centroide da Rua Joaquim de Figueiredo Braga cai
+// no nº 160 (digitando 272 o Maps mostrava 160) e a coordenada antiga da
+// loja era rotulada como Rua Rosa Mística, 90, sendo o certo 33 (relatos
+// do dono em 2026-12-28). Com o endereço textual, o próprio Maps
 // interpola o número certo, igual nos dois fluxos (normal e encomenda).
 export function buildMapsRouteUrl(destinationAddress: string): string {
-  return `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(`${ORIGIN_COORDS.lat},${ORIGIN_COORDS.lon}`)}&destination=${encodeURIComponent(destinationAddress)}&travelmode=driving`;
+  return `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(ORIGIN_ADDRESS)}&destination=${encodeURIComponent(destinationAddress)}&travelmode=driving`;
 }
 
 export interface FallbackGeocodeExpected {

@@ -6,7 +6,11 @@ import crypto from 'node:crypto';
 import { getApps } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 
-const ORIGIN_COORDS = { lat: -7.2150118, lon: -34.8373835 };
+// Coordenadas do Residencial Bosque Tropical (Rua Rosa Mística, 33). As
+// anteriores (-7.2150118,-34.8373835) caíam num ponto que o Google Maps
+// rotula como nº 90 — relato do dono em 2026-12-28.
+const ORIGIN_COORDS = { lat: -7.214565, lon: -34.837685 };
+const ORIGIN_ADDRESS = 'Rua Rosa Mística, 33, Muçumagro, João Pessoa - PB, 58066-126, Brasil';
 
 const FREE_RADIUS_KM = 1;
 const EXTRA_FEE_PER_KM = 2;
@@ -644,14 +648,15 @@ function outOfAreaResult() {
 }
 
 
-// Link de rota: destino é o ENDEREÇO com o número digitado, nunca as
-// coordenadas do centro da rua (o centroide da Rua Joaquim de Figueiredo
-// Braga cai no nº 160; digitando 272 o Maps mostrava 160 — relato do dono
-// em 2026-12-28). O Maps interpola o número certo a partir do texto.
+// Link de rota: origem e destino são ENDEREÇOS com número, nunca
+// coordenadas cruas — o centroide da Rua Joaquim de Figueiredo Braga cai
+// no nº 160 (digitando 272 o Maps mostrava 160) e a coordenada antiga da
+// loja era rotulada como Rua Rosa Mística, 90, sendo o certo 33 (relatos
+// do dono em 2026-12-28). O Maps interpola o número certo a partir do texto.
 export function buildMapsRouteUrl(destinationAddress) {
   return (
     `https://www.google.com/maps/dir/?api=1` +
-    `&origin=${encodeURIComponent(`${ORIGIN_COORDS.lat},${ORIGIN_COORDS.lon}`)}` +
+    `&origin=${encodeURIComponent(ORIGIN_ADDRESS)}` +
     `&destination=${encodeURIComponent(destinationAddress)}&travelmode=driving`
   );
 }
