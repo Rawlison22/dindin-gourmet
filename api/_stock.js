@@ -959,6 +959,24 @@ async function readDemandAndCoupon(db, tx, order) {
   return { demand, productSnaps, couponRef, couponSnap, usageSnaps };
 }
 
+// Valor já pago de uma encomenda (sinal de 50% ou integral), em centavos.
+// Dinheiro confirmado pelo admin também conta: o sinal está com a loja e
+// cancelar gera reembolso desse valor, não do total da encomenda.
+export function encomendaPaidCents(order) {
+  if (order?.kind !== 'encomenda') return 0;
+  const paid = Number(order.encomenda?.paidCents);
+  return Number.isFinite(paid) && paid > 0 ? Math.round(paid) : 0;
+}
+
+function refundAmountFor(order) {
+  const encPaid = encomendaPaidCents(order);
+  if (encPaid > 0) return encPaid;
+  if (!order?.paidVerified) return null;
+  return Number(order.paidAmountCents) > 0
+    ? Number(order.paidAmountCents)
+    : Math.round(Number(order.total || 0) * 100);
+}
+
 export async function releaseOrder(db, orderId, mode, { now = Date.now() } = {}) {
   const ref = db.collection('orders').doc(orderId);
   return db.runTransaction(async (tx) => {
@@ -979,11 +997,8 @@ export async function releaseOrder(db, orderId, mode, { now = Date.now() } = {})
     // Cliente tentando cancelar pedido já pago (D4): não cancela sozinho,
     // mas gera atenção de reembolso para a loja resolver — antes era um
     // "não pode cancelar" sem ninguém ficar sabendo.
-    if (mode === 'cancel' && o.paidVerified && o.status !== 'Entregue') {
-      const refundAmountCents =
-        Number(o.paidAmountCents) > 0
-          ? Number(o.paidAmountCents)
-          : Math.round(Number(o.total || 0) * 100);
+    if (mode === 'cancel' && refundAmountFor(o) !== null && o.status !== 'Entregue') {
+      const refundAmountCents = refundAmountFor(o);
       const alreadyFlagged =
         o.needsAdminAttention && o.attentionReason === 'refund_pending';
       if (!alreadyFlagged) {
@@ -1081,12 +1096,7 @@ export async function releaseOrder(db, orderId, mode, { now = Date.now() } = {})
     // Cancelar pedido pago (D4): gera atenção de reembolso com valor, em vez
     // de sumir da contabilidade. Cupom renomeado/excluído no meio (D7): o
     // uso não some em silêncio, vira atenção para a loja corrigir o contador.
-    const refundAmountCents =
-      newStatus === 'Cancelado' && o.paidVerified
-        ? Number(o.paidAmountCents) > 0
-          ? Number(o.paidAmountCents)
-          : Math.round(Number(o.total || 0) * 100)
-        : null;
+    const refundAmountCents = newStatus === 'Cancelado' ? refundAmountFor(o) : null;
     const couponOrphaned = Boolean(shouldReleaseCoupon && couponRef && !couponSnap?.exists);
     const attentionPatch =
       refundAmountCents !== null
@@ -1203,7 +1213,7 @@ export async function confirmPaidOrder(
         needsAdminAttention: true,
         attentionReason: 'paid_after_cancellation',
         attentionAmountCents:
-          paidAmountCents != null ? Number(paidAmountCents) : totalCents,
+          paidAmountCents != null ? Number(paidAmountCents) : expectedCents,
         attentionAt: now,
         paymentAmountVerified: evaluation.amountVerified,
         ...details,
@@ -1235,7 +1245,7 @@ export async function confirmPaidOrder(
           needsAdminAttention: true,
           attentionReason: 'paid_after_expiry_stock_shortage',
           attentionAmountCents:
-            paidAmountCents != null ? Number(paidAmountCents) : totalCents,
+            paidAmountCents != null ? Number(paidAmountCents) : expectedCents,
           attentionAt: now,
           paymentAmountVerified: evaluation.amountVerified,
           ...details,
@@ -1295,7 +1305,7 @@ export async function confirmPaidOrder(
         ? {
             needsAdminAttention: true,
             attentionReason: 'coupon_reconsume_conflict',
-            attentionAmountCents: totalCents,
+            attentionAmountCents: expectedCents,
             attentionAt: now,
           }
         : clearAttention
@@ -1698,6 +1708,29 @@ export async function updateOrderStatusAdmin(db, orderId, nextStatus, { tracking
     }
 
     const patch = { status: nextStatus, statusUpdatedAt: now };
+    // Encomenda em dinheiro: confirmar no admin registra o sinal recebido
+    // (devido agora) e limpa a pendência/expiração — sem isso o sinal
+    // ficava fora da contabilidade e cancelar não gerava reembolso.
+    if (
+      order.kind === 'encomenda' &&
+      order.paymentMethod === 'cash' &&
+      order.status === 'Aguardando Pagamento' &&
+      nextStatus === 'Pedido Recebido'
+    ) {
+      const dueNowCents = Math.max(0, Math.round(Number(order.encomenda?.dueNowCents) || 0));
+      const totalCents =
+        Math.round(Number(order.encomenda?.totalCents) || 0) ||
+        Math.round(Number(order.total || 0) * 100);
+      patch.encomenda = {
+        ...(order.encomenda || {}),
+        paidCents: dueNowCents,
+        balanceCents: Math.max(0, totalCents - dueNowCents),
+        cashConfirmedAt: now,
+      };
+      patch.cashConfirmationPending = FieldValue.delete();
+      patch.cashConfirmBy = FieldValue.delete();
+      patch.expiresAt = FieldValue.delete();
+    }
     if (nextStatus === 'Saiu para Entrega' && isFlash) {
       const candidate =
         trackingUrl !== undefined && String(trackingUrl).trim()
@@ -1710,6 +1743,22 @@ export async function updateOrderStatusAdmin(db, orderId, nextStatus, { tracking
     if (nextStatus === 'Entregue') {
       patch.deliveredAt = now;
       patch.deliveredBy = 'admin';
+      // Entregue quita o saldo da encomenda (inclusive Pix/cartão 50%):
+      // o restante é recebido na entrega e a contabilidade fecha.
+      if (order.kind === 'encomenda') {
+        const totalCents =
+          Math.round(Number(order.encomenda?.totalCents) || 0) ||
+          Math.round(Number(order.total || 0) * 100);
+        patch.encomenda = {
+          ...(patch.encomenda || order.encomenda || {}),
+          paidCents: totalCents,
+          balanceCents: 0,
+          settledAt: now,
+        };
+        patch.cashConfirmationPending = FieldValue.delete();
+        patch.cashConfirmBy = FieldValue.delete();
+        patch.expiresAt = FieldValue.delete();
+      }
     }
     tx.update(ref, patch);
     return {
@@ -1752,7 +1801,24 @@ export async function confirmOrderReceivedByCustomer(db, orderId, guestId, { now
       deliveredBy: 'customer',
       customerConfirmedAt: now,
     };
-    if (order.reviewed !== true && !order.reviewReminderNextAt) {
+    if (order.kind === 'encomenda') {
+      // Entregue quita o saldo também na confirmação do cliente.
+      const totalCents =
+        Math.round(Number(order.encomenda?.totalCents) || 0) ||
+        Math.round(Number(order.total || 0) * 100);
+      patch.encomenda = {
+        ...(order.encomenda || {}),
+        paidCents: totalCents,
+        balanceCents: 0,
+        settledAt: now,
+      };
+    }
+    // Encomenda/mini não entra no lembrete de avaliação de sabor.
+    const isEncomenda =
+      order.kind === 'encomenda' ||
+      (Array.isArray(order.items) &&
+        order.items.some((i) => String(i?.product?.id || '').startsWith('mini-')));
+    if (!isEncomenda && order.reviewed !== true && !order.reviewReminderNextAt) {
       patch.reviewReminderNextAt = now + 5 * 60 * 1000;
     }
     tx.update(ref, patch);

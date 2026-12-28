@@ -488,23 +488,47 @@ export default async function handler(req, res) {
         .update({ checkoutUrl: encUrl, checkoutLinkState: 'created', checkoutLinkUpdatedAt: Date.now() })
         .catch((err) => console.error('place-encomenda salvar checkoutUrl', err?.message || err));
       if (!encReplay) {
+        // Mesmo caminho do pedido normal: claim por canal + cota global de
+        // alertas para o e-mail (canal 'order'); o push consome a cota
+        // dentro de sendAdminNewOrderPush. Sem cota, libera o claim.
         const depsEnc = makeDeps();
         const claimedEnc = [];
         if (await depsEnc.claim(encOrder.id, 'created_email').catch(() => false)) claimedEnc.push('created_email');
         if (await depsEnc.claim(encOrder.id, 'created_admin_push').catch(() => false)) claimedEnc.push('created_admin_push');
-        await Promise.all([
-          claimedEnc.includes('created_email')
-            ? depsEnc.sendEmail(encOrder).catch(async (err) => {
-                console.error('place-encomenda email erro:', err);
-                await depsEnc.release(encOrder.id, 'created_email').catch(() => {});
-              })
-            : Promise.resolve(),
-          claimedEnc.includes('created_admin_push')
-            ? sendAdminNewOrderPush(encOrder, { event: 'created' }).catch((err) =>
-                console.error('place-encomenda push erro:', err)
-              )
-            : Promise.resolve(),
-        ]);
+        if (claimedEnc.length > 0) {
+          const emailWithinQuota = claimedEnc.includes('created_email')
+            ? await consumeAlertQuota('order').catch(() => false)
+            : true;
+          if (!emailWithinQuota) {
+            await depsEnc.release(encOrder.id, 'created_email').catch(() => {});
+            console.error('place-encomenda aviso criado sem cota global de alertas');
+          }
+          await Promise.all([
+            claimedEnc.includes('created_email') && emailWithinQuota
+              ? depsEnc
+                  .sendEmail(encOrder)
+                  .then(async (mailRes) => {
+                    if (!mailRes?.ok) await depsEnc.release(encOrder.id, 'created_email').catch(() => {});
+                  })
+                  .catch(async (err) => {
+                    console.error('place-encomenda email erro:', err);
+                    await depsEnc.release(encOrder.id, 'created_email').catch(() => {});
+                  })
+              : Promise.resolve(),
+            claimedEnc.includes('created_admin_push')
+              ? sendAdminNewOrderPush(encOrder, { event: 'created' })
+                  .then(async (pushRes) => {
+                    if (!pushRes?.ok) {
+                      await depsEnc.release(encOrder.id, 'created_admin_push').catch(() => {});
+                    }
+                  })
+                  .catch(async (err) => {
+                    console.error('place-encomenda push erro:', err);
+                    await depsEnc.release(encOrder.id, 'created_admin_push').catch(() => {});
+                  })
+              : Promise.resolve(),
+          ]);
+        }
       }
       return res.status(200).json({ order: publicOrder(encOrder) });
     }

@@ -11,6 +11,16 @@ const ORIGIN_COORDS = {
 const ORIGIN_ADDRESS = 'Rua Rosa Mística, 33, Muçumagro, João Pessoa - PB, 58066-126, Brasil';
 
 const FREE_RADIUS_KM = 1;
+// Mesmo teto do servidor (api/_shipping.js MAX_DELIVERY_DISTANCE_KM): o
+// fallback do navegador também recusa acima disso, sem cotar frete fora
+// da área de entrega.
+export const MAX_DELIVERY_DISTANCE_KM = 30;
+
+export function deliveryDistanceError(distanceKm: number): string | null {
+  return Number.isFinite(distanceKm) && distanceKm > MAX_DELIVERY_DISTANCE_KM
+    ? `Entregamos até ${MAX_DELIVERY_DISTANCE_KM} km da loja. Para esse endereço, escolha retirada no local.`
+    : null;
+}
 const EXTRA_FEE_PER_KM = 2;
 const FLASH_EXTRA_BASE = 5;
 
@@ -608,6 +618,9 @@ export async function calculateShippingByCep(input: string | ShippingInput): Pro
       (calculateHaversineKm(ORIGIN_COORDS.lat, ORIGIN_COORDS.lon, destLat, destLon) * 1.25).toFixed(1)
     );
   }
+
+  const distanceError = deliveryDistanceError(distanceKm);
+  if (distanceError) throw new Error(distanceError);
 
   const extraKm = Math.max(0, distanceKm - FREE_RADIUS_KM);
   const normalFee =

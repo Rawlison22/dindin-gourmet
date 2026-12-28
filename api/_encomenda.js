@@ -40,6 +40,10 @@ export const BOX_RETURN_NOTICE =
 export const ENCOMENDA_MIN_UNITS = 20;
 export const ENCOMENDA_MAX_UNITS = 1000;
 export const ENCOMENDA_MAX_FLAVORS = 4;
+// Teto de caixas compradas: por tamanho e no total (soma dos tetos dos
+// tamanhos). Linhas duplicadas do mesmo tamanho somam ANTES do teto.
+export const ENCOMENDA_MAX_BOXES_PER_SIZE = 200;
+export const ENCOMENDA_MAX_BOXES_TOTAL = ENCOMENDA_MAX_BOXES_PER_SIZE * BOX_SIZES.length;
 
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
@@ -56,14 +60,33 @@ export function priceEncomenda(raw, { now = Date.now(), shipping = null } = {}) 
 
   const eventDate = str(e.eventDate, 10);
   const eventTime = str(e.eventTime, 5);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(eventDate)) {
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(eventDate);
+  if (!dateMatch) {
     throw new OrderError('Informe a data da festa/evento.');
   }
-  if (eventTime && !/^\d{2}:\d{2}$/.test(eventTime)) {
-    throw new OrderError('Informe o horário do evento no formato HH:MM ou deixe em branco.');
+  // Data que não existe no calendário (31/02) é recusada: Date.parse
+  // normalizaria para março em silêncio.
+  const [year, month, day] = dateMatch.slice(1).map(Number);
+  const roundTrip = new Date(Date.UTC(year, month - 1, day));
+  if (
+    roundTrip.getUTCFullYear() !== year ||
+    roundTrip.getUTCMonth() !== month - 1 ||
+    roundTrip.getUTCDate() !== day
+  ) {
+    throw new OrderError('Essa data não existe. Confira o dia da festa/evento.');
+  }
+  if (eventTime) {
+    const timeMatch = /^(\d{2}):(\d{2})$/.exec(eventTime);
+    if (!timeMatch || Number(timeMatch[1]) > 23 || Number(timeMatch[2]) > 59) {
+      throw new OrderError('Horário inválido. Informe o horário do evento no formato HH:MM (00:00 a 23:59) ou deixe em branco.');
+    }
   }
   const eventMs = Date.parse(`${eventDate}T${eventTime || '12:00'}:00-03:00`);
-  if (!Number.isFinite(eventMs) || eventMs < now - 60 * 60 * 1000) {
+  // Sem horário, a festa de HOJE vale até o fim do dia (não vence ao meio-dia).
+  const eventDeadlineMs = eventTime
+    ? eventMs + 60 * 60 * 1000
+    : Date.parse(`${eventDate}T23:59:59-03:00`);
+  if (!Number.isFinite(eventMs) || eventDeadlineMs < now) {
     throw new OrderError('A data da festa/evento já passou. Escolha uma data futura.');
   }
   if (eventMs > now + 365 * 24 * 60 * 60 * 1000) {
@@ -101,7 +124,18 @@ export function priceEncomenda(raw, { now = Date.now(), shipping = null } = {}) 
 
   // Caixas: comprar personalizadas libera tamanho/quantidade e a tag;
   // não ficar com elas = devolução obrigatória no mesmo estado.
-  // Payload antigo (styrofoamBox boolean, sem boxOption) cai em devolução.
+  // Payload antigo (styrofoamBox boolean, sem boxOption) cai em devolução;
+  // boxOption presente mas desconhecido é recusado, nunca vira devolução
+  // em silêncio (o cliente pode ter escolhido comprar as caixas).
+  if (
+    e.boxOption !== undefined &&
+    e.boxOption !== null &&
+    e.boxOption !== '' &&
+    e.boxOption !== 'buy' &&
+    e.boxOption !== 'return'
+  ) {
+    throw new OrderError('Escolha se quer ficar com as caixas personalizadas ou devolvê-las.');
+  }
   const boxOption = e.boxOption === 'buy' ? 'buy' : 'return';
   const boxes = [];
   let boxesCents = 0;
@@ -111,11 +145,25 @@ export function priceEncomenda(raw, { now = Date.now(), shipping = null } = {}) 
     for (const line of Array.isArray(e.boxes) ? e.boxes : []) {
       const size = BOX_BY_ID.get(str(line?.sizeId, 30));
       const qty = Number(line?.quantity);
-      if (!size || !Number.isInteger(qty) || qty < 0 || qty > 200) {
+      if (!size || !Number.isInteger(qty) || qty < 0 || qty > ENCOMENDA_MAX_BOXES_PER_SIZE) {
         throw new OrderError('Tamanho ou quantidade de caixa inválida.');
       }
       if (qty === 0) continue;
       bySize.set(size.id, (bySize.get(size.id) || 0) + qty);
+    }
+    // Duplicadas somam: o teto vale para o total por tamanho e para o
+    // total de caixas, não por linha do payload.
+    let totalBoxes = 0;
+    for (const [id, quantity] of bySize) {
+      if (quantity > ENCOMENDA_MAX_BOXES_PER_SIZE) {
+        throw new OrderError(
+          `Quantidade de ${BOX_BY_ID.get(id).name.toLowerCase()} acima do limite por encomenda. Fale com a loja.`
+        );
+      }
+      totalBoxes += quantity;
+    }
+    if (totalBoxes > ENCOMENDA_MAX_BOXES_TOTAL) {
+      throw new OrderError('Quantidade de caixas acima do limite por encomenda. Fale com a loja.');
     }
     for (const [id, quantity] of bySize) {
       const size = BOX_BY_ID.get(id);
@@ -139,7 +187,8 @@ export function priceEncomenda(raw, { now = Date.now(), shipping = null } = {}) 
         ? 'pickup'
         : null;
   if (!fulfillment) throw new OrderError('Escolha entrega flash ou retirada da encomenda.');
-  const complement = str(e.complement, 80);
+  // Complemento é do endereço de entrega: na retirada não vai para o pedido.
+  const complement = fulfillment === 'flash' ? str(e.complement, 80) : '';
   let deliveryFeeCents = 0;
   let distanceKm = 0;
   let address = '';

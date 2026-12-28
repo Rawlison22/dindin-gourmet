@@ -1323,7 +1323,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   {order.refundPending ? ': reembolso pendente' : ': pagamento/estoque divergente'}
                   {order.attentionReason ? ` (${order.attentionReason})` : ''} · Status:{' '}
                   {order.status} · {isPaidOrder(order) ? 'pago' : 'pagamento não confirmado'} · R${' '}
-                  {order.total.toFixed(2).replace('.', ',')}
+                  {(
+                    (Number(order.attentionAmountCents) > 0
+                      ? Number(order.attentionAmountCents)
+                      : Number(order.refundPendingAmountCents) > 0
+                        ? Number(order.refundPendingAmountCents)
+                        : order.kind === 'encomenda' &&
+                            Number(order.encomenda?.paidCents) > 0
+                          ? Number(order.encomenda?.paidCents)
+                          : Math.round(order.total * 100)) / 100
+                  )
+                    .toFixed(2)
+                    .replace('.', ',')}
                 </p>
                 <p className="font-semibold">
                   Confira o pagamento no InfinitePay e fale com o cliente antes de entregar ou

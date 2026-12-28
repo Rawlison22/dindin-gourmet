@@ -153,7 +153,9 @@ export function buildEncomendaPayload(input: EncomendaInput) {
       neighborhood:
         input.fulfillment === 'flash' ? (input.neighborhood || '').trim().slice(0, 100) : '',
       city: input.fulfillment === 'flash' ? (input.city || '').trim().slice(0, 100) : '',
-      complement: (input.complement || '').trim().slice(0, 80),
+      // Complemento é do endereço de entrega: na retirada não vai no payload.
+      complement:
+        input.fulfillment === 'flash' ? (input.complement || '').trim().slice(0, 80) : '',
       notes: (input.notes || '').trim().slice(0, 300),
       payPlan: input.payPlan,
     },

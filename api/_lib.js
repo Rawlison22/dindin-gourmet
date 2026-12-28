@@ -191,12 +191,19 @@ const ATTENTION_COPY = {
 export function buildAttentionAlert(order) {
   const reason = String(order?.attentionReason || 'needs_attention');
   const label = ATTENTION_COPY[reason] || 'Pedido precisa de atenção';
+  // Encomenda: atenção/reembolso é pelo valor pago (sinal), não pelo total.
+  const encPaidCents =
+    order?.kind === 'encomenda' && Number(order?.encomenda?.paidCents) > 0
+      ? Number(order.encomenda.paidCents)
+      : 0;
   const amountCents =
     Number(order?.attentionAmountCents) > 0
       ? Number(order.attentionAmountCents)
       : Number(order?.refundPendingAmountCents) > 0
         ? Number(order.refundPendingAmountCents)
-        : Math.round(Number(order?.total || 0) * 100);
+        : encPaidCents > 0
+          ? encPaidCents
+          : Math.round(Number(order?.total || 0) * 100);
   const title = `⚠ ${label} — ${order?.id || ''}`.trim();
   const body =
     `${order?.customer?.name || 'Cliente'} · ${moneyLabel(amountCents)}` +

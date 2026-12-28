@@ -623,7 +623,18 @@ export function summarizeAccounting(
     const bucket = accountingBucket(order);
     if (bucket === 'ignored') continue;
     if (bucket === 'attention') {
-      summary.attentionTotal += order.total;
+      // Atenção/reembolso da encomenda é pelo valor pago (sinal), não pelo
+      // total; sem valor pago, usa o valor da atenção quando houver.
+      const encPaidCents =
+        order.kind === 'encomenda' && Number(order.encomenda?.paidCents) > 0
+          ? Number(order.encomenda?.paidCents)
+          : 0;
+      summary.attentionTotal +=
+        encPaidCents > 0
+          ? encPaidCents / 100
+          : Number(order.attentionAmountCents) > 0 && order.kind === 'encomenda'
+            ? Number(order.attentionAmountCents) / 100
+            : order.total;
       summary.attentionCount += 1;
       continue;
     }
@@ -632,10 +643,20 @@ export function summarizeAccounting(
     summary.grossRevenue += order.total;
     summary.totalShipping += order.deliveryFee || 0;
     summary.totalDiscounts += order.discount || 0;
-    // Encomenda 50%: recebido é o sinal pago; o saldo fica a receber.
+    // Encomenda: recebido é o que já foi pago (sinal de 50% ou integral);
+    // o saldo fica a receber — inclusive dinheiro confirmado aguardando a
+    // festa, que não pode contar o total como a receber de novo. Entregue
+    // sem paidCents gravado (legado) conta como quitada.
     const encPaid =
       order.kind === 'encomenda' && order.encomenda
-        ? Math.min(order.total, (Number(order.encomenda.paidCents) || order.encomenda.dueNowCents) / 100)
+        ? Math.min(
+            order.total,
+            (order.status === 'Entregue'
+              ? Math.round(order.total * 100)
+              : Number(order.encomenda.paidCents) > 0
+                ? Number(order.encomenda.paidCents)
+                : 0) / 100
+          )
         : null;
     if (bucket === 'received') {
       const received = encPaid ?? order.total;
@@ -649,6 +670,18 @@ export function summarizeAccounting(
       if (order.paymentMethod === 'pix') summary.pixTotal += received;
       else if (order.paymentMethod === 'credit_card') summary.cardTotal += received;
       else summary.cashTotal += received;
+    } else if (encPaid !== null && encPaid > 0) {
+      // Sinal já recebido + saldo a receber (não o total outra vez).
+      summary.receivedTotal += encPaid;
+      summary.receivedCount += 1;
+      receivedShipping += order.deliveryFee || 0;
+      if (order.paymentMethod === 'pix') summary.pixTotal += encPaid;
+      else if (order.paymentMethod === 'credit_card') summary.cardTotal += encPaid;
+      else summary.cashTotal += encPaid;
+      if (order.total - encPaid > 0) {
+        summary.receivableTotal += order.total - encPaid;
+        summary.receivableCount += 1;
+      }
     } else {
       summary.receivableTotal += order.total;
       summary.receivableCount += 1;

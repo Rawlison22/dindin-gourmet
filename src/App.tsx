@@ -190,22 +190,28 @@ const ADMIN_UID = import.meta.env.VITE_ADMIN_UID as string | undefined;
 const expireRequested = new Set<string>(); // evita pedir a mesma expiração várias vezes
 
 const PENDING_ORDER_KEY = 'dindin_pending_order';
+// Tentativa pendente da encomenda em chave própria: não bloqueia nem é
+// bloqueada pela tentativa do checkout normal.
+const PENDING_ENCOMENDA_KEY = 'dindin_pending_encomenda';
 const CART_SNAPSHOT_KEY = 'dindin_cart_before_payment';
 
 // Tentativa de checkout pendente (D3): só orderId + hash do payload, sem
 // perfil/guestId — é o essencial para não duplicar pedido/pagamento.
-function readPendingAttempt(): PendingOrderAttempt | null {
+function readPendingAttempt(key: string = PENDING_ORDER_KEY): PendingOrderAttempt | null {
   try {
-    const raw = localStorage.getItem(PENDING_ORDER_KEY);
+    const raw = localStorage.getItem(key);
     return raw ? normalizePendingAttempt(JSON.parse(raw)) : null;
   } catch {
     return null;
   }
 }
-function writePendingAttempt(attempt: PendingOrderAttempt | null): void {
+function writePendingAttempt(
+  attempt: PendingOrderAttempt | null,
+  key: string = PENDING_ORDER_KEY
+): void {
   try {
-    if (attempt) localStorage.setItem(PENDING_ORDER_KEY, JSON.stringify(attempt));
-    else localStorage.removeItem(PENDING_ORDER_KEY);
+    if (attempt) localStorage.setItem(key, JSON.stringify(attempt));
+    else localStorage.removeItem(key);
   } catch {
     // ignore quota
   }
@@ -646,6 +652,19 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
   const [isEncomendaOpen, setIsEncomendaOpen] = useState(
     () => new URLSearchParams(window.location.search).get('encomenda') === '1'
   );
+  // Abrir por ?encomenda=1 limpa o parâmetro da URL: recarregar/compartilhar
+  // não reabre a encomenda sem querer (outros parâmetros ficam).
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (!params.has('encomenda')) return;
+    params.delete('encomenda');
+    const query = params.toString();
+    window.history.replaceState(
+      null,
+      '',
+      `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`
+    );
+  }, []);
   const [isReviewsOpen, setIsReviewsOpen] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const params = new URLSearchParams(window.location.search);
@@ -1024,6 +1043,7 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
   const [stockNotice, setStockNotice] = useState<string>('');
   const [submittingOrder, setSubmittingOrder] = useState<boolean>(false);
   const submittingRef = useRef<boolean>(false);
+  const encomendaSubmittingRef = useRef<boolean>(false);
   const [checkoutError, setCheckoutError] = useState<string>('');
   // Erros junto ao campo (A18) e confirmação quando o total do servidor
   // diverge do exibido (A15).
@@ -2299,35 +2319,71 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
   // segue para o link InfinitePay do devido agora (50% ou 100%), dinheiro
   // cai em Meus Pedidos aguardando confirmação da loja.
   const handleSubmitEncomenda = async (payloadWithoutId: Record<string, unknown>) => {
+    if (encomendaSubmittingRef.current) {
+      throw new Error('A encomenda já está sendo enviada. Aguarde um instante.');
+    }
     if (!firebaseReady) throw new Error('Loja indisponível no momento. Tente novamente em instantes.');
-    await resolveDeviceSession(saveAllowed);
+    // Tentativa pendente + idempotência iguais ao checkout normal: retry
+    // após erro incerto reusa orderId/chave e o servidor devolve a mesma
+    // encomenda, sem duplicar. Payload mudou com tentativa sem confirmação
+    // não duplica em silêncio: pede conferência em Meus Pedidos.
     const hash = hashPayload(payloadWithoutId);
-    let placed: Order | null = null;
-    let attemptOrderId = newOrderId();
-    for (let attempt = 0; attempt < 2 && !placed; attempt++) {
-      try {
-        placed = await placeEncomendaOnServer({
-          orderId: attemptOrderId,
-          idempotencyKey: `${attemptOrderId}-${hash}`,
-          ...payloadWithoutId,
-        });
-      } catch (err) {
-        if (err instanceof OrderError && err.code === 'id_conflict' && attempt === 0) {
-          attemptOrderId = newOrderId();
-          continue;
+    const pending = readPendingAttempt(PENDING_ENCOMENDA_KEY);
+    const resolved = resolveAttemptOrderId(pending, hash, newOrderId);
+    if (resolved.conflict) {
+      throw new Error(
+        `Há uma tentativa anterior (${resolved.orderId}) sem confirmação e a encomenda mudou desde então. Confira em Meus Pedidos antes de tentar de novo: se ela já estiver lá, não envie outra vez.`
+      );
+    }
+    writePendingAttempt(
+      { orderId: resolved.orderId, hash, createdAt: pending?.createdAt ?? Date.now() },
+      PENDING_ENCOMENDA_KEY
+    );
+    encomendaSubmittingRef.current = true;
+    try {
+      await resolveDeviceSession(saveAllowed);
+      let placed: Order | null = null;
+      let attemptOrderId = resolved.orderId;
+      for (let attempt = 0; attempt < 2 && !placed; attempt++) {
+        try {
+          placed = await placeEncomendaOnServer({
+            orderId: attemptOrderId,
+            idempotencyKey: `${attemptOrderId}-${hash}`,
+            ...payloadWithoutId,
+          });
+        } catch (err) {
+          if (err instanceof OrderError && err.code === 'id_conflict' && attempt === 0) {
+            attemptOrderId = newOrderId();
+            writePendingAttempt(
+              { orderId: attemptOrderId, hash, createdAt: Date.now() },
+              PENDING_ENCOMENDA_KEY
+            );
+            continue;
+          }
+          throw err;
         }
-        throw err;
       }
+      if (!placed) throw new Error('Não foi possível registrar a encomenda. Tente novamente.');
+      writePendingAttempt(null, PENDING_ENCOMENDA_KEY);
+      setHasOrderSession(true);
+      setGuestOrders((prev) => mergeOrders([placed as Order], prev));
+      setIsEncomendaOpen(false);
+      if (placed.checkoutUrl) {
+        window.location.href = placed.checkoutUrl;
+        return;
+      }
+      setActiveTab('orders');
+    } catch (err) {
+      // Erro definitivo (validação/loja fechada) libera a tentativa; erro
+      // incerto mantém orderId/chave para o reenvio idempotente.
+      const orderErr = err instanceof OrderError ? err : null;
+      if (orderErr && !orderErr.uncertain && orderErr.code !== 'id_conflict') {
+        writePendingAttempt(null, PENDING_ENCOMENDA_KEY);
+      }
+      throw err;
+    } finally {
+      encomendaSubmittingRef.current = false;
     }
-    if (!placed) throw new Error('Não foi possível registrar a encomenda. Tente novamente.');
-    setHasOrderSession(true);
-    setGuestOrders((prev) => mergeOrders([placed as Order], prev));
-    setIsEncomendaOpen(false);
-    if (placed.checkoutUrl) {
-      window.location.href = placed.checkoutUrl;
-      return;
-    }
-    setActiveTab('orders');
   };
 
   // Cancelar pedido aguardando pagamento (devolve os itens ao estoque).
@@ -2418,10 +2474,38 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
     const prevAll = allOrders;
     const prevGuest = guestOrders;
     const applyStatus = (status: OrderStatus, link?: string) => {
-      const patch = (o: Order): Order =>
-        o.id === orderId
-          ? { ...o, status, ...(link ? { deliveryTrackingUrl: link } : {}) }
-          : o;
+      const patch = (o: Order): Order => {
+        if (o.id !== orderId) return o;
+        const next: Order = {
+          ...o,
+          status,
+          ...(link ? { deliveryTrackingUrl: link } : {}),
+        };
+        // Espelho local do servidor: confirmar dinheiro registra o sinal;
+        // Entregue quita o saldo da encomenda.
+        if (o.kind === 'encomenda' && o.encomenda) {
+          if (
+            o.paymentMethod === 'cash' &&
+            o.status === 'Aguardando Pagamento' &&
+            status === 'Pedido Recebido'
+          ) {
+            next.encomenda = {
+              ...o.encomenda,
+              paidCents: o.encomenda.dueNowCents,
+              balanceCents: Math.max(0, o.encomenda.totalCents - o.encomenda.dueNowCents),
+            };
+            next.cashConfirmationPending = false;
+          } else if (status === 'Entregue') {
+            next.encomenda = {
+              ...o.encomenda,
+              paidCents: o.encomenda.totalCents,
+              balanceCents: 0,
+            };
+            next.cashConfirmationPending = false;
+          }
+        }
+        return next;
+      };
       setAllOrders((prev) => prev.map(patch));
       setGuestOrders((prev) => prev.map(patch));
     };
@@ -2562,7 +2646,15 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
     [guestOrders]
   );
   const pendingReviewOrders = useMemo(
-    () => finishedGuestOrders.filter((o) => o.status === 'Entregue' && o.reviewed !== true),
+    () =>
+      finishedGuestOrders.filter(
+        (o) =>
+          o.status === 'Entregue' &&
+          o.reviewed !== true &&
+          // Encomenda/mini não entra no lembrete de avaliação de sabor.
+          o.kind !== 'encomenda' &&
+          !o.items.some((i) => i.product.id.startsWith('mini-'))
+      ),
     [finishedGuestOrders]
   );
 

@@ -13,13 +13,17 @@ import {
   type EncomendaInput,
 } from '../services/encomenda';
 import {
+  addressQuoteKey,
   calculateShippingByCep,
+  clearedAddressErrors,
   formatBRL,
   formatKm,
   isValidWhatsappBR,
   lookupAddressByCepDetailed,
   maskCep,
   maskWhatsappBR,
+  mergeLookedUpAddress,
+  reconcileAddressFieldErrors,
   type ShippingResult,
 } from '../services/shippingService';
 
@@ -114,8 +118,33 @@ export function EncomendaPage({
   const [quoting, setQuoting] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<FieldKey, string>>>({});
   const [error, setError] = useState('');
+  const [flavorNotice, setFlavorNotice] = useState('');
+  const [cepNotice, setCepNotice] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const submittingRef = useRef(false);
+  // Anti-corrida da cotação/CEP (igual ao checkout normal): resposta velha
+  // de endereço já trocado é descartada.
+  const quoteRequestRef = useRef(0);
+  const cepLookupRef = useRef(0);
+  const lastLookupCepRef = useRef('');
+  const manualAddressRef = useRef({ street: false, neighborhood: false, city: false });
+  const addressRef = useRef({ cep, number, street, neighborhood, city });
+  useEffect(() => {
+    addressRef.current = { cep, number, street, neighborhood, city };
+  }, [cep, number, street, neighborhood, city]);
+  // Erro de endereço não sobrevive ao campo preenchido (CEP/cotação/digitação).
+  useEffect(() => {
+    setFieldErrors((prev) =>
+      reconcileAddressFieldErrors(prev as Record<string, string>, {
+        cep,
+        number,
+        street,
+        neighborhood,
+        city,
+      }) as Partial<Record<FieldKey, string>>
+    );
+  }, [cep, number, street, neighborhood, city]);
 
   // Uma barra de rolagem só: trava a página atrás enquanto a encomenda está
   // aberta; quem rola é só este overlay.
@@ -130,9 +159,9 @@ export function EncomendaPage({
     };
   }, []);
 
-  const addressKey = [cep.replace(/\D/g, ''), number.trim(), street.trim(), neighborhood.trim(), city.trim()]
-    .join('|')
-    .toLowerCase();
+  // Mesma chave do checkout normal (addressQuoteKey): a cotação vale para o
+  // endereço já mesclado/normalizado que ela mesma preencheu.
+  const addressKey = addressQuoteKey({ cep, number, street, neighborhood, city });
   const activeQuote = fulfillment === 'flash' && quote && quoteKey === addressKey ? quote : null;
   const deliveryFeeCents = activeQuote ? Math.round(activeQuote.flashFee * 100) : 0;
 
@@ -142,6 +171,10 @@ export function EncomendaPage({
   );
   const dueNowCents = payPlan === 'full' ? totals.totalCents : Math.round(totals.totalCents / 2);
   const balanceCents = totals.totalCents - dueNowCents;
+  // Botão "50% agora" sempre mostra os valores do plano 50%, mesmo com o
+  // plano integral selecionado.
+  const halfDueCents = Math.round(totals.totalCents / 2);
+  const halfBalanceCents = totals.totalCents - halfDueCents;
   const today = useMemo(
     () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Fortaleza' }),
     []
@@ -158,13 +191,17 @@ export function EncomendaPage({
   const bump = (id: string, delta: number) => {
     setError('');
     clearFieldError('flavors');
+    if (delta > 0 && (quantities[id] || 0) === 0 && totals.flavorCount >= ENCOMENDA_MAX_FLAVORS) {
+      // Erro do 5º sabor aparece na própria seção, onde a pessoa clicou.
+      const msg = `Você já escolheu ${ENCOMENDA_MAX_FLAVORS} sabores. Tire um sabor para adicionar outro.`;
+      setFlavorNotice(msg);
+      setFieldErrors((prev) => ({ ...prev, flavors: msg }));
+      return;
+    }
+    setFlavorNotice('');
     setQuantities((prev) => {
       const next = { ...prev };
       const current = next[id] || 0;
-      if (delta > 0 && current === 0 && totals.flavorCount >= ENCOMENDA_MAX_FLAVORS) {
-        setError(`Escolha até ${ENCOMENDA_MAX_FLAVORS} sabores por encomenda.`);
-        return prev;
-      }
       const value = Math.max(0, current + delta);
       if (value === 0) delete next[id];
       else next[id] = value;
@@ -173,6 +210,7 @@ export function EncomendaPage({
   };
 
   const bumpBox = (id: BoxSizeId, delta: number) => {
+    setError('');
     clearFieldError('boxes');
     setBoxQuantities((prev) => ({
       ...prev,
@@ -180,25 +218,81 @@ export function EncomendaPage({
     }));
   };
 
+  // Editar o endereço descarta cotação em andamento (resposta velha não
+  // volta por cima do endereço novo).
+  const invalidateQuoteRequest = () => {
+    quoteRequestRef.current += 1;
+    setQuoting(false);
+  };
+
+  const applyLookedUpAddress = (
+    addr: { street: string; neighborhood: string; city: string },
+    force: boolean
+  ) => {
+    const manual = force
+      ? { street: false, neighborhood: false, city: false }
+      : manualAddressRef.current;
+    const { next } = mergeLookedUpAddress(addressRef.current, addr, manual);
+    if (force) manualAddressRef.current = { street: false, neighborhood: false, city: false };
+    setStreet(next.street);
+    setNeighborhood(next.neighborhood);
+    setCity(next.city);
+    setFieldErrors((prev) =>
+      clearedAddressErrors(
+        clearedAddressErrors(prev as Record<string, string>, next),
+        addr
+      ) as Partial<Record<FieldKey, string>>
+    );
+    return next;
+  };
+
   const handleCepChange = (value: string) => {
     const masked = maskCep(value);
     setCep(masked);
+    setError('');
+    setCepNotice('');
     clearFieldError('cep');
     clearFieldError('shipping');
-    if (masked.replace(/\D/g, '').length === 8) {
+    invalidateQuoteRequest();
+    const digits = masked.replace(/\D/g, '');
+    const token = ++cepLookupRef.current;
+    if (digits.length === 8) {
       void lookupAddressByCepDetailed(masked).then((result) => {
-        if (result.status !== 'ok') return;
-        setStreet((prev) => prev || result.address.street);
-        setNeighborhood((prev) => prev || result.address.neighborhood);
-        setCity((prev) => prev || result.address.city);
-        if (result.address.street) clearFieldError('street');
-        if (result.address.neighborhood) clearFieldError('neighborhood');
-        if (result.address.city) clearFieldError('city');
+        // Resposta velha: o CEP já mudou de novo.
+        if (token !== cepLookupRef.current) return;
+        if (addressRef.current.cep.replace(/\D/g, '') !== digits) return;
+        if (result.status === 'ok') {
+          // Troca de CEP atualiza rua/bairro/cidade; mesmo CEP de novo não
+          // sobrescreve correção manual feita depois da consulta.
+          const force = lastLookupCepRef.current !== digits;
+          lastLookupCepRef.current = digits;
+          applyLookedUpAddress(result.address, force);
+        } else if (result.status === 'not_found') {
+          setCepNotice(
+            'CEP não encontrado. Confira os números ou preencha rua e bairro manualmente abaixo.'
+          );
+        } else {
+          setCepNotice(
+            'Não foi possível consultar o CEP agora. Você pode preencher rua e bairro manualmente abaixo.'
+          );
+        }
       });
     }
   };
 
   const quoteShipping = async (): Promise<ShippingResult | null> => {
+    // CEP/número inválidos marcam os próprios campos (contorno + mensagem).
+    const errors: Partial<Record<FieldKey, string>> = {};
+    if (cep.replace(/\D/g, '').length !== 8) errors.cep = 'Informe o CEP da entrega (8 números).';
+    if (!number.trim()) errors.number = 'Informe o número do endereço.';
+    if (Object.keys(errors).length > 0) {
+      setFieldErrors((prev) => ({ ...prev, ...errors }));
+      setError('Confira o CEP e o número destacados para calcular a entrega flash.');
+      scrollToField(errors.cep ? 'cep' : 'number');
+      return null;
+    }
+    const snapshot = addressKey;
+    const token = ++quoteRequestRef.current;
     setQuoting(true);
     setError('');
     try {
@@ -210,14 +304,22 @@ export function EncomendaPage({
         neighborhood,
         city,
       });
+      // Endereço mudou durante o cálculo: descarta a resposta velha.
+      if (
+        token !== quoteRequestRef.current ||
+        addressQuoteKey(addressRef.current) !== snapshot
+      ) {
+        return null;
+      }
+      // Chave do endereço já mesclado (o que a cotação preencheu/normalizou
+      // não invalida a própria cotação), igual ao checkout normal.
+      const merged = applyLookedUpAddress(result, false);
       setQuote(result);
-      setQuoteKey(addressKey);
-      if (result.street) setStreet(result.street);
-      if (result.neighborhood) setNeighborhood(result.neighborhood);
-      if (result.city) setCity(result.city);
+      setQuoteKey(addressQuoteKey({ cep, number, ...merged }));
       clearFieldError('shipping');
       return result;
     } catch (err) {
+      if (token !== quoteRequestRef.current) return null;
       setQuote(null);
       setQuoteKey('');
       setFieldErrors((prev) => ({
@@ -227,19 +329,24 @@ export function EncomendaPage({
       }));
       return null;
     } finally {
-      setQuoting(false);
+      if (token === quoteRequestRef.current) setQuoting(false);
     }
   };
 
   const scrollToField = (key: FieldKey) => {
-    const el = scrollRef.current?.querySelector<HTMLElement>(`[data-enc-field="${key}"]`);
+    // Seções (sabores/caixas) rolam até a mensagem de erro da seção, sem
+    // focar botão que altera a escolha (ex.: o "+" de um sabor).
+    const errorEl = scrollRef.current?.querySelector<HTMLElement>(
+      `[data-enc-error="${key}"]`
+    );
+    const el =
+      errorEl ||
+      scrollRef.current?.querySelector<HTMLElement>(`[data-enc-field="${key}"]`);
     if (!el) return;
     el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    const focusable =
-      el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
-        ? el
-        : el.querySelector<HTMLElement>('input, textarea, button');
-    window.setTimeout(() => focusable?.focus({ preventScroll: true }), 350);
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+      window.setTimeout(() => el.focus({ preventScroll: true }), 350);
+    }
   };
 
   const validate = (): Partial<Record<FieldKey, string>> => {
@@ -273,7 +380,7 @@ export function EncomendaPage({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting) return;
+    if (submittingRef.current) return;
     if (!storeOpen) {
       setError(closedMessage || 'A loja está fechada no momento.');
       return;
@@ -287,6 +394,7 @@ export function EncomendaPage({
       return;
     }
     setError('');
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const input: EncomendaInput = {
@@ -313,13 +421,18 @@ export function EncomendaPage({
       await onSubmit(buildEncomendaPayload(input));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Não foi possível enviar a encomenda. Tente novamente.');
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
 
   const fieldError = (key: FieldKey) =>
     fieldErrors[key] ? (
-      <p role="alert" className="text-xs font-semibold text-rose-600 dark:text-rose-300 mt-1">
+      <p
+        role="alert"
+        data-enc-error={key}
+        className="text-xs font-semibold text-rose-600 dark:text-rose-300 mt-1"
+      >
         {fieldErrors[key]}
       </p>
     ) : null;
@@ -375,7 +488,7 @@ export function EncomendaPage({
       role="dialog"
       aria-modal="true"
       aria-label="Encomenda para festa ou evento"
-      className="fixed inset-0 z-50 bg-slate-50 dark:bg-slate-950 overflow-y-auto overscroll-contain"
+      className="fixed inset-0 z-50 safe-modal-overlay bg-slate-50 dark:bg-slate-950 overflow-y-auto overscroll-contain"
     >
       <div className="max-w-3xl mx-auto px-3 sm:px-4 py-4 pb-28">
         <button
@@ -404,7 +517,21 @@ export function EncomendaPage({
           </ul>
         </div>
 
-        <form onSubmit={handleSubmit} noValidate className="mt-4 space-y-4">
+        <form
+          onSubmit={handleSubmit}
+          onKeyDown={(e) => {
+            // Enter em campo de texto não envia a encomenda sem querer.
+            if (
+              e.key === 'Enter' &&
+              e.target instanceof HTMLInputElement &&
+              e.target.type !== 'submit'
+            ) {
+              e.preventDefault();
+            }
+          }}
+          noValidate
+          className="mt-4 space-y-4"
+        >
           <section className={sectionCls}>
             <h3 className={sectionTitleCls}>Seus dados e a festa</h3>
             <div className="grid sm:grid-cols-2 gap-3">
@@ -416,7 +543,7 @@ export function EncomendaPage({
                   aria-invalid={Boolean(fieldErrors.name)}
                   className={inputCls + (fieldErrors.name ? errorInputCls : '')}
                   value={name}
-                  onChange={(e) => { setName(e.target.value); clearFieldError('name'); }}
+                  onChange={(e) => { setName(e.target.value); clearFieldError('name'); setError(''); }}
                   autoComplete="name"
                 />
                 {fieldError('name')}
@@ -429,7 +556,7 @@ export function EncomendaPage({
                   aria-invalid={Boolean(fieldErrors.whatsapp)}
                   className={inputCls + (fieldErrors.whatsapp ? errorInputCls : '')}
                   value={whatsapp}
-                  onChange={(e) => { setWhatsapp(maskWhatsappBR(e.target.value)); clearFieldError('whatsapp'); }}
+                  onChange={(e) => { setWhatsapp(maskWhatsappBR(e.target.value)); clearFieldError('whatsapp'); setError(''); }}
                   inputMode="tel"
                   autoComplete="tel"
                   placeholder="(83) 99999-9999"
@@ -446,7 +573,7 @@ export function EncomendaPage({
                   min={today}
                   className={inputCls + (fieldErrors.eventDate ? errorInputCls : '')}
                   value={eventDate}
-                  onChange={(e) => { setEventDate(e.target.value); clearFieldError('eventDate'); }}
+                  onChange={(e) => { setEventDate(e.target.value); clearFieldError('eventDate'); setError(''); }}
                 />
                 {fieldError('eventDate')}
               </div>
@@ -468,6 +595,11 @@ export function EncomendaPage({
               </span>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 -mt-2">Quantidade de 5 em 5 por sabor, mínimo de {ENCOMENDA_MIN_UNITS} no total.</p>
+            {flavorNotice && (
+              <p role="alert" className="text-xs font-bold text-rose-600 dark:text-rose-300 bg-rose-50 dark:bg-rose-950 border border-rose-200 dark:border-rose-800 rounded-2xl px-3 py-2">
+                {flavorNotice}
+              </p>
+            )}
             {flavorGroup('fruta', 'Sabores de fruta', 2)}
             {flavorGroup('gourmet', 'Sabores gourmet', 2.5)}
             {fieldError('flavors')}
@@ -483,7 +615,7 @@ export function EncomendaPage({
             <div className="grid sm:grid-cols-2 gap-2">
               <button
                 type="button"
-                onClick={() => { setBoxOption('return'); clearFieldError('boxes'); }}
+                onClick={() => { setBoxOption('return'); clearFieldError('boxes'); setError(''); }}
                 className={optionCls(boxOption === 'return') + ' text-left'}
               >
                 Não quero ficar com as caixas
@@ -493,7 +625,7 @@ export function EncomendaPage({
               </button>
               <button
                 type="button"
-                onClick={() => setBoxOption('buy')}
+                onClick={() => { setBoxOption('buy'); setError(''); }}
                 className={optionCls(boxOption === 'buy') + ' text-left'}
               >
                 Quero caixas personalizadas
@@ -575,10 +707,10 @@ export function EncomendaPage({
           <section className={sectionCls}>
             <h3 className={sectionTitleCls}>Entrega flash ou retirada</h3>
             <div className="grid grid-cols-2 gap-2">
-              <button type="button" onClick={() => setFulfillment('flash')} className={optionCls(fulfillment === 'flash')}>
+              <button type="button" onClick={() => { setFulfillment('flash'); setError(''); }} className={optionCls(fulfillment === 'flash')}>
                 🛵 Entrega Flash
               </button>
-              <button type="button" onClick={() => setFulfillment('pickup')} className={optionCls(fulfillment === 'pickup')}>
+              <button type="button" onClick={() => { setFulfillment('pickup'); setError(''); }} className={optionCls(fulfillment === 'pickup')}>
                 🏪 Retirada no local
               </button>
             </div>
@@ -599,6 +731,11 @@ export function EncomendaPage({
                       placeholder="58000-000"
                     />
                     {fieldError('cep')}
+                    {cepNotice && (
+                      <p role="alert" className="text-xs font-semibold text-amber-600 dark:text-amber-300 mt-1">
+                        {cepNotice}
+                      </p>
+                    )}
                   </div>
                   <div>
                     <label htmlFor="enc-number" className={labelCls}>Número</label>
@@ -608,7 +745,7 @@ export function EncomendaPage({
                       aria-invalid={Boolean(fieldErrors.number)}
                       className={inputCls + (fieldErrors.number ? errorInputCls : '')}
                       value={number}
-                      onChange={(e) => { setNumber(e.target.value); clearFieldError('number'); clearFieldError('shipping'); }}
+                      onChange={(e) => { setNumber(e.target.value); clearFieldError('number'); clearFieldError('shipping'); setError(''); invalidateQuoteRequest(); }}
                       autoComplete="address-line2"
                     />
                     {fieldError('number')}
@@ -621,7 +758,7 @@ export function EncomendaPage({
                       aria-invalid={Boolean(fieldErrors.street)}
                       className={inputCls + (fieldErrors.street ? errorInputCls : '')}
                       value={street}
-                      onChange={(e) => { setStreet(e.target.value); clearFieldError('street'); clearFieldError('shipping'); }}
+                      onChange={(e) => { manualAddressRef.current.street = true; setStreet(e.target.value); clearFieldError('street'); clearFieldError('shipping'); setError(''); invalidateQuoteRequest(); }}
                       autoComplete="street-address"
                     />
                     {fieldError('street')}
@@ -634,7 +771,7 @@ export function EncomendaPage({
                       aria-invalid={Boolean(fieldErrors.neighborhood)}
                       className={inputCls + (fieldErrors.neighborhood ? errorInputCls : '')}
                       value={neighborhood}
-                      onChange={(e) => { setNeighborhood(e.target.value); clearFieldError('neighborhood'); clearFieldError('shipping'); }}
+                      onChange={(e) => { manualAddressRef.current.neighborhood = true; setNeighborhood(e.target.value); clearFieldError('neighborhood'); clearFieldError('shipping'); setError(''); invalidateQuoteRequest(); }}
                     />
                     {fieldError('neighborhood')}
                   </div>
@@ -646,7 +783,7 @@ export function EncomendaPage({
                       aria-invalid={Boolean(fieldErrors.city)}
                       className={inputCls + (fieldErrors.city ? errorInputCls : '')}
                       value={city}
-                      onChange={(e) => { setCity(e.target.value); clearFieldError('city'); clearFieldError('shipping'); }}
+                      onChange={(e) => { manualAddressRef.current.city = true; setCity(e.target.value); clearFieldError('city'); clearFieldError('shipping'); setError(''); invalidateQuoteRequest(); }}
                       placeholder="João Pessoa - PB"
                     />
                     {fieldError('city')}
@@ -705,7 +842,7 @@ export function EncomendaPage({
               <button type="button" onClick={() => setPayPlan('half')} className={optionCls(payPlan === 'half') + ' text-left px-3 py-3'}>
                 <strong className="block text-sm">50% agora</strong>
                 <span className="text-xs font-semibold opacity-80">
-                  {formatBRL(dueNowCents / 100)} para confirmar e {formatBRL(balanceCents / 100)} na entrega
+                  {formatBRL(halfDueCents / 100)} para confirmar e {formatBRL(halfBalanceCents / 100)} na entrega
                 </span>
               </button>
               <button type="button" onClick={() => setPayPlan('full')} className={optionCls(payPlan === 'full') + ' text-left px-3 py-3'}>
