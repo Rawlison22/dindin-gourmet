@@ -356,8 +356,10 @@ export async function sendAdminNewOrderPush(order, { event = 'created' } = {}) {
         ? 'Pix'
         : 'Cartão';
 
-  const modeTag =
-    order.deliveryMode === 'pickup'
+  const isEncomenda = order.kind === 'encomenda';
+  const modeTag = isEncomenda
+    ? `Encomenda festa ${(order.encomenda?.eventDate || '').split('-').reverse().join('/')} · ${order.encomenda?.totalUnits || ''} minis · ${order.encomenda?.payPlan === 'half' ? 'sinal 50%' : 'pago integral'}`
+    : order.deliveryMode === 'pickup'
       ? 'Retirada'
       : order.deliveryMode === 'scheduled'
         ? `Agendada ${(order.scheduledDate || '').split('-').reverse().join('/')} ${order.scheduledTime || ''}`.trim()
@@ -367,12 +369,14 @@ export async function sendAdminNewOrderPush(order, { event = 'created' } = {}) {
   let body = `${customerName} — ${totalLabel} (${payLabel} · ${modeTag})`;
 
   if (event === 'paid') {
-    title = `Pagamento Confirmado! ${order.id}`;
+    title = isEncomenda ? `🎉 Encomenda paga! ${order.id}` : `Pagamento Confirmado! ${order.id}`;
     body = `${customerName} — ${totalLabel} (Pago via ${payLabel} · ${modeTag}).`;
   } else if (order.paymentMethod !== 'cash') {
-    title = `Novo Pedido (Aguardando Pagamento) ${order.id}`;
+    title = isEncomenda
+      ? `🎉 Nova Encomenda (Aguardando Pagamento) ${order.id}`
+      : `Novo Pedido (Aguardando Pagamento) ${order.id}`;
   } else {
-    title = `Novo Pedido Recebido! ${order.id}`;
+    title = isEncomenda ? `🎉 Nova Encomenda Recebida! ${order.id}` : `Novo Pedido Recebido! ${order.id}`;
   }
 
   return sendAdminPush({

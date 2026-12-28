@@ -195,6 +195,20 @@ export async function placeOrderOnServer(payload: PlaceOrderPayload): Promise<Or
   return order;
 }
 
+// Cria encomenda de festa/evento (sem baixa de estoque); Pix/cartão devolve
+// o link cobrando o devido agora (50% ou 100%).
+export async function placeEncomendaOnServer(payload: Record<string, unknown>): Promise<Order> {
+  const data = await postJson<{ order: unknown }>('/api/place-order', payload);
+  const order = normalizeOrder(data.order);
+  if (!order) {
+    const err = new OrderError(UNCERTAIN_ORDER_MESSAGE);
+    err.code = 'bad_response';
+    err.uncertain = true;
+    throw err;
+  }
+  return order;
+}
+
 export async function cancelOrderOnServer(
   orderId: string,
   mode: 'cancel' | 'expire' | 'admin'

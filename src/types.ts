@@ -59,8 +59,28 @@ export type OrderStatus =
   | 'Cancelado'
   | 'Expirado';
 
+export interface EncomendaInfo {
+  eventDate: string;
+  eventTime?: string;
+  totalUnits: number;
+  flavors: { flavorId: string; name: string; kind: 'fruta' | 'gourmet'; unitPrice: number; quantity: number }[];
+  tagText?: string;
+  styrofoamBox?: boolean;
+  fulfillment: 'delivery' | 'pickup';
+  address?: string;
+  complement?: string;
+  notes?: string;
+  payPlan: 'half' | 'full';
+  totalCents: number;
+  dueNowCents: number;
+  balanceCents: number;
+  paidCents?: number;
+}
+
 export interface Order {
   id: string;
+  kind?: 'encomenda';
+  encomenda?: EncomendaInfo;
   customer: CustomerProfile;
   items: CartItem[];
   subtotal: number;

@@ -1382,7 +1382,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               {order.customer.neighborhood}) — <strong>{order.customer.distanceKm} km</strong>
             </p>
             <p className="text-xs text-slate-600 mt-1 flex flex-wrap items-center gap-1.5">
-              {order.deliveryMode === 'pickup' || order.customer.number === 'Retirada' ? (
+              {order.kind === 'encomenda' && order.encomenda ? (
+                <span className="bg-fuchsia-600 text-white font-extrabold px-2.5 py-0.5 rounded-full text-[11px]">
+                  🎉 ENCOMENDA FESTA · {order.encomenda.totalUnits} minis ·{' '}
+                  {order.encomenda.eventDate.split('-').reverse().join('/')}
+                  {order.encomenda.eventTime ? ` às ${order.encomenda.eventTime}` : ''}
+                </span>
+              ) : order.deliveryMode === 'pickup' || order.customer.number === 'Retirada' ? (
                 <span className="bg-slate-100 text-slate-700 font-bold px-2 py-0.5 rounded-full text-[11px]">
                   🏪 Retirada no local
                 </span>
@@ -1425,6 +1431,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </button>
                 </p>
               )}
+            {order.kind === 'encomenda' && order.encomenda && (
+              <div className="text-xs text-fuchsia-900 bg-fuchsia-50 border border-fuchsia-200 rounded-2xl p-2.5 mt-2 space-y-1">
+                <p>
+                  <strong>
+                    {order.encomenda.payPlan === 'half'
+                      ? `Sinal 50%: R$ ${(order.encomenda.dueNowCents / 100).toFixed(2).replace('.', ',')} · Saldo na entrega: R$ ${(order.encomenda.balanceCents / 100).toFixed(2).replace('.', ',')}`
+                      : 'Pagamento integral'}
+                  </strong>
+                  {' · '}
+                  {Number(order.encomenda.paidCents) > 0 || order.paidVerified
+                    ? 'pago/confirmado'
+                    : 'aguardando pagamento/confirmação'}
+                </p>
+                <p>
+                  {order.encomenda.fulfillment === 'delivery'
+                    ? `Entrega à combinar: ${order.encomenda.address || order.customer.street}`
+                    : 'Retirada no local'}
+                  {order.encomenda.tagText ? ` · Tagzinha: ${order.encomenda.tagText}` : ''}
+                  {order.encomenda.styrofoamBox ? ' · Caixa de isopor (taxa, isenta ao devolver)' : ''}
+                </p>
+                {order.encomenda.notes && <p>Obs.: {order.encomenda.notes}</p>}
+                <p className="text-fuchsia-700">Sem baixa de estoque · manter congelado na caixa ao entregar.</p>
+              </div>
+            )}
             <p className="text-xs text-slate-500 mt-1">
               Pagamento: <strong>{paymentLabel(order.paymentMethod)}</strong>
               {order.changeFor ? ` (Troco p/ ${order.changeFor})` : ''}

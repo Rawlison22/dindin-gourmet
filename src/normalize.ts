@@ -172,6 +172,37 @@ export function normalizeOrderStatus(raw: unknown): OrderStatus {
   return LEGACY_STATUS[s] ?? 'Pedido Recebido';
 }
 
+function normalizeEncomenda(raw: unknown) {
+  if (!isRecord(raw)) return undefined;
+  const flavors = (Array.isArray(raw.flavors) ? raw.flavors : [])
+    .filter(isRecord)
+    .map((f) => ({
+      flavorId: asString(f.flavorId).slice(0, 60),
+      name: asString(f.name).slice(0, 80),
+      kind: f.kind === 'gourmet' ? ('gourmet' as const) : ('fruta' as const),
+      unitPrice: Math.max(0, asMoney(f.unitPrice) ?? 0),
+      quantity: Math.max(0, Math.floor(Number(f.quantity) || 0)),
+    }))
+    .filter((f) => f.name && f.quantity > 0);
+  return {
+    eventDate: asString(raw.eventDate).slice(0, 10),
+    ...(asString(raw.eventTime) ? { eventTime: asString(raw.eventTime).slice(0, 5) } : {}),
+    totalUnits: Math.max(0, Math.floor(Number(raw.totalUnits) || 0)),
+    flavors,
+    ...(asString(raw.tagText) ? { tagText: asString(raw.tagText).slice(0, 80) } : {}),
+    styrofoamBox: raw.styrofoamBox === true,
+    fulfillment: raw.fulfillment === 'delivery' ? ('delivery' as const) : ('pickup' as const),
+    ...(asString(raw.address) ? { address: asString(raw.address).slice(0, 240) } : {}),
+    ...(asString(raw.complement) ? { complement: asString(raw.complement).slice(0, 80) } : {}),
+    ...(asString(raw.notes) ? { notes: asString(raw.notes).slice(0, 300) } : {}),
+    payPlan: raw.payPlan === 'full' ? ('full' as const) : ('half' as const),
+    totalCents: Math.max(0, Math.floor(Number(raw.totalCents) || 0)),
+    dueNowCents: Math.max(0, Math.floor(Number(raw.dueNowCents) || 0)),
+    balanceCents: Math.max(0, Math.floor(Number(raw.balanceCents) || 0)),
+    paidCents: Math.max(0, Math.floor(Number(raw.paidCents) || 0)),
+  };
+}
+
 export function normalizeOrder(raw: unknown): Order | null {
   if (!isRecord(raw)) return null;
   const id = asString(raw.id).trim();
@@ -189,8 +220,10 @@ export function normalizeOrder(raw: unknown): Order | null {
       : 'cash';
   const checkoutUrl = asString(raw.checkoutUrl).trim();
   const costSubtotal = asMoney(raw.costSubtotal);
+  const encomenda = raw.kind === 'encomenda' ? normalizeEncomenda(raw.encomenda) : undefined;
   return {
     id,
+    ...(encomenda ? { kind: 'encomenda' as const, encomenda } : {}),
     customer: normalizeProfile(raw.customer),
     items,
     subtotal,
@@ -570,13 +603,23 @@ export function summarizeAccounting(
     summary.grossRevenue += order.total;
     summary.totalShipping += order.deliveryFee || 0;
     summary.totalDiscounts += order.discount || 0;
+    // Encomenda 50%: recebido é o sinal pago; o saldo fica a receber.
+    const encPaid =
+      order.kind === 'encomenda' && order.encomenda
+        ? Math.min(order.total, (Number(order.encomenda.paidCents) || order.encomenda.dueNowCents) / 100)
+        : null;
     if (bucket === 'received') {
-      summary.receivedTotal += order.total;
+      const received = encPaid ?? order.total;
+      summary.receivedTotal += received;
       summary.receivedCount += 1;
+      if (encPaid !== null && order.total - encPaid > 0) {
+        summary.receivableTotal += order.total - encPaid;
+        summary.receivableCount += 1;
+      }
       receivedShipping += order.deliveryFee || 0;
-      if (order.paymentMethod === 'pix') summary.pixTotal += order.total;
-      else if (order.paymentMethod === 'credit_card') summary.cardTotal += order.total;
-      else summary.cashTotal += order.total;
+      if (order.paymentMethod === 'pix') summary.pixTotal += received;
+      else if (order.paymentMethod === 'credit_card') summary.cardTotal += received;
+      else summary.cashTotal += received;
     } else {
       summary.receivableTotal += order.total;
       summary.receivableCount += 1;

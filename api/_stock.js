@@ -1174,8 +1174,13 @@ export async function confirmPaidOrder(
     }
 
     const totalCents = Math.round(Number(o.total || 0) * 100);
+    // Encomenda: o link cobra o devido agora (50% ou 100%), não o total.
+    const expectedCents =
+      o.kind === 'encomenda' && Number(o.encomenda?.dueNowCents) > 0
+        ? Number(o.encomenda.dueNowCents)
+        : totalCents;
     const paidAt = new Date(now).toISOString();
-    const evaluation = evaluatePaymentAmount({ totalCents, amountCents, paidAmountCents });
+    const evaluation = evaluatePaymentAmount({ totalCents: expectedCents, amountCents, paidAmountCents });
     if (!evaluation.ok) {
       const patch = {
         needsAdminAttention: true,
@@ -1276,6 +1281,16 @@ export async function confirmPaidOrder(
       ...(o.status === 'Expirado' ? { paidAfterExpiry: true } : {}),
       ...(needsDebit ? { stockReturned: false, stockShortage: false } : {}),
       ...(needsCoupon ? { couponReleased: false } : {}),
+      ...(o.kind === 'encomenda'
+        ? {
+            encomenda: {
+              ...(o.encomenda || {}),
+              paidCents: expectedCents,
+              balanceCents: Math.max(0, totalCents - expectedCents),
+              paidAt,
+            },
+          }
+        : {}),
       ...(couponConflict
         ? {
             needsAdminAttention: true,
@@ -1403,6 +1418,7 @@ export const QUEUE_PRIORITY_CLAIM_KEY = 'queue_priority_push';
 
 export function isQueueWaitingOrder(order) {
   if (!order || typeof order !== 'object') return false;
+  if (order.kind === 'encomenda') return false; // festa é para data futura, não fila do dia
   if (order.status === 'Aguardando Pagamento') {
     return order.paymentMethod === 'cash' || order.cashConfirmationPending === true || order.paidVerified === true;
   }

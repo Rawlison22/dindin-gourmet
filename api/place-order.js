@@ -9,6 +9,7 @@ import {
   verifyAdmin,
 } from './_lib.js';
 import { processOrder } from './_notify.js';
+import { placeEncomenda } from './_encomenda.js';
 import { consumeAlertQuota, sendAdminNewOrderPush, sendLowStockPush } from './_push.js';
 import { getVerifiedGuestId, newGuestId, sessionCookieHeader } from './_session.js';
 import { calculateShippingOnServer, validateScheduledWindow } from './_shipping.js';
@@ -67,10 +68,24 @@ function publicOrder(order) {
 }
 
 async function createCheckoutLink(order, origin) {
-  const totalCents = Math.round(Number(order.total || 0) * 100);
+  // Encomenda: cobra o devido agora (50% sinal ou 100%), não o total.
+  const totalCents =
+    order.kind === 'encomenda' && Number(order.encomenda?.dueNowCents) > 0
+      ? Number(order.encomenda.dueNowCents)
+      : Math.round(Number(order.total || 0) * 100);
   if (!(totalCents >= 100)) throw new Error('total_invalido');
   let items;
-  if (Number(order.discount) > 0) {
+  if (order.kind === 'encomenda') {
+    const half = order.encomenda?.payPlan === 'half';
+    items = [
+      {
+        name: `Encomenda festa ${order.id}${half ? ' (sinal 50%)' : ''}`.slice(0, 80),
+        description: `${order.encomenda?.totalUnits || ''} mini dindins para ${String(order.encomenda?.eventDate || '').split('-').reverse().join('/')}`.slice(0, 120),
+        price: totalCents,
+        quantity: 1,
+      },
+    ];
+  } else if (Number(order.discount) > 0) {
     const summary = (order.items || [])
       .map((i) => `${i.quantity}x ${i.product?.name || 'Dindin'}`)
       .join(', ')
@@ -338,6 +353,102 @@ export default async function handler(req, res) {
         travelModeUsed: ship.travelModeUsed,
         mapsUrl: ship.mapsUrl,
       });
+    }
+
+    // ---- Encomenda para festa/evento (mini/baby, sem baixa de estoque) ----
+    if (rawBody?.action === 'place-encomenda') {
+      const whatsappEnc = validateWhatsapp(rawBody?.customer?.whatsapp);
+      if (!whatsappEnc.ok) return res.status(400).json({ error: whatsappEnc.error, code: 'invalid' });
+      const isCashEnc = rawBody?.paymentMethod === 'cash';
+      const attemptLimitsEnc = [
+        [`place-encomenda:ip:${ip}`, 10],
+        ...(isCashEnc ? [[`place-encomenda-cash:ip:${ip}`, 4]] : []),
+      ];
+      for (const [key, limit] of attemptLimitsEnc) {
+        const rl = await checkRateLimit(db, key, { limit, windowMs: HOUR_MS, failClosed: true });
+        if (!rl.ok) return rateLimited(res);
+      }
+      const guestIdEnc = verifiedGuestId || newGuestId();
+      if (!verifiedGuestId) {
+        const cookie = sessionCookieHeader(req, guestIdEnc);
+        if (cookie) res.setHeader('Set-Cookie', cookie);
+      }
+      let encOrder;
+      try {
+        encOrder = await placeEncomenda(db, rawBody, { guestId: guestIdEnc });
+      } catch (err) {
+        if (err instanceof OrderError) {
+          const status = err.code === 'id_conflict' ? 409 : 400;
+          return res.status(status).json({ error: err.message, code: err.code });
+        }
+        throw err;
+      }
+      const encReplay = Boolean(encOrder.idempotentReplay);
+      if (encOrder.paymentMethod === 'cash') {
+        if (!encReplay) {
+          await processOrder(makeDeps(), encOrder.id).catch((err) =>
+            console.error('place-encomenda notify cash', err)
+          );
+        }
+        return res.status(200).json({ order: publicOrder(encOrder) });
+      }
+      if (encReplay && encOrder.checkoutUrl) {
+        return res.status(200).json({ order: publicOrder(encOrder) });
+      }
+      const originEnc = (
+        process.env.SITE_URL || `https://${req.headers['x-forwarded-host'] || req.headers.host}`
+      ).replace(/\/$/, '');
+      let encUrl;
+      try {
+        if (!HANDLE) {
+          const noHandle = new Error('sem_handle');
+          noHandle.definitive = true;
+          throw noHandle;
+        }
+        encUrl = await createCheckoutLink(encOrder, originEnc);
+      } catch (err) {
+        console.error('link de pagamento encomenda', err instanceof Error ? err.message : err);
+        if (shouldCancelAfterLinkFailure({ isReplay: encReplay, order: encOrder, error: err })) {
+          await releaseOrder(db, encOrder.id, 'link_failed').catch((e) =>
+            console.error('cancelar encomenda sem link', e)
+          );
+          return res.status(502).json({
+            error: 'Não foi possível gerar o pagamento. Tente novamente.',
+            code: 'payment_link',
+          });
+        }
+        return res.status(502).json({
+          error: 'Não foi possível gerar o pagamento agora. Tente de novo com a mesma encomenda; se já pagou, confira em Meus Pedidos.',
+          code: 'payment_link_retry',
+          order: publicOrder(encOrder),
+        });
+      }
+      encOrder = { ...encOrder, checkoutUrl: encUrl, checkoutLinkState: 'created' };
+      await db
+        .collection('orders')
+        .doc(encOrder.id)
+        .update({ checkoutUrl: encUrl, checkoutLinkState: 'created', checkoutLinkUpdatedAt: Date.now() })
+        .catch((err) => console.error('place-encomenda salvar checkoutUrl', err?.message || err));
+      if (!encReplay) {
+        const depsEnc = makeDeps();
+        const claimedEnc = [];
+        if (await depsEnc.claim(encOrder.id, 'created_email').catch(() => false)) claimedEnc.push('created_email');
+        if (await depsEnc.claim(encOrder.id, 'created_admin_push').catch(() => false)) claimedEnc.push('created_admin_push');
+        await Promise.all([
+          claimedEnc.includes('created_email')
+            ? depsEnc.sendEmail(encOrder).catch(async (err) => {
+                console.error('place-encomenda email erro:', err);
+                await depsEnc.release(encOrder.id, 'created_email').catch(() => {});
+              })
+            : Promise.resolve(),
+          claimedEnc.includes('created_admin_push')
+            ? sendAdminNewOrderPush(encOrder, { event: 'created' }).catch((err) =>
+                console.error('place-encomenda push erro:', err)
+              )
+            : Promise.resolve(),
+        ]);
+      }
+      return res.status(200).json({ order: publicOrder(encOrder) });
     }
 
     // ---- Criação de pedido ----
