@@ -8,6 +8,7 @@ import {
   clearedAddressErrors,
   lookupAddressByCepDetailed,
   mergeLookedUpAddress,
+  isShippingApiUnavailable,
   reconcileAddressFieldErrors,
 } from '../src/services/shippingService.ts';
 import { readFileSync } from 'node:fs';
@@ -249,4 +250,12 @@ test('frete: resultado preciso (número) vence centroide da rua', () => {
   assert.equal(shipping.pickValidatedGeocode([null, centroid, rooftop]), rooftop);
   assert.equal(shipping.pickValidatedGeocode([centroid]), centroid);
   assert.equal(shipping.pickValidatedGeocode([null, null]), null);
+});
+
+test('frete preview protegido: 401 da Vercel cai no cálculo reserva, erro real não', () => {
+  assert.equal(isShippingApiUnavailable(401, { error: { message: 'Protected deployment', code: '401' } }), true);
+  assert.equal(isShippingApiUnavailable(403, { error: { message: 'Forbidden' } }), true);
+  assert.equal(isShippingApiUnavailable(400, { error: 'CEP não encontrado.', code: 'cep_not_found' }), false);
+  assert.equal(isShippingApiUnavailable(503, { error: 'Não foi possível calcular o frete agora.' }), false);
+  assert.equal(isShippingApiUnavailable(200, { ok: true }), false);
 });

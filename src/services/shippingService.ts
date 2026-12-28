@@ -369,6 +369,17 @@ export function addDaysToDateStr(dateStr: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+// Preview protegido da Vercel intercepta /api com 401 JSON
+// ({ error: { message: 'Protected deployment', code: '401' } }) quando a
+// sessão de proteção não acompanha o fetch. Isso não é erro de frete: o
+// cálculo reserva do navegador deve assumir, como quando a API não responde.
+// Erro real do servidor vem com error em texto e status 400/503.
+export function isShippingApiUnavailable(status: number, data: unknown): boolean {
+  if (status === 401 || status === 403) return true;
+  const error = (data as { error?: unknown } | null)?.error;
+  return Boolean(error) && typeof error !== 'string';
+}
+
 export async function calculateShippingByCep(input: string | ShippingInput): Promise<ShippingResult> {
   const opts: ShippingInput = typeof input === 'string' ? { cep: input, number: '' } : input;
   const cleanCep = opts.cep.replace(/\D/g, '');
@@ -420,8 +431,8 @@ export async function calculateShippingByCep(input: string | ShippingInput): Pro
           mapsUrl: data.mapsUrl,
         };
       }
-      if (data?.error) {
-        throw new Error(data.error);
+      if (data?.error && !isShippingApiUnavailable(res.status, data)) {
+        throw new Error(typeof data.error === 'string' ? data.error : 'Não foi possível calcular o frete agora.');
       }
     }
   } catch (err) {
