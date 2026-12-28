@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Banknote, CreditCard, Minus, PartyPopper, Plus, QrCode, Snowflake, Tag } from 'lucide-react';
+import { ArrowLeft, Banknote, CreditCard, ExternalLink, Minus, PartyPopper, Plus, QrCode, Snowflake, Tag } from 'lucide-react';
 import {
   BOX_RETURN_NOTICE,
   BOX_SIZES,
@@ -675,6 +675,17 @@ export function EncomendaPage({
                       {formatKm(activeQuote.distanceKm)}
                       {activeQuote.durationMin ? ` · ~${activeQuote.durationMin} min` : ''}
                     </p>
+                  )}
+                  {activeQuote?.mapsUrl && (
+                    <a
+                      href={activeQuote.mapsUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-bold underline text-amber-900 dark:text-amber-200 mt-1"
+                    >
+                      <span>Ver rota no Google Maps</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
                   )}
                   {fieldError('shipping')}
                 </div>
