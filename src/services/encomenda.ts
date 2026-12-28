@@ -73,7 +73,7 @@ export interface EncomendaInput {
   complement?: string;
   notes?: string;
   payPlan: 'half' | 'full';
-  paymentMethod: 'pix' | 'credit_card' | 'cash';
+  paymentMethod: 'pix' | 'credit_card';
   // Frete flash cotado na tela (mesma base do checkout normal); o servidor
   // recalcula e o valor dele é o que vale — aqui é só para exibir o total.
   deliveryFeeCents?: number;

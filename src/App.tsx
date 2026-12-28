@@ -2315,9 +2315,8 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
     }
   };
 
-  // Encomenda de festa/evento: cria no servidor sem debitar estoque; online
-  // segue para o link InfinitePay do devido agora (50% ou 100%), dinheiro
-  // cai em Meus Pedidos aguardando confirmação da loja.
+  // Encomenda de festa/evento: cria no servidor sem debitar estoque; só
+  // Pix ou cartão, segue para o link InfinitePay do devido agora (50%/100%).
   const handleSubmitEncomenda = async (payloadWithoutId: Record<string, unknown>) => {
     if (encomendaSubmittingRef.current) {
       throw new Error('A encomenda já está sendo enviada. Aguarde um instante.');
@@ -2481,21 +2480,9 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
           status,
           ...(link ? { deliveryTrackingUrl: link } : {}),
         };
-        // Espelho local do servidor: confirmar dinheiro registra o sinal;
-        // Entregue quita o saldo da encomenda.
+        // Espelho local do servidor: Entregue quita o saldo da encomenda.
         if (o.kind === 'encomenda' && o.encomenda) {
-          if (
-            o.paymentMethod === 'cash' &&
-            o.status === 'Aguardando Pagamento' &&
-            status === 'Pedido Recebido'
-          ) {
-            next.encomenda = {
-              ...o.encomenda,
-              paidCents: o.encomenda.dueNowCents,
-              balanceCents: Math.max(0, o.encomenda.totalCents - o.encomenda.dueNowCents),
-            };
-            next.cashConfirmationPending = false;
-          } else if (status === 'Entregue') {
+          if (status === 'Entregue') {
             next.encomenda = {
               ...o.encomenda,
               paidCents: o.encomenda.totalCents,

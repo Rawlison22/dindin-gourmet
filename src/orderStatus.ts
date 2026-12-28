@@ -107,8 +107,7 @@ export function isQueuePriorityOrder(order: Order, nowTs: number): boolean {
 // Pedido já pago (para confirmação explícita de reembolso ao cancelar, D4).
 export function isPaidOrder(order: Order): boolean {
   if (order.paidVerified) return true;
-  // Encomenda com sinal já pago (inclusive dinheiro confirmado): cancelar
-  // gera reembolso do sinal.
+  // Encomenda com sinal já pago: cancelar gera reembolso do sinal.
   if (order.kind === 'encomenda' && Number(order.encomenda?.paidCents) > 0) return true;
   if (order.paymentMethod === 'cash') return order.status === 'Entregue';
   return order.status !== 'Aguardando Pagamento' && order.status !== 'Expirado';

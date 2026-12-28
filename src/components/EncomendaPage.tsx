@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Banknote, CreditCard, ExternalLink, Minus, PartyPopper, Plus, QrCode, Snowflake, Tag } from 'lucide-react';
+import { ArrowLeft, CreditCard, ExternalLink, Minus, PartyPopper, Plus, QrCode, Snowflake, Tag } from 'lucide-react';
 import {
   BOX_RETURN_NOTICE,
   BOX_SIZES,
@@ -112,7 +112,7 @@ export function EncomendaPage({
   const [complement, setComplement] = useState('');
   const [notes, setNotes] = useState('');
   const [payPlan, setPayPlan] = useState<'half' | 'full'>('half');
-  const [paymentMethod, setPaymentMethod] = useState<'pix' | 'credit_card' | 'cash'>('pix');
+  const [paymentMethod, setPaymentMethod] = useState<'pix' | 'credit_card'>('pix');
   const [quote, setQuote] = useState<ShippingResult | null>(null);
   const [quoteKey, setQuoteKey] = useState('');
   const [quoting, setQuoting] = useState(false);
@@ -850,12 +850,11 @@ export function EncomendaPage({
                 <span className="text-xs font-semibold opacity-80">{formatBRL(totals.totalCents / 100)} e nada na entrega</span>
               </button>
             </div>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2">
               {(
                 [
                   { id: 'pix', label: 'Pix', icon: QrCode },
                   { id: 'credit_card', label: 'Cartão', icon: CreditCard },
-                  { id: 'cash', label: 'Dinheiro', icon: Banknote },
                 ] as const
               ).map((opt) => (
                 <button
@@ -868,15 +867,9 @@ export function EncomendaPage({
                 </button>
               ))}
             </div>
-            {paymentMethod === 'cash' ? (
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Em dinheiro, a loja confirma o recebimento do {payPlan === 'half' ? 'sinal de 50%' : 'valor integral'} com você pelo WhatsApp.
-              </p>
-            ) : (
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Você será redirecionado ao ambiente seguro da <strong>InfinitePay</strong> para pagar {formatBRL(dueNowCents / 100)}.
-              </p>
-            )}
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Encomenda só no Pix ou cartão. Você será redirecionado ao ambiente seguro da <strong>InfinitePay</strong> para pagar {formatBRL(dueNowCents / 100)}.
+            </p>
             <div className="rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700 p-3 text-sm space-y-1 text-slate-700 dark:text-slate-200">
               <p className="flex justify-between"><span>{totals.units} mini dindins</span><strong>{formatBRL(totals.itemsCents / 100)}</strong></p>
               {boxOption === 'buy' && totals.boxCount > 0 && (
@@ -917,9 +910,7 @@ export function EncomendaPage({
           >
             {submitting
               ? 'Enviando encomenda...'
-              : paymentMethod === 'cash'
-                ? `Enviar encomenda · ${formatBRL(dueNowCents / 100)}`
-                : `Pagar ${formatBRL(dueNowCents / 100)} e encomendar`}
+              : `Pagar ${formatBRL(dueNowCents / 100)} e encomendar`}
           </button>
         </form>
       </div>

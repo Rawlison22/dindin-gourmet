@@ -644,8 +644,7 @@ export function summarizeAccounting(
     summary.totalShipping += order.deliveryFee || 0;
     summary.totalDiscounts += order.discount || 0;
     // Encomenda: recebido é o que já foi pago (sinal de 50% ou integral);
-    // o saldo fica a receber — inclusive dinheiro confirmado aguardando a
-    // festa, que não pode contar o total como a receber de novo. Entregue
+    // o saldo fica a receber, sem contar o total como a receber de novo. Entregue
     // sem paidCents gravado (legado) conta como quitada.
     const encPaid =
       order.kind === 'encomenda' && order.encomenda

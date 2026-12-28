@@ -1708,29 +1708,6 @@ export async function updateOrderStatusAdmin(db, orderId, nextStatus, { tracking
     }
 
     const patch = { status: nextStatus, statusUpdatedAt: now };
-    // Encomenda em dinheiro: confirmar no admin registra o sinal recebido
-    // (devido agora) e limpa a pendência/expiração — sem isso o sinal
-    // ficava fora da contabilidade e cancelar não gerava reembolso.
-    if (
-      order.kind === 'encomenda' &&
-      order.paymentMethod === 'cash' &&
-      order.status === 'Aguardando Pagamento' &&
-      nextStatus === 'Pedido Recebido'
-    ) {
-      const dueNowCents = Math.max(0, Math.round(Number(order.encomenda?.dueNowCents) || 0));
-      const totalCents =
-        Math.round(Number(order.encomenda?.totalCents) || 0) ||
-        Math.round(Number(order.total || 0) * 100);
-      patch.encomenda = {
-        ...(order.encomenda || {}),
-        paidCents: dueNowCents,
-        balanceCents: Math.max(0, totalCents - dueNowCents),
-        cashConfirmedAt: now,
-      };
-      patch.cashConfirmationPending = FieldValue.delete();
-      patch.cashConfirmBy = FieldValue.delete();
-      patch.expiresAt = FieldValue.delete();
-    }
     if (nextStatus === 'Saiu para Entrega' && isFlash) {
       const candidate =
         trackingUrl !== undefined && String(trackingUrl).trim()

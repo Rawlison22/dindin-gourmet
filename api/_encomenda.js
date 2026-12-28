@@ -53,10 +53,15 @@ export function priceEncomenda(raw, { now = Date.now(), shipping = null } = {}) 
   const e = raw?.encomenda || {};
   const payPlan = e.payPlan === 'full' ? 'full' : e.payPlan === 'half' ? 'half' : null;
   if (!payPlan) throw new OrderError('Escolha pagar 50% agora ou o valor inteiro.');
-  const paymentMethod = ['pix', 'credit_card', 'cash'].includes(raw?.paymentMethod)
+  // Encomenda só no Pix ou cartão (regra do Luan, 2026-12-28): dinheiro é
+  // recusado aqui no servidor, mesmo vindo de payload direto/página antiga.
+  if (raw?.paymentMethod === 'cash') {
+    throw new OrderError('Encomenda só aceita Pix ou cartão. Escolha Pix ou cartão para continuar.');
+  }
+  const paymentMethod = ['pix', 'credit_card'].includes(raw?.paymentMethod)
     ? raw.paymentMethod
     : null;
-  if (!paymentMethod) throw new OrderError('Forma de pagamento inválida.');
+  if (!paymentMethod) throw new OrderError('Forma de pagamento inválida. Escolha Pix ou cartão.');
 
   const eventDate = str(e.eventDate, 10);
   const eventTime = str(e.eventTime, 5);
@@ -318,7 +323,6 @@ export async function placeEncomenda(db, raw, { guestId, now = Date.now(), shipp
   const idempotencyRef = idempotencyKeyHash
     ? db.collection('idempotency_keys').doc(idempotencyKeyHash)
     : null;
-  const online = priced.paymentMethod !== 'cash';
 
   return db.runTransaction(async (tx) => {
     if (idempotencyRef) {
@@ -417,14 +421,10 @@ export async function placeEncomenda(db, raw, { guestId, now = Date.now(), shipp
       stockDebited: false,
       idempotencyHash: hash,
       ...(idempotencyKeyHash ? { idempotencyKeyHash } : {}),
-      // Online: o link do sinal/total vence como um pedido comum; vencido sem
-      // pagar, expira sem devolver estoque (não houve baixa). Dinheiro: a loja
-      // confirma o recebimento do sinal — prazo maior que o do pedido comum,
-      // porque encomenda é para data futura e não trava estoque.
-      expiresAt: online ? now + PAYMENT_TTL_MS : now + 24 * 60 * 60 * 1000,
-      ...(online
-        ? { checkoutLinkState: 'pending' }
-        : { cashConfirmationPending: true, cashConfirmBy: now + 24 * 60 * 60 * 1000 }),
+      // Pix/cartão: o link do sinal/total vence como um pedido comum;
+      // vencido sem pagar, expira sem devolver estoque (não houve baixa).
+      expiresAt: now + PAYMENT_TTL_MS,
+      checkoutLinkState: 'pending',
       encomenda: {
         eventDate: priced.eventDate,
         eventTime: priced.eventTime,

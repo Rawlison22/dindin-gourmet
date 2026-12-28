@@ -267,7 +267,7 @@ test('webhook confirma pelo sinal de 50%, não pelo total', async () => {
   assert.equal(summary.receivableTotal, 25);
 });
 
-test('encomenda 100% cartão e dinheiro aguardando confirmação', async () => {
+test('encomenda 100% cartão; dinheiro é recusado no servidor', async () => {
   const db = baseDb();
   const full = await placeEncomenda(
     db,
@@ -276,15 +276,22 @@ test('encomenda 100% cartão e dinheiro aguardando confirmação', async () => {
   );
   assert.equal(full.encomenda.dueNowCents, 5000);
   assert.equal(full.encomenda.balanceCents, 0);
-  const cash = await placeEncomenda(
-    db,
-    { ...realPayload({ paymentMethod: 'cash', fulfillment: 'pickup' }), orderId: 'PED-ENCOMENDA-CASH1', idempotencyKey: 'cash-chave-1' },
-    { guestId: 'guest-teste-1', now: NOW }
+  // Dinheiro na encomenda: recusado mesmo via payload direto (regra do
+  // Luan, 2026-12-28) e nada é gravado. O pedido normal em dinheiro
+  // continua aceito (coberto em backend2/cancelar-pedido-admin).
+  assert.throws(
+    () => priceEncomenda(realPayload({ paymentMethod: 'cash', fulfillment: 'pickup' }), { now: NOW }),
+    /só aceita Pix ou cartão/
   );
-  assert.equal(cash.cashConfirmationPending, true);
-  assert.equal(cash.deliveryMode, 'pickup');
-  assert.equal(cash.deliveryFee, 0);
-  assert.equal(cash.total, 45);
+  await assert.rejects(
+    placeEncomenda(
+      db,
+      { ...realPayload({ paymentMethod: 'cash', fulfillment: 'pickup' }), orderId: 'PED-ENCOMENDA-CASH1', idempotencyKey: 'cash-chave-1' },
+      { guestId: 'guest-teste-1', now: NOW }
+    ),
+    /só aceita Pix ou cartão/
+  );
+  assert.equal(db.get('orders/PED-ENCOMENDA-CASH1'), undefined);
 });
 
 test('validações: mínimo, 5 em 5, até 4 sabores, data e endereço', async () => {
@@ -360,38 +367,12 @@ test('não ficar com as caixas: devolução obrigatória registrada, sem tag', a
 
 // ---------- Varredura 2026-12-28: regressões ----------
 
-test('dinheiro: confirmar no admin registra o sinal e Entregue quita o saldo', async () => {
-  const db = baseDb();
-  const order = await placeEncomenda(
-    db,
-    {
-      ...realPayload({ paymentMethod: 'cash', fulfillment: 'pickup' }),
-      orderId: 'PED-ENCOMENDA-CASHCONF',
-      idempotencyKey: 'cashconf-chave-1',
-    },
-    { guestId: 'guest-teste-1', now: NOW }
-  );
-  assert.equal(order.encomenda.dueNowCents, 2250); // total 45,00 retirada
-  await updateOrderStatusAdmin(db, order.id, 'Pedido Recebido', { now: NOW });
-  let saved = db.get(`orders/${order.id}`);
-  assert.equal(saved.encomenda.paidCents, 2250);
-  assert.equal(saved.encomenda.balanceCents, 2250);
-  assert.equal(saved.cashConfirmationPending, undefined);
-  assert.equal(saved.cashConfirmBy, undefined);
-  assert.equal(saved.expiresAt, undefined);
-  // contabilidade: sinal recebido, saldo a receber (não o total de novo)
-  let summary = summarizeAccounting([normalizeOrder(saved)], [], 0);
-  assert.equal(summary.receivedTotal, 22.5);
-  assert.equal(summary.receivableTotal, 22.5);
-
-  await updateOrderStatusAdmin(db, order.id, 'Pronto para Retirada', { now: NOW });
-  await updateOrderStatusAdmin(db, order.id, 'Entregue', { now: NOW });
-  saved = db.get(`orders/${order.id}`);
-  assert.equal(saved.encomenda.paidCents, 4500);
-  assert.equal(saved.encomenda.balanceCents, 0);
-  summary = summarizeAccounting([normalizeOrder(saved)], [], 0);
-  assert.equal(summary.receivedTotal, 45);
-  assert.equal(summary.receivableTotal, 0);
+test('front da encomenda só oferece Pix e cartão, sem botão dinheiro', () => {
+  const page = readSource('src/components/EncomendaPage.tsx');
+  assert.doesNotMatch(page, /'cash'|Dinheiro|Banknote/);
+  assert.match(page, /label: 'Pix'/);
+  assert.match(page, /label: 'Cartão'/);
+  assert.match(page, /Encomenda só no Pix ou cartão/);
 });
 
 test('Pix 50%: Entregue quita o saldo também no online', async () => {
@@ -416,19 +397,19 @@ test('Pix 50%: Entregue quita o saldo também no online', async () => {
   assert.equal(summary.receivableTotal, 0);
 });
 
-test('cancelar dinheiro confirmado gera atenção de reembolso pelo sinal', async () => {
+test('cancelar com sinal Pix pago gera atenção de reembolso pelo sinal', async () => {
   const db = baseDb();
   const mk = async (id, key) => {
     const o = await placeEncomenda(
       db,
       {
-        ...realPayload({ paymentMethod: 'cash', fulfillment: 'pickup' }),
+        ...realPayload({ paymentMethod: 'pix', fulfillment: 'pickup' }),
         orderId: id,
         idempotencyKey: key,
       },
       { guestId: 'guest-teste-1', now: NOW }
     );
-    await updateOrderStatusAdmin(db, o.id, 'Pedido Recebido', { now: NOW });
+    await confirmPaidOrder(db, o.id, { amountCents: 2250, paidAmountCents: 2250, now: NOW });
     return o;
   };
   // Admin cancela: cancela + reembolso do sinal (22,50), não do total.
@@ -561,18 +542,18 @@ test('push do admin não diz pago integral/total como pago sem confirmação', a
   assert.doesNotMatch(push.title + push.body, /pago integral/i);
   assert.match(push.body, /aguardando pagamento integral de R\$ 50,00/);
 
-  const cashHalf = await placeEncomenda(
+  const pixHalf = await placeEncomenda(
     db,
     {
-      ...realPayload({ paymentMethod: 'cash', fulfillment: 'pickup' }),
-      orderId: 'PED-ENCOMENDA-PUSHCASH',
-      idempotencyKey: 'pushcash-1',
+      ...realPayload({ paymentMethod: 'pix', fulfillment: 'pickup' }),
+      orderId: 'PED-ENCOMENDA-PUSHPIX',
+      idempotencyKey: 'pushpix-1',
     },
     { guestId: 'guest-teste-1', now: NOW }
   );
-  push = buildAdminNewOrderPush(cashHalf, { event: 'created' });
-  assert.doesNotMatch(push.title + push.body, /pago/i);
-  assert.match(push.body, /a confirmar: sinal de 50% de R\$ 22,50/);
+  push = buildAdminNewOrderPush(pixHalf, { event: 'created' });
+  assert.doesNotMatch(push.title + push.body, /pago|dinheiro/i);
+  assert.match(push.body, /aguardando sinal de 50% de R\$ 22,50/);
 
   const paidHalf = { ...awaitingFull, encomenda: { ...awaitingFull.encomenda, payPlan: 'half', dueNowCents: 2500, paidCents: 2500 }, paidVerified: true };
   push = buildAdminNewOrderPush(paidHalf, { event: 'paid' });
@@ -586,8 +567,8 @@ test('encomenda fora da fila do admin no front e sem lembrete de avaliação', a
     id: 'PED-X',
     kind: 'encomenda',
     status: 'Aguardando Pagamento',
-    paymentMethod: 'cash',
-    cashConfirmationPending: true,
+    paymentMethod: 'pix',
+    paidVerified: true,
     createdAtTimestamp: old,
     total: 45,
     customer: { name: 'Cliente' },
@@ -595,7 +576,7 @@ test('encomenda fora da fila do admin no front e sem lembrete de avaliação', a
     encomenda: { totalCents: 4500, dueNowCents: 2250, balanceCents: 2250, paidCents: 2250, payPlan: 'half', fulfillment: 'pickup', eventDate: '2026-12-31', totalUnits: 20, flavors: [] },
   });
   assert.equal(isQueuePriorityOrder(enc, NOW), false);
-  assert.equal(isPaidOrder(enc), true); // sinal em dinheiro já recebido
+  assert.equal(isPaidOrder(enc), true); // sinal já pago
   assert.equal(isEncomendaOrder(enc), true);
   assert.equal(isEncomendaOrder({ items: [{ product: { id: 'mini-oreo' } }] }), true);
   assert.equal(isEncomendaOrder({ items: [{ product: { id: 'manga' } }] }), false);

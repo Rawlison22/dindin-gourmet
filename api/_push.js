@@ -393,12 +393,6 @@ export function buildAdminNewOrderPush(order, { event = 'created' } = {}) {
     const dueLabel = half
       ? `sinal de 50% de ${money(dueNowCents / 100)}`
       : `pagamento integral de ${money(dueNowCents / 100)}`;
-    if (order.paymentMethod === 'cash') {
-      return {
-        title: `🎉 Nova Encomenda (confirmar dinheiro) ${order.id}`,
-        body: `${customerName} — total ${totalLabel} · a confirmar: ${dueLabel} (${payLabel} · ${festa}).`,
-      };
-    }
     return {
       title: `🎉 Nova Encomenda (Aguardando Pagamento) ${order.id}`,
       body: `${customerName} — total ${totalLabel} · aguardando ${dueLabel} (${payLabel} · ${festa}).`,

@@ -373,11 +373,7 @@ export default async function handler(req, res) {
     if (rawBody?.action === 'place-encomenda') {
       const whatsappEnc = validateWhatsapp(rawBody?.customer?.whatsapp);
       if (!whatsappEnc.ok) return res.status(400).json({ error: whatsappEnc.error, code: 'invalid' });
-      const isCashEnc = rawBody?.paymentMethod === 'cash';
-      const attemptLimitsEnc = [
-        [`place-encomenda:ip:${ip}`, 10],
-        ...(isCashEnc ? [[`place-encomenda-cash:ip:${ip}`, 4]] : []),
-      ];
+      const attemptLimitsEnc = [[`place-encomenda:ip:${ip}`, 10]];
       for (const [key, limit] of attemptLimitsEnc) {
         const rl = await checkRateLimit(db, key, { limit, windowMs: HOUR_MS, failClosed: true });
         if (!rl.ok) return rateLimited(res);
@@ -442,14 +438,6 @@ export default async function handler(req, res) {
         throw err;
       }
       const encReplay = Boolean(encOrder.idempotentReplay);
-      if (encOrder.paymentMethod === 'cash') {
-        if (!encReplay) {
-          await processOrder(makeDeps(), encOrder.id).catch((err) =>
-            console.error('place-encomenda notify cash', err)
-          );
-        }
-        return res.status(200).json({ order: publicOrder(encOrder) });
-      }
       if (encReplay && encOrder.checkoutUrl) {
         return res.status(200).json({ order: publicOrder(encOrder) });
       }
