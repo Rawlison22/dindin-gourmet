@@ -256,6 +256,25 @@ test('frete preview protegido: 401 da Vercel cai no cálculo reserva, erro real 
   assert.equal(isShippingApiUnavailable(401, { error: { message: 'Protected deployment', code: '401' } }), true);
   assert.equal(isShippingApiUnavailable(403, { error: { message: 'Forbidden' } }), true);
   assert.equal(isShippingApiUnavailable(400, { error: 'CEP não encontrado.', code: 'cep_not_found' }), false);
-  assert.equal(isShippingApiUnavailable(503, { error: 'Não foi possível calcular o frete agora.' }), false);
   assert.equal(isShippingApiUnavailable(200, { ok: true }), false);
+});
+
+test('frete preview ao vivo 2026-12-28: 500 genérico do place-order cai no cálculo reserva', () => {
+  // Resposta real vista na página de encomenda no preview: a API quebrava
+  // antes de calcular e devolvia o erro genérico de registrar pedido.
+  assert.equal(
+    isShippingApiUnavailable(500, { error: 'Erro ao registrar o pedido. Tente novamente.' }),
+    true
+  );
+  assert.equal(
+    isShippingApiUnavailable(503, {
+      error: 'Não foi possível calcular o frete agora. Tente novamente em instantes.',
+      code: 'shipping_unavailable',
+    }),
+    true
+  );
+  assert.equal(isShippingApiUnavailable(429, { error: 'Muitas tentativas.', code: 'rate_limited' }), true);
+  // Erro de endereço continua específico, sem cair no reserva.
+  assert.equal(isShippingApiUnavailable(400, { error: 'CEP inválido.', code: 'invalid_cep' }), false);
+  assert.equal(isShippingApiUnavailable(400, { error: 'Fora da área.', code: 'out_of_area' }), false);
 });

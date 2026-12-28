@@ -371,11 +371,15 @@ export function addDaysToDateStr(dateStr: string, days: number): string {
 
 // Preview protegido da Vercel intercepta /api com 401 JSON
 // ({ error: { message: 'Protected deployment', code: '401' } }) quando a
-// sessão de proteção não acompanha o fetch. Isso não é erro de frete: o
-// cálculo reserva do navegador deve assumir, como quando a API não responde.
-// Erro real do servidor vem com error em texto e status 400/503.
+// sessão de proteção não acompanha o fetch. E no preview a API pode quebrar
+// antes de calcular (ex.: credencial do servidor só em produção), caindo no
+// catch genérico do place-order com 500 "Erro ao registrar o pedido" — foi o
+// que o dono viu ao vivo em 2026-12-28 na página de encomenda. Nada disso é
+// erro do endereço: o cálculo reserva do navegador deve assumir. Erro real
+// de endereço vem com status 400 e code específico (cep_not_found etc.) e
+// continua sendo mostrado como está.
 export function isShippingApiUnavailable(status: number, data: unknown): boolean {
-  if (status === 401 || status === 403) return true;
+  if (status === 401 || status === 403 || status === 429 || status >= 500) return true;
   const error = (data as { error?: unknown } | null)?.error;
   return Boolean(error) && typeof error !== 'string';
 }
@@ -438,7 +442,9 @@ export async function calculateShippingByCep(input: string | ShippingInput): Pro
   } catch (err) {
     const isNetworkError =
       err instanceof Error &&
-      (err.message.includes('Failed to fetch') || err.name === 'AbortError');
+      (err.name === 'AbortError' ||
+        err.name === 'TypeError' ||
+        /failed to fetch|network|load failed/i.test(err.message));
     if (!isNetworkError) {
       throw err;
     }

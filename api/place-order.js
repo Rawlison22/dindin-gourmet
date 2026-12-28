@@ -188,9 +188,70 @@ const rateLimited = (res) =>
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Método não permitido.' });
   try {
-    const db = getDb();
     const rawBody = readBody(req);
     const ip = clientIp(req);
+    // Cálculo de frete oficial no servidor (Google Maps TWO_WHEELER/DRIVE + trânsito + cache)
+    if (rawBody?.action === 'calculate-shipping') {
+      // Rate limit é best-effort aqui: se o banco não abrir (ex.: preview
+      // sem credencial de produção), o cálculo segue sem ele em vez de
+      // cair no erro genérico de registrar pedido.
+      try {
+        const rl = await checkRateLimit(getDb(), `calculate-shipping:ip:${ip}`, { limit: 60, windowMs: HOUR_MS });
+        if (!rl.ok) return rateLimited(res);
+      } catch { /* segue sem rate limit */ }
+      const deliveryMode = rawBody.deliveryMode === 'scheduled' ? 'scheduled' : 'flash';
+      let ship;
+      try {
+        ship = await calculateShippingOnServer({
+        cep: rawBody.cep,
+        number: rawBody.number,
+        deliveryMode,
+        street: rawBody.street,
+        neighborhood: rawBody.neighborhood,
+        city: rawBody.city,
+      });
+      } catch (err) {
+        console.error('place-order calculate-shipping', err);
+        return res.status(503).json({
+          error: 'Não foi possível calcular o frete agora. Tente novamente em instantes.',
+          code: 'shipping_unavailable',
+        });
+      }
+      if (!ship?.ok) {
+        const status =
+          ship?.error === 'cep_not_found' ||
+          ship?.error === 'invalid_cep' ||
+          ship?.error === 'missing_number' ||
+          ship?.error === 'missing_street' ||
+          ship?.error === 'out_of_area'
+            ? 400
+            : 503;
+        return res.status(status).json({
+          error: ship?.message || 'Não foi possível calcular o frete agora.',
+          code: ship?.error || 'shipping_error',
+        });
+      }
+      return res.status(200).json({
+        ok: true,
+        cep: ship.cep,
+        street: ship.street,
+        neighborhood: ship.neighborhood,
+        city: ship.city,
+        distanceKm: ship.distanceKm,
+        fee: ship.fee,
+        normalFee: ship.normalFee,
+        flashFee: ship.flashFee,
+        flashEstimateMin: ship.flashEstimateMin,
+        flashEstimateMax: ship.flashEstimateMax,
+        durationMin: ship.durationMin,
+        trafficRatio: ship.trafficRatio,
+        isPeakTraffic: ship.isPeakTraffic,
+        travelModeUsed: ship.travelModeUsed,
+        mapsUrl: ship.mapsUrl,
+      });
+    }
+
+    const db = getDb();
     // Identidade só pelo cookie assinado; guestId do corpo nunca é prova.
     const verifiedGuestId = getVerifiedGuestId(req);
 
@@ -306,53 +367,6 @@ export default async function handler(req, res) {
         }
         throw err;
       }
-    }
-
-    // Cálculo de frete oficial no servidor (Google Maps TWO_WHEELER/DRIVE + trânsito + cache)
-    if (rawBody?.action === 'calculate-shipping') {
-      const rl = await checkRateLimit(db, `calculate-shipping:ip:${ip}`, { limit: 60, windowMs: HOUR_MS });
-      if (!rl.ok) return rateLimited(res);
-      const deliveryMode = rawBody.deliveryMode === 'scheduled' ? 'scheduled' : 'flash';
-      const ship = await calculateShippingOnServer({
-        cep: rawBody.cep,
-        number: rawBody.number,
-        deliveryMode,
-        street: rawBody.street,
-        neighborhood: rawBody.neighborhood,
-        city: rawBody.city,
-      });
-      if (!ship?.ok) {
-        const status =
-          ship?.error === 'cep_not_found' ||
-          ship?.error === 'invalid_cep' ||
-          ship?.error === 'missing_number' ||
-          ship?.error === 'missing_street' ||
-          ship?.error === 'out_of_area'
-            ? 400
-            : 503;
-        return res.status(status).json({
-          error: ship?.message || 'Não foi possível calcular o frete agora.',
-          code: ship?.error || 'shipping_error',
-        });
-      }
-      return res.status(200).json({
-        ok: true,
-        cep: ship.cep,
-        street: ship.street,
-        neighborhood: ship.neighborhood,
-        city: ship.city,
-        distanceKm: ship.distanceKm,
-        fee: ship.fee,
-        normalFee: ship.normalFee,
-        flashFee: ship.flashFee,
-        flashEstimateMin: ship.flashEstimateMin,
-        flashEstimateMax: ship.flashEstimateMax,
-        durationMin: ship.durationMin,
-        trafficRatio: ship.trafficRatio,
-        isPeakTraffic: ship.isPeakTraffic,
-        travelModeUsed: ship.travelModeUsed,
-        mapsUrl: ship.mapsUrl,
-      });
     }
 
     // ---- Encomenda para festa/evento (mini/baby, sem baixa de estoque) ----
