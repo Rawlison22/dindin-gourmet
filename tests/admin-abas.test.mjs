@@ -12,7 +12,7 @@ test('sete abas lado a lado no topo, na ordem pedida, com contadores', () => {
   const panel = read('src/components/AdminPanel.tsx');
   const labels = [
     '<span>Painel da loja</span>',
-    'Pedidos ({ordersToShowInAdmin.length})',
+    'Pedidos ({adminActiveOrders.length})',
     'Produtos ({products.length})',
     'Cupons ({coupons.length})',
     '<span>Contabilidade</span>',
@@ -108,4 +108,17 @@ test('notificação sempre cai no local certo, mesmo com a aba Painel nova', () 
   assert.match(panel, /`admin-moderation-\$\{notificationTarget\.itemId\}`/);
   // A aba Painel nunca é destino de notificação.
   assert.doesNotMatch(panel, /notificationTarget[\s\S]{0,200}setAdminSection\('panel'\)/);
+});
+
+
+test('contador da aba Pedidos conta só ativos; finalizado/cancelado sai', () => {
+  const panel = read('src/components/AdminPanel.tsx');
+  const status = read('src/orderStatus.ts');
+  // Aba usa a lista ativa (não o total gerado).
+  assert.match(panel, /Pedidos \(\{adminActiveOrders\.length\}\)/);
+  assert.doesNotMatch(panel, /Pedidos \(\{ordersToShowInAdmin\.length\}\)/);
+  // Ativo = não final; finalizados têm contador próprio.
+  assert.match(panel, /const adminActiveOrders = ordersToShowInAdmin\.filter\(\(o\) => !isFinalStatus\(o\.status\)\);/);
+  assert.match(panel, /Pedidos finalizados \(\{adminFinishedOrders\.length\}\)/);
+  assert.match(status, /status === 'Entregue' \|\| status === 'Cancelado' \|\| status === 'Expirado'/);
 });
