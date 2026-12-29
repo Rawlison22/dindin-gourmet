@@ -4,7 +4,7 @@ import test from 'node:test';
 // Payload REAL do front (buildEncomendaPayload) alimentando o servidor real
 // (placeEncomenda/confirmPaidOrder) — nunca payload copiado à mão.
 import { readFileSync } from 'node:fs';
-import { buildEncomendaPayload } from '../src/services/encomenda.ts';
+import { BOX_SIZES, buildEncomendaPayload, encomendaTotals } from '../src/services/encomenda.ts';
 import { normalizeOrder, summarizeAccounting } from '../src/normalize.ts';
 import { deliveryDistanceError } from '../src/services/shippingService.ts';
 import { isPaidOrder, isQueuePriorityOrder } from '../src/orderStatus.ts';
@@ -215,6 +215,26 @@ function realPayload(overrides = {}) {
   return { ...built, orderId: 'PED-ENCOMENDA-TESTE1', idempotencyKey: 'PED-ENCOMENDA-TESTE1-chave' };
 }
 
+test('caixas personalizadas: valores aprovados somam; devolução não cobra caixa', () => {
+  // Aprovados pelo Luan em 2026-12-28, personalização inclusa.
+  assert.deepEqual(BOX_SIZES.map((b) => [b.id, b.priceCents]), [
+    ['pequena', 3990],
+    ['media', 4990],
+    ['grande', 6990],
+  ]);
+  const buy = encomendaTotals({ manga: 20 }, 'buy', { pequena: 1, media: 1, grande: 1 }, 0);
+  assert.equal(buy.boxesCents, 3990 + 4990 + 6990);
+  assert.equal(buy.boxesPricePending, false);
+  assert.equal(buy.totalCents, 4000 + 3990 + 4990 + 6990);
+  const ret = encomendaTotals({ manga: 20 }, 'return', { pequena: 1, media: 1, grande: 1 }, 0);
+  assert.equal(ret.boxesCents, 0);
+  assert.equal(ret.totalCents, 4000);
+  const page = readSource('src/components/EncomendaPage.tsx');
+  assert.match(page, /personalização inclusa/);
+  const admin = readSource('src/components/AdminPanel.tsx');
+  assert.match(admin, /unitPriceCents/);
+});
+
 test('encomenda 50% Pix: total com frete flash, sinal, saldo e sem baixa de estoque', async () => {
   const db = baseDb();
   const order = await placeEncomenda(db, realPayload(), {
@@ -223,17 +243,18 @@ test('encomenda 50% Pix: total com frete flash, sinal, saldo e sem baixa de esto
     shipping: SHIPPING,
   });
   assert.equal(order.kind, 'encomenda');
-  assert.equal(order.total, 50); // 10x2,00 + 10x2,50 + frete flash R$ 5,00 (caixas a confirmar, fora)
+  assert.equal(order.total, 149.8); // 10x2,00 + 10x2,50 + 2 caixas médias personalizadas 2x49,90 + frete flash R$ 5,00
   assert.equal(order.deliveryFee, 5);
   assert.equal(order.deliveryMode, 'flash');
   assert.equal(order.encomenda.deliveryFeeCents, 500);
-  assert.equal(order.encomenda.dueNowCents, 2500);
-  assert.equal(order.encomenda.balanceCents, 2500);
+  assert.equal(order.encomenda.dueNowCents, 7490);
+  assert.equal(order.encomenda.balanceCents, 7490);
   assert.equal(order.encomenda.boxOption, 'buy');
   assert.deepEqual(order.encomenda.boxes, [
-    { sizeId: 'media', name: 'Caixa média', quantity: 2, unitPriceCents: null },
+    { sizeId: 'media', name: 'Caixa média', quantity: 2, unitPriceCents: 4990 },
   ]);
-  assert.equal(order.encomenda.boxesPricePending, true);
+  assert.equal(order.encomenda.boxesPricePending, false);
+  assert.equal(order.encomenda.boxesCents, 9980);
   assert.equal(order.stockDebited, false);
   assert.equal(db.get('products/manga').stock, 10);
   assert.equal([...db.store.keys()].filter((k) => k.startsWith('stock_logs/')).length, 0);
@@ -253,18 +274,18 @@ test('webhook confirma pelo sinal de 50%, não pelo total', async () => {
     now: NOW,
     shipping: SHIPPING,
   });
-  const wrong = await confirmPaidOrder(db, order.id, { amountCents: 5000, paidAmountCents: 5000, now: NOW });
+  const wrong = await confirmPaidOrder(db, order.id, { amountCents: 14980, paidAmountCents: 14980, now: NOW });
   assert.equal(wrong.outcome, 'amount_mismatch');
-  const ok = await confirmPaidOrder(db, order.id, { amountCents: 2500, paidAmountCents: 2500, now: NOW });
+  const ok = await confirmPaidOrder(db, order.id, { amountCents: 7490, paidAmountCents: 7490, now: NOW });
   assert.equal(ok.outcome, 'confirmed');
   const saved = db.get(`orders/${order.id}`);
   assert.equal(saved.status, 'Pedido Recebido');
-  assert.equal(saved.encomenda.paidCents, 2500);
-  assert.equal(saved.encomenda.balanceCents, 2500);
+  assert.equal(saved.encomenda.paidCents, 7490);
+  assert.equal(saved.encomenda.balanceCents, 7490);
   // contabilidade: recebido = sinal, saldo a receber
   const summary = summarizeAccounting([normalizeOrder(saved)], [], 0);
-  assert.equal(summary.receivedTotal, 25);
-  assert.equal(summary.receivableTotal, 25);
+  assert.equal(summary.receivedTotal, 74.9);
+  assert.equal(summary.receivableTotal, 74.9);
 });
 
 test('encomenda 100% cartão; dinheiro é recusado no servidor', async () => {
@@ -274,7 +295,7 @@ test('encomenda 100% cartão; dinheiro é recusado no servidor', async () => {
     { ...realPayload({ payPlan: 'full', paymentMethod: 'credit_card' }), orderId: 'PED-ENCOMENDA-FULL1', idempotencyKey: 'full-chave-1' },
     { guestId: 'guest-teste-1', now: NOW, shipping: SHIPPING }
   );
-  assert.equal(full.encomenda.dueNowCents, 5000);
+  assert.equal(full.encomenda.dueNowCents, 14980);
   assert.equal(full.encomenda.balanceCents, 0);
   // Dinheiro na encomenda: recusado mesmo via payload direto (regra do
   // Luan, 2026-12-28) e nada é gravado. O pedido normal em dinheiro
@@ -388,7 +409,7 @@ test('Pix 50%: Entregue quita o saldo também no online', async () => {
     { ...realPayload(), orderId: 'PED-ENCOMENDA-PIXENTREGA', idempotencyKey: 'pixentrega-1' },
     { guestId: 'guest-teste-1', now: NOW, shipping: SHIPPING }
   );
-  await confirmPaidOrder(db, order.id, { amountCents: 2500, paidAmountCents: 2500, now: NOW });
+  await confirmPaidOrder(db, order.id, { amountCents: 7490, paidAmountCents: 7490, now: NOW });
   await updateOrderStatusAdmin(db, order.id, 'Separado para Entrega', { now: NOW });
   await updateOrderStatusAdmin(db, order.id, 'Saiu para Entrega', {
     now: NOW,
@@ -396,10 +417,10 @@ test('Pix 50%: Entregue quita o saldo também no online', async () => {
   });
   await updateOrderStatusAdmin(db, order.id, 'Entregue', { now: NOW });
   const saved = db.get(`orders/${order.id}`);
-  assert.equal(saved.encomenda.paidCents, 5000);
+  assert.equal(saved.encomenda.paidCents, 14980);
   assert.equal(saved.encomenda.balanceCents, 0);
   const summary = summarizeAccounting([normalizeOrder(saved)], [], 0);
-  assert.equal(summary.receivedTotal, 50);
+  assert.equal(summary.receivedTotal, 149.8);
   assert.equal(summary.receivableTotal, 0);
 });
 
@@ -415,33 +436,33 @@ test('cancelar com sinal Pix pago gera atenção de reembolso pelo sinal', async
       },
       { guestId: 'guest-teste-1', now: NOW }
     );
-    await confirmPaidOrder(db, o.id, { amountCents: 2250, paidAmountCents: 2250, now: NOW });
+    await confirmPaidOrder(db, o.id, { amountCents: 7240, paidAmountCents: 7240, now: NOW });
     return o;
   };
-  // Admin cancela: cancela + reembolso do sinal (22,50), não do total.
+  // Admin cancela: cancela + reembolso do sinal (72,40), não do total.
   const byAdmin = await mk('PED-ENCOMENDA-CANADMIN', 'canadmin-1');
   const cancelled = await releaseOrder(db, byAdmin.id, 'admin', { now: NOW });
   assert.equal(cancelled.ok, true);
-  assert.equal(cancelled.refundAmountCents, 2250);
+  assert.equal(cancelled.refundAmountCents, 7240);
   let saved = db.get(`orders/${byAdmin.id}`);
   assert.equal(saved.status, 'Cancelado');
   assert.equal(saved.needsAdminAttention, true);
   assert.equal(saved.attentionReason, 'refund_pending');
-  assert.equal(saved.attentionAmountCents, 2250);
-  assert.equal(saved.refundPendingAmountCents, 2250);
+  assert.equal(saved.attentionAmountCents, 7240);
+  assert.equal(saved.refundPendingAmountCents, 7240);
   // Contabilidade da atenção usa o sinal.
   const summary = summarizeAccounting([normalizeOrder(saved)], [], 0);
-  assert.equal(summary.attentionTotal, 22.5);
+  assert.equal(summary.attentionTotal, 72.4);
 
   // Cliente tenta cancelar: não cancela sozinho, gera a mesma atenção.
   const byCustomer = await mk('PED-ENCOMENDA-CANCLIENTE', 'cancliente-1');
   const refused = await releaseOrder(db, byCustomer.id, 'cancel', { now: NOW });
   assert.equal(refused.ok, false);
   assert.equal(refused.reason, 'paid_refund_pending');
-  assert.equal(refused.refundAmountCents, 2250);
+  assert.equal(refused.refundAmountCents, 7240);
   saved = db.get(`orders/${byCustomer.id}`);
   assert.equal(saved.status, 'Pedido Recebido');
-  assert.equal(saved.attentionAmountCents, 2250);
+  assert.equal(saved.attentionAmountCents, 7240);
 });
 
 test('data inexistente e horário inválido são recusados; hoje sem horário vale até o fim do dia', () => {
@@ -546,7 +567,7 @@ test('push do admin não diz pago integral/total como pago sem confirmação', a
   );
   let push = buildAdminNewOrderPush(awaitingFull, { event: 'created' });
   assert.doesNotMatch(push.title + push.body, /pago integral/i);
-  assert.match(push.body, /aguardando pagamento integral de R\$ 50,00/);
+  assert.match(push.body, /aguardando pagamento integral de R\$ 149,80/);
 
   const pixHalf = await placeEncomenda(
     db,
@@ -559,12 +580,12 @@ test('push do admin não diz pago integral/total como pago sem confirmação', a
   );
   push = buildAdminNewOrderPush(pixHalf, { event: 'created' });
   assert.doesNotMatch(push.title + push.body, /pago|dinheiro/i);
-  assert.match(push.body, /aguardando sinal de 50% de R\$ 22,50/);
+  assert.match(push.body, /aguardando sinal de 50% de R\$ 72,40/);
 
-  const paidHalf = { ...awaitingFull, encomenda: { ...awaitingFull.encomenda, payPlan: 'half', dueNowCents: 2500, paidCents: 2500 }, paidVerified: true };
+  const paidHalf = { ...awaitingFull, encomenda: { ...awaitingFull.encomenda, payPlan: 'half', dueNowCents: 7490, paidCents: 7490 }, paidVerified: true };
   push = buildAdminNewOrderPush(paidHalf, { event: 'paid' });
-  assert.match(push.body, /sinal de 50% pago \(R\$ 25,00\)/);
-  assert.match(push.body, /restante R\$ 25,00 na entrega/);
+  assert.match(push.body, /sinal de 50% pago \(R\$ 74,90\)/);
+  assert.match(push.body, /restante R\$ 74,90 na entrega/);
 });
 
 test('encomenda fora da fila do admin no front e sem lembrete de avaliação', async () => {
@@ -594,7 +615,7 @@ test('encomenda fora da fila do admin no front e sem lembrete de avaliação', a
     { ...realPayload(), orderId: 'PED-ENCOMENDA-RECEBI', idempotencyKey: 'recebi-1' },
     { guestId: 'guest-teste-1', now: NOW, shipping: SHIPPING }
   );
-  await confirmPaidOrder(db, order.id, { amountCents: 2500, paidAmountCents: 2500, now: NOW });
+  await confirmPaidOrder(db, order.id, { amountCents: 7490, paidAmountCents: 7490, now: NOW });
   await updateOrderStatusAdmin(db, order.id, 'Separado para Entrega', { now: NOW });
   await updateOrderStatusAdmin(db, order.id, 'Saiu para Entrega', {
     now: NOW,
@@ -603,7 +624,7 @@ test('encomenda fora da fila do admin no front e sem lembrete de avaliação', a
   await confirmOrderReceivedByCustomer(db, order.id, 'guest-teste-1', { now: NOW });
   const saved = db.get(`orders/${order.id}`);
   assert.equal(saved.status, 'Entregue');
-  assert.equal(saved.encomenda.paidCents, 5000);
+  assert.equal(saved.encomenda.paidCents, 14980);
   assert.equal(saved.encomenda.balanceCents, 0);
   assert.equal(saved.reviewReminderNextAt, undefined);
 });

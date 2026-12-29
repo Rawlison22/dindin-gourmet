@@ -6,9 +6,10 @@
 // o cliente escolhe "Não quero ficar com as caixas" (devolução obrigatória
 // no mesmo estado) ou "Quero caixas personalizadas" (compra; só então
 // escolhe tamanho/quantidade e a tag personalizada fica disponível). Os
-// valores das caixas ainda serão informados pelo Luan: priceCents null =
-// "valor a confirmar", fora do total; ao preencher, front e servidor
-// (api/_encomenda.js, mesma tabela) passam a somar no total.
+// valores das caixas personalizadas aprovados pelo Luan em 2026-12-28,
+// já com a personalização inclusa: pequena R$ 39,90, média R$ 49,90 e
+// grande R$ 69,90 — mesma tabela no servidor (api/_encomenda.js), somando
+// no total, no sinal de 50%/100% e no saldo.
 import { maskWhatsappBR } from './shippingService.ts';
 
 export interface MiniFlavor {
@@ -42,14 +43,14 @@ export type BoxSizeId = 'pequena' | 'media' | 'grande';
 export interface BoxSize {
   id: BoxSizeId;
   name: string;
-  // null = valor ainda não informado pelo Luan ("a confirmar", fora do total)
+  // valor com personalização inclusa; null só se um dia voltar a "a confirmar"
   priceCents: number | null;
 }
 
 export const BOX_SIZES: BoxSize[] = [
-  { id: 'pequena', name: 'Caixa pequena', priceCents: null },
-  { id: 'media', name: 'Caixa média', priceCents: null },
-  { id: 'grande', name: 'Caixa grande', priceCents: null },
+  { id: 'pequena', name: 'Caixa pequena', priceCents: 3990 },
+  { id: 'media', name: 'Caixa média', priceCents: 4990 },
+  { id: 'grande', name: 'Caixa grande', priceCents: 6990 },
 ];
 
 export const BOX_RETURN_NOTICE =

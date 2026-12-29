@@ -6,9 +6,10 @@
 // Caixas (correção do Luan em 2026-12-28): "Não quero ficar com as caixas"
 // = devolução obrigatória no mesmo estado; "Quero caixas personalizadas" =
 // compra, escolhendo tamanho (pequena/média/grande) e quantidade, e só aí a
-// tag personalizada fica disponível. Valores das caixas ainda não
-// informados: priceCents null = "a confirmar", fora do total; ao preencher
-// (mesma tabela em src/services/encomenda.ts) passa a somar. Entrega só
+// tag personalizada fica disponível. Valores das caixas personalizadas
+// aprovados pelo Luan em 2026-12-28, com personalização inclusa: pequena
+// R$ 39,90, média R$ 49,90, grande R$ 69,90 (mesma tabela em
+// src/services/encomenda.ts), somando no total/sinal/saldo. Entrega só
 // flash (mesmo cálculo do dindin normal, recalculado no servidor em
 // place-order.js e passado como shipping) ou retirada sem taxa.
 import crypto from 'node:crypto';
@@ -30,9 +31,9 @@ export const MINI_FLAVORS = [
 ];
 const FLAVOR_BY_ID = new Map(MINI_FLAVORS.map((f) => [f.id, f]));
 export const BOX_SIZES = [
-  { id: 'pequena', name: 'Caixa pequena', priceCents: null },
-  { id: 'media', name: 'Caixa média', priceCents: null },
-  { id: 'grande', name: 'Caixa grande', priceCents: null },
+  { id: 'pequena', name: 'Caixa pequena', priceCents: 3990 },
+  { id: 'media', name: 'Caixa média', priceCents: 4990 },
+  { id: 'grande', name: 'Caixa grande', priceCents: 6990 },
 ];
 const BOX_BY_ID = new Map(BOX_SIZES.map((b) => [b.id, b]));
 export const BOX_RETURN_NOTICE =

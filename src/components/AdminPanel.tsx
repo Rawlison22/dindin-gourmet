@@ -1467,7 +1467,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <p>
                   {order.encomenda.boxOption === 'buy'
                     ? `Caixas personalizadas compradas: ${(order.encomenda.boxes || [])
-                        .map((b) => `${b.quantity}x ${b.name}`)
+                        .map((b) => `${b.quantity}x ${b.name}${b.unitPriceCents != null ? ` (R$ ${(b.unitPriceCents / 100).toFixed(2).replace('.', ',')} cada, personalização inclusa)` : ''}`)
                         .join(', ')}${
                         order.encomenda.boxesPricePending ? ' · valor das caixas a confirmar' : ''
                       }${order.encomenda.tagText ? ` · Tag: ${order.encomenda.tagText}` : ''}`

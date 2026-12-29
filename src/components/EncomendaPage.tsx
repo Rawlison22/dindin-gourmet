@@ -657,7 +657,7 @@ export function EncomendaPage({
                       >
                         <p className="text-sm font-bold text-slate-700 dark:text-slate-100">{size.name}</p>
                         <p className="text-xs text-slate-500 dark:text-slate-400">
-                          {size.priceCents == null ? 'Valor a confirmar' : formatBRL(size.priceCents / 100)}
+                          {size.priceCents == null ? 'Valor a confirmar' : `${formatBRL(size.priceCents / 100)} · personalização inclusa`}
                         </p>
                         <div className="flex items-center gap-2 mt-2">
                           <button
