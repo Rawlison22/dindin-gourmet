@@ -361,6 +361,47 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  // Confirmar recebimento manual (Pix direto na chave da loja, 2026-12-29):
+  // vale igual ao retorno do InfinitePay, sem duplicar. Erro aparece no
+  // modal (confirmError) e na mensagem do painel — nunca falha em silêncio.
+  const confirmManualPayment = (order: Order, kind: 'payment' | 'balance') => {
+    const expectedCents =
+      kind === 'balance'
+        ? Number(order.encomenda?.balanceCents) || 0
+        : order.kind === 'encomenda' && Number(order.encomenda?.dueNowCents) > 0
+          ? Number(order.encomenda?.dueNowCents)
+          : Math.round(order.total * 100);
+    const valor = `R$ ${(expectedCents / 100).toFixed(2).replace('.', ',')}`;
+    askConfirm({
+      title: kind === 'balance' ? 'Confirmar recebimento do saldo' : 'Confirmar recebimento do pagamento',
+      body:
+        kind === 'balance'
+          ? `Você recebeu o saldo de ${valor} da encomenda ${order.id} (${order.customer.name}) direto na sua chave Pix? Isso marca a encomenda como quitada.`
+          : `Você recebeu ${valor} do pedido ${order.id} (${order.customer.name}) direto na sua chave Pix? Isso confirma o pagamento igual ao retorno do InfinitePay e libera o pedido.`,
+      confirmLabel: 'Recebi, confirmar',
+      onConfirm: async () => {
+        const token = auth?.currentUser ? await auth.currentUser.getIdToken() : '';
+        const res = await fetch('/api/order-status', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({ action: 'confirm-manual-payment', orderId: order.id }),
+        });
+        const data = (await res.json().catch(() => null)) as { error?: string; outcome?: string } | null;
+        if (!res.ok) throw new Error(data?.error || 'Não foi possível confirmar o recebimento.');
+        setAdminMessage(
+          data?.outcome === 'already_paid'
+            ? `Pedido ${order.id} já estava pago — nada duplicado.`
+            : kind === 'balance'
+              ? `Saldo da encomenda ${order.id} confirmado (${valor}).`
+              : `Pagamento do pedido ${order.id} confirmado (${valor}). Pedido liberado!`
+        );
+      },
+    });
+  };
+
   const resolveAttention = (order: Order) => {
     const refunded = Boolean(order.refundPending);
     askConfirm({
@@ -1621,6 +1662,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 ✅ Cliente confirmou o recebimento (“Recebi meu pedido”).
               </p>
             )}
+            {order.manualPaymentConfirmed && (
+              <p className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl px-2 py-1 mt-1">
+                ✅ Pagamento confirmado manualmente (Pix direto na chave da loja).
+              </p>
+            )}
+            {order.status === 'Aguardando Pagamento' &&
+              order.paymentMethod !== 'cash' &&
+              !order.paidVerified && (
+                <p className="text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-2 py-1 mt-1">
+                  💸 Aguardando pagamento — se o cliente pagou direto na sua chave Pix, toque em
+                  “Confirmar recebimento do pagamento”.
+                </p>
+              )}
             {order.cashConfirmationPending && order.status === 'Aguardando Pagamento' && (
               <p className="text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-2 py-1 mt-1">
                 💵 Pedido em dinheiro aguardando confirmação — toque em “Pedido Recebido” para
@@ -1781,6 +1835,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               ? 'Aguardando confirmação da loja'
               : order.status}
           </span>
+          {order.status === 'Aguardando Pagamento' &&
+            order.paymentMethod !== 'cash' &&
+            !order.paidVerified && (
+              <button
+                type="button"
+                onClick={() => confirmManualPayment(order, 'payment')}
+                className="px-3 py-2 rounded-full text-xs font-extrabold bg-emerald-600 text-white hover:bg-emerald-700"
+              >
+                💸 Confirmar recebimento do pagamento
+              </button>
+            )}
+          {order.kind === 'encomenda' &&
+            order.paidVerified &&
+            Number(order.encomenda?.balanceCents) > 0 &&
+            order.status !== 'Entregue' &&
+            order.status !== 'Cancelado' && (
+              <button
+                type="button"
+                onClick={() => confirmManualPayment(order, 'balance')}
+                className="px-3 py-2 rounded-full text-xs font-extrabold bg-emerald-600 text-white hover:bg-emerald-700"
+              >
+                💸 Confirmar recebimento do saldo
+              </button>
+            )}
           {allowedNextStatuses(order).length === 0 ? (
             <span className="text-[11px] text-slate-400">Sem ações de status (pedido finalizado).</span>
           ) : (

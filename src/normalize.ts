@@ -313,6 +313,9 @@ export function normalizeOrder(raw: unknown): Order | null {
       ? { attentionReason: asString(raw.attentionReason).trim() }
       : {}),
     ...(typeof raw.paidVerified === 'boolean' ? { paidVerified: raw.paidVerified } : {}),
+    ...(raw.manualPaymentConfirmed === true ? { manualPaymentConfirmed: true } : {}),
+    ...(asTimestamp(raw.manualPaymentConfirmedAt) ? { manualPaymentConfirmedAt: asTimestamp(raw.manualPaymentConfirmedAt) } : {}),
+    ...(raw.manualBalanceConfirmed === true ? { manualBalanceConfirmed: true } : {}),
     // Backend marca reembolso via attentionReason/refundPendingAmountCents.
     ...(raw.refundPending === true ||
     Number(raw.refundPendingAmountCents) > 0 ||

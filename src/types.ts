@@ -136,6 +136,9 @@ export interface Order {
   needsAdminAttention?: boolean;
   attentionReason?: string;
   paidVerified?: boolean;
+  manualPaymentConfirmed?: boolean;
+  manualPaymentConfirmedAt?: number;
+  manualBalanceConfirmed?: boolean;
   refundPending?: boolean;
   refundPendingAmountCents?: number;
   attentionAmountCents?: number;

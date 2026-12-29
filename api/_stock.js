@@ -1164,7 +1164,7 @@ export async function releaseOrder(db, orderId, mode, { now = Date.now() } = {})
 export async function confirmPaidOrder(
   db,
   orderId,
-  { paidAmountCents = null, amountCents = null, installments = null, captureMethod = null, now = Date.now() } = {}
+  { paidAmountCents = null, amountCents = null, installments = null, captureMethod = null, manualBy = null, now = Date.now() } = {}
 ) {
   const ref = db.collection('orders').doc(orderId);
   return db.runTransaction(async (tx) => {
@@ -1190,6 +1190,9 @@ export async function confirmPaidOrder(
         ? Number(o.encomenda.dueNowCents)
         : totalCents;
     const paidAt = new Date(now).toISOString();
+    // Confirmação manual (Pix direto na chave da loja, fora do InfinitePay):
+    // o valor conferido pelo admin é o esperado do pedido/encomenda.
+    if (manualBy) { paidAmountCents = expectedCents; amountCents = expectedCents; }
     const evaluation = evaluatePaymentAmount({ totalCents: expectedCents, amountCents, paidAmountCents });
     if (!evaluation.ok) {
       const patch = {
@@ -1285,6 +1288,17 @@ export async function confirmPaidOrder(
       paidVerified: true,
       paidAt,
       paymentAmountVerified: evaluation.amountVerified,
+      ...(manualBy
+        ? {
+            manualPaymentConfirmed: true,
+            manualPaymentConfirmedBy: String(manualBy).slice(0, 80),
+            manualPaymentConfirmedAt: now,
+            manualPaymentExpectedCents: expectedCents,
+            paymentSource: 'manual_pix',
+            paidAmountCents: expectedCents,
+            paymentAmountCents: expectedCents,
+          }
+        : { paymentSource: 'infinitepay' }),
       ...(o.status === 'Aguardando Pagamento' || o.status === 'Expirado'
         ? { status: 'Pedido Recebido' }
         : {}),
@@ -1332,6 +1346,60 @@ export async function confirmPaidOrder(
     delete orderView.expiresAt;
     return { outcome: 'confirmed', order: orderView };
   });
+}
+
+// Confirmação manual de recebimento pelo admin (2026-12-29): cliente pagou
+// direto na chave Pix da loja porque o código do InfinitePay não chegou.
+// Vale igual ao webhook — reusa confirmPaidOrder (mesma transação, estoque,
+// cupom, encomenda sinal/saldo e contabilidade via paidVerified) e os dois
+// caminhos não duplicam: quem confirmar primeiro vence, o outro vira
+// already_paid sem mexer em nada. Encomenda com sinal já pago e saldo aberto
+// confirma o saldo. Cancelado/expirado/dinheiro não confirma por aqui.
+export async function confirmManualPayment(db, orderId, { by = 'admin', now = Date.now() } = {}) {
+  const ref = db.collection('orders').doc(orderId);
+  const snap = await ref.get();
+  if (!snap.exists) throw new OrderError('Pedido não encontrado.', 'not_found');
+  const o = snap.data() || {};
+  if (o.paymentMethod === 'cash') {
+    throw new OrderError('Pedido em dinheiro se confirma pelo botão "Confirmar pedido".', 'cash_order');
+  }
+  if (['Cancelado', 'Expirado'].includes(o.status)) {
+    throw new OrderError(`Pedido ${o.status.toLowerCase()} não pode ter pagamento confirmado por aqui. Fale com o cliente.`, 'terminal_order');
+  }
+  // Saldo da encomenda (sinal já confirmado, saldo na entrega pago via Pix direto)
+  if (o.kind === 'encomenda' && o.paidVerified && Number(o.encomenda?.balanceCents) > 0) {
+    return db.runTransaction(async (tx) => {
+      const s2 = await tx.get(ref);
+      if (!s2.exists) throw new OrderError('Pedido não encontrado.', 'not_found');
+      const cur = s2.data() || {};
+      const balance = Number(cur.encomenda?.balanceCents) || 0;
+      if (balance <= 0) return { outcome: 'already_paid', order: { ...cur, id: orderId } };
+      const totalCents = Math.round(Number(cur.total || 0) * 100);
+      const patch = {
+        encomenda: { ...(cur.encomenda || {}), paidCents: totalCents, balanceCents: 0, balancePaidAt: new Date(now).toISOString() },
+        manualBalanceConfirmed: true,
+        manualBalanceConfirmedBy: String(by).slice(0, 80),
+        manualBalanceConfirmedAt: now,
+        manualBalanceExpectedCents: balance,
+      };
+      tx.update(ref, patch);
+      return { outcome: 'balance_confirmed', expectedCents: balance, order: { ...cur, id: orderId, ...patch } };
+    });
+  }
+  if (o.paidVerified) return { outcome: 'already_paid', order: { ...o, id: orderId } };
+  if (o.status !== 'Aguardando Pagamento') {
+    throw new OrderError(`Pedido em "${o.status}" não está aguardando pagamento.`, 'not_awaiting_payment');
+  }
+  const result = await confirmPaidOrder(db, orderId, { manualBy: by, now });
+  if (result.outcome === 'not_found') throw new OrderError('Pedido não encontrado.', 'not_found');
+  if (result.outcome === 'amount_mismatch' || result.outcome === 'needs_attention') {
+    throw new OrderError('Não foi possível confirmar: pagamento/estoque divergente. Confira o pedido antes de entregar.', result.outcome);
+  }
+  const expectedCents =
+    o.kind === 'encomenda' && Number(o.encomenda?.dueNowCents) > 0
+      ? Number(o.encomenda.dueNowCents)
+      : Math.round(Number(o.total || 0) * 100);
+  return { ...result, expectedCents };
 }
 
 // Compatibilidade: re-debita estoque devolvido (sem mexer em status/cupom).
