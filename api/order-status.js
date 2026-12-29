@@ -1,7 +1,7 @@
 import { checkRateLimit, clientIp, getDb, isOrderId, readBody, verifyAdmin } from './_lib.js';
 import { getVerifiedGuestId } from './_session.js';
-import { adminOrderPushUrl, sendAdminPush } from './_push.js';
-import { confirmOrderReceivedByCustomer, OrderError, updateOrderStatusAdmin } from './_stock.js';
+import { adminOrderPushUrl, sendAdminPush, sendOrderStatusPush } from './_push.js';
+import { confirmManualPayment, confirmOrderReceivedByCustomer, OrderError, updateOrderStatusAdmin } from './_stock.js';
 
 const STATUSES = [
   'Pedido Recebido',
@@ -63,6 +63,33 @@ export default async function handler(req, res) {
   try {
     if (!(await verifyAdmin(req.headers.authorization))) {
       return res.status(403).json({ error: 'Acesso restrito ao administrador.' });
+    }
+    // Confirmar recebimento manual (Pix direto na chave da loja): dobrado
+    // neste endpoint pelo limite de funções. Vale igual ao webhook do
+    // InfinitePay, sem duplicar — quem confirmar primeiro vence.
+    if (body.action === 'confirm-manual-payment') {
+      if (!isOrderId(body.orderId)) {
+        return res.status(400).json({ error: 'Pedido inválido.' });
+      }
+      const db = getDb();
+      const rl = await checkRateLimit(db, `manual-payment:ip:${clientIp(req)}`, {
+        limit: 60,
+        windowMs: 60 * 60 * 1000,
+      });
+      if (!rl.ok) return res.status(429).json({ error: 'Muitas tentativas. Aguarde alguns minutos.' });
+      const result = await confirmManualPayment(db, body.orderId, { by: 'admin' });
+      if (result.outcome === 'confirmed') {
+        // Mesmo aviso ao cliente do caminho do webhook (push de pedido recebido).
+        await sendOrderStatusPush(body.orderId, 'Pedido Recebido').catch((err) =>
+          console.error('manual-payment push cliente', err?.message || err)
+        );
+      }
+      return res.status(200).json({
+        ok: true,
+        outcome: result.outcome,
+        status: result.order?.status,
+        expectedCents: result.expectedCents ?? null,
+      });
     }
     if (!isOrderId(body.orderId) || !STATUSES.includes(body.status)) {
       return res.status(400).json({ error: 'Pedido ou status inválido.' });
