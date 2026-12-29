@@ -172,6 +172,72 @@ export function normalizeOrderStatus(raw: unknown): OrderStatus {
   return LEGACY_STATUS[s] ?? 'Pedido Recebido';
 }
 
+function normalizeEncomenda(raw: unknown) {
+  if (!isRecord(raw)) return undefined;
+  const flavors = (Array.isArray(raw.flavors) ? raw.flavors : [])
+    .filter(isRecord)
+    .map((f) => ({
+      flavorId: asString(f.flavorId).slice(0, 60),
+      name: asString(f.name).slice(0, 80),
+      kind: f.kind === 'gourmet' ? ('gourmet' as const) : ('fruta' as const),
+      unitPrice: Math.max(0, asMoney(f.unitPrice) ?? 0),
+      quantity: Math.max(0, Math.floor(Number(f.quantity) || 0)),
+    }))
+    .filter((f) => f.name && f.quantity > 0);
+  return {
+    eventDate: asString(raw.eventDate).slice(0, 10),
+    ...(asString(raw.eventTime) ? { eventTime: asString(raw.eventTime).slice(0, 5) } : {}),
+    totalUnits: Math.max(0, Math.floor(Number(raw.totalUnits) || 0)),
+    flavors,
+    ...(asString(raw.tagText) ? { tagText: asString(raw.tagText).slice(0, 80) } : {}),
+    // Foto de referência: só data URL de imagem pequena e bem-formada.
+    ...(raw.boxOption === 'buy' &&
+    /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(asString(raw.referenceImage)) &&
+    asString(raw.referenceImage).length <= 260_000
+      ? { referenceImage: asString(raw.referenceImage) }
+      : {}),
+    boxOption: raw.boxOption === 'buy' ? ('buy' as const) : ('return' as const),
+    boxes: (Array.isArray(raw.boxes) ? raw.boxes : [])
+      .filter(isRecord)
+      .map((b) => ({
+        sizeId: asString(b.sizeId).slice(0, 30),
+        name: asString(b.name).slice(0, 60),
+        quantity: Math.max(0, Math.floor(Number(b.quantity) || 0)),
+        unitPriceCents:
+          b.unitPriceCents == null ? null : Math.max(0, Math.floor(Number(b.unitPriceCents) || 0)),
+      }))
+      .filter((b) => b.name && b.quantity > 0),
+    boxesCents: Math.max(0, Math.floor(Number(raw.boxesCents) || 0)),
+    boxesPricePending: raw.boxesPricePending === true,
+    ...(asString(raw.boxReturnNotice)
+      ? { boxReturnNotice: asString(raw.boxReturnNotice).slice(0, 200) }
+      : {}),
+    styrofoamBox: raw.styrofoamBox === true,
+    fulfillment:
+      raw.fulfillment === 'flash' || raw.fulfillment === 'delivery'
+        ? ('flash' as const)
+        : ('pickup' as const),
+    ...(asString(raw.address) ? { address: asString(raw.address).slice(0, 240) } : {}),
+    ...(asString(raw.cep) ? { cep: asString(raw.cep).slice(0, 12) } : {}),
+    ...(asString(raw.number) ? { number: asString(raw.number).slice(0, 20) } : {}),
+    ...(asString(raw.street) ? { street: asString(raw.street).slice(0, 160) } : {}),
+    ...(asString(raw.neighborhood)
+      ? { neighborhood: asString(raw.neighborhood).slice(0, 100) }
+      : {}),
+    ...(asString(raw.city) ? { city: asString(raw.city).slice(0, 100) } : {}),
+    distanceKm: Math.max(0, Number(raw.distanceKm) || 0),
+    deliveryFeeCents: Math.max(0, Math.floor(Number(raw.deliveryFeeCents) || 0)),
+    ...(asString(raw.complement) ? { complement: asString(raw.complement).slice(0, 80) } : {}),
+    ...(asString(raw.notes) ? { notes: asString(raw.notes).slice(0, 300) } : {}),
+    payPlan: raw.payPlan === 'full' ? ('full' as const) : ('half' as const),
+    itemsCents: Math.max(0, Math.floor(Number(raw.itemsCents) || 0)),
+    totalCents: Math.max(0, Math.floor(Number(raw.totalCents) || 0)),
+    dueNowCents: Math.max(0, Math.floor(Number(raw.dueNowCents) || 0)),
+    balanceCents: Math.max(0, Math.floor(Number(raw.balanceCents) || 0)),
+    paidCents: Math.max(0, Math.floor(Number(raw.paidCents) || 0)),
+  };
+}
+
 export function normalizeOrder(raw: unknown): Order | null {
   if (!isRecord(raw)) return null;
   const id = asString(raw.id).trim();
@@ -189,8 +255,10 @@ export function normalizeOrder(raw: unknown): Order | null {
       : 'cash';
   const checkoutUrl = asString(raw.checkoutUrl).trim();
   const costSubtotal = asMoney(raw.costSubtotal);
+  const encomenda = raw.kind === 'encomenda' ? normalizeEncomenda(raw.encomenda) : undefined;
   return {
     id,
+    ...(encomenda ? { kind: 'encomenda' as const, encomenda } : {}),
     customer: normalizeProfile(raw.customer),
     items,
     subtotal,
@@ -561,7 +629,18 @@ export function summarizeAccounting(
     const bucket = accountingBucket(order);
     if (bucket === 'ignored') continue;
     if (bucket === 'attention') {
-      summary.attentionTotal += order.total;
+      // Atenção/reembolso da encomenda é pelo valor pago (sinal), não pelo
+      // total; sem valor pago, usa o valor da atenção quando houver.
+      const encPaidCents =
+        order.kind === 'encomenda' && Number(order.encomenda?.paidCents) > 0
+          ? Number(order.encomenda?.paidCents)
+          : 0;
+      summary.attentionTotal +=
+        encPaidCents > 0
+          ? encPaidCents / 100
+          : Number(order.attentionAmountCents) > 0 && order.kind === 'encomenda'
+            ? Number(order.attentionAmountCents) / 100
+            : order.total;
       summary.attentionCount += 1;
       continue;
     }
@@ -570,13 +649,44 @@ export function summarizeAccounting(
     summary.grossRevenue += order.total;
     summary.totalShipping += order.deliveryFee || 0;
     summary.totalDiscounts += order.discount || 0;
+    // Encomenda: recebido é o que já foi pago (sinal de 50% ou integral);
+    // o saldo fica a receber, sem contar o total como a receber de novo. Entregue
+    // sem paidCents gravado (legado) conta como quitada.
+    const encPaid =
+      order.kind === 'encomenda' && order.encomenda
+        ? Math.min(
+            order.total,
+            (order.status === 'Entregue'
+              ? Math.round(order.total * 100)
+              : Number(order.encomenda.paidCents) > 0
+                ? Number(order.encomenda.paidCents)
+                : 0) / 100
+          )
+        : null;
     if (bucket === 'received') {
-      summary.receivedTotal += order.total;
+      const received = encPaid ?? order.total;
+      summary.receivedTotal += received;
+      summary.receivedCount += 1;
+      if (encPaid !== null && order.total - encPaid > 0) {
+        summary.receivableTotal += order.total - encPaid;
+        summary.receivableCount += 1;
+      }
+      receivedShipping += order.deliveryFee || 0;
+      if (order.paymentMethod === 'pix') summary.pixTotal += received;
+      else if (order.paymentMethod === 'credit_card') summary.cardTotal += received;
+      else summary.cashTotal += received;
+    } else if (encPaid !== null && encPaid > 0) {
+      // Sinal já recebido + saldo a receber (não o total outra vez).
+      summary.receivedTotal += encPaid;
       summary.receivedCount += 1;
       receivedShipping += order.deliveryFee || 0;
-      if (order.paymentMethod === 'pix') summary.pixTotal += order.total;
-      else if (order.paymentMethod === 'credit_card') summary.cardTotal += order.total;
-      else summary.cashTotal += order.total;
+      if (order.paymentMethod === 'pix') summary.pixTotal += encPaid;
+      else if (order.paymentMethod === 'credit_card') summary.cardTotal += encPaid;
+      else summary.cashTotal += encPaid;
+      if (order.total - encPaid > 0) {
+        summary.receivableTotal += order.total - encPaid;
+        summary.receivableCount += 1;
+      }
     } else {
       summary.receivableTotal += order.total;
       summary.receivableCount += 1;

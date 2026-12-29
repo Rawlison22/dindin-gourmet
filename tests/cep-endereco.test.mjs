@@ -8,6 +8,9 @@ import {
   clearedAddressErrors,
   lookupAddressByCepDetailed,
   mergeLookedUpAddress,
+  isShippingApiUnavailable,
+  buildMapsRouteUrl,
+  pickFallbackGeocode,
   reconcileAddressFieldErrors,
 } from '../src/services/shippingService.ts';
 import { readFileSync } from 'node:fs';
@@ -249,4 +252,70 @@ test('frete: resultado preciso (número) vence centroide da rua', () => {
   assert.equal(shipping.pickValidatedGeocode([null, centroid, rooftop]), rooftop);
   assert.equal(shipping.pickValidatedGeocode([centroid]), centroid);
   assert.equal(shipping.pickValidatedGeocode([null, null]), null);
+});
+
+test('frete preview protegido: 401 da Vercel cai no cálculo reserva, erro real não', () => {
+  assert.equal(isShippingApiUnavailable(401, { error: { message: 'Protected deployment', code: '401' } }), true);
+  assert.equal(isShippingApiUnavailable(403, { error: { message: 'Forbidden' } }), true);
+  assert.equal(isShippingApiUnavailable(400, { error: 'CEP não encontrado.', code: 'cep_not_found' }), false);
+  assert.equal(isShippingApiUnavailable(200, { ok: true }), false);
+});
+
+test('frete preview ao vivo 2026-12-28: 500 genérico do place-order cai no cálculo reserva', () => {
+  // Resposta real vista na página de encomenda no preview: a API quebrava
+  // antes de calcular e devolvia o erro genérico de registrar pedido.
+  assert.equal(
+    isShippingApiUnavailable(500, { error: 'Erro ao registrar o pedido. Tente novamente.' }),
+    true
+  );
+  assert.equal(
+    isShippingApiUnavailable(503, {
+      error: 'Não foi possível calcular o frete agora. Tente novamente em instantes.',
+      code: 'shipping_unavailable',
+    }),
+    true
+  );
+  assert.equal(isShippingApiUnavailable(429, { error: 'Muitas tentativas.', code: 'rate_limited' }), true);
+  // Erro de endereço continua específico, sem cair no reserva.
+  assert.equal(isShippingApiUnavailable(400, { error: 'CEP inválido.', code: 'invalid_cep' }), false);
+  assert.equal(isShippingApiUnavailable(400, { error: 'Fora da área.', code: 'out_of_area' }), false);
+});
+
+test('rota Maps: destino é o endereço com o número digitado, não o centro da rua (272, não 160)', () => {
+  const address = 'Rua Joaquim de Figueiredo Braga, 272, João Pessoa - PB, 58063-590, Brasil';
+  for (const url of [buildMapsRouteUrl(address), shipping.buildMapsRouteUrl(address)]) {
+    const destination = new URL(url).searchParams.get('destination');
+    assert.equal(destination, address);
+    assert.match(destination, /, 272,/);
+    assert.doesNotMatch(destination, /^-?\d+\.\d+,-?\d+\.\d+$/);
+    // Origem também é endereço com número: Rua Rosa Mística, 33 — a
+    // coordenada crua antiga era rotulada pelo Maps como nº 90.
+    const origin = new URL(url).searchParams.get('origin');
+    assert.equal(origin, 'Rua Rosa Mística, 33, Muçumagro, João Pessoa - PB, 58066-126, Brasil');
+    assert.doesNotMatch(origin, /, 90,/);
+  }
+});
+
+test('reserva do navegador: valida rua/cidade e prefere o número exato, igual ao servidor', () => {
+  const expected = { street: 'Rua Joaquim de Figueiredo Braga', houseNumber: '272', city: 'João Pessoa' };
+  const centroid = {
+    geometry: { coordinates: [-34.8502116, -7.2060163] },
+    properties: { type: 'street', osm_key: 'highway', name: 'Rua Joaquim de Figueiredo Braga', city: 'João Pessoa', countrycode: 'BR' },
+  };
+  const wrongNumber = {
+    geometry: { coordinates: [-34.8503, -7.2065] },
+    properties: { type: 'house', street: 'Rua Joaquim de Figueiredo Braga', housenumber: '160', city: 'João Pessoa', countrycode: 'BR' },
+  };
+  const exact = {
+    geometry: { coordinates: [-34.8501, -7.2055] },
+    properties: { type: 'house', street: 'Rua Joaquim de Figueiredo Braga', housenumber: '272', city: 'João Pessoa', countrycode: 'BR' },
+  };
+  const otherStreet = {
+    geometry: { coordinates: [-34.85, -7.2] },
+    properties: { type: 'house', street: 'Rua Outra Qualquer', housenumber: '272', city: 'João Pessoa', countrycode: 'BR' },
+  };
+  assert.deepEqual(pickFallbackGeocode([centroid, wrongNumber, exact], expected), { lat: -7.2055, lon: -34.8501 });
+  // Sem o número exato, centroide da rua serve para distância; número errado, não.
+  assert.deepEqual(pickFallbackGeocode([wrongNumber, centroid], expected), { lat: -7.2060163, lon: -34.8502116 });
+  assert.equal(pickFallbackGeocode([otherStreet], expected), null);
 });

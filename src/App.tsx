@@ -81,6 +81,7 @@ import {
   subscribeAllOrders,
   fetchMyOrdersFromServer,
   placeOrderOnServer,
+  placeEncomendaOnServer,
   cancelOrderOnServer,
   confirmOrderReceivedOnServer,
   sweepExpiredOnServer,
@@ -173,6 +174,9 @@ const AdminPanel = lazy(() =>
 const ProductionPage = lazy(() =>
   import('./components/ProductionPage').then((m) => ({ default: m.ProductionPage }))
 );
+const EncomendaPage = lazy(() =>
+  import('./components/EncomendaPage').then((m) => ({ default: m.EncomendaPage }))
+);
 
 const CART_KEY = 'dindin_cart';
 const CONSENT_KEY = 'dindin_cookie_consent';
@@ -186,22 +190,28 @@ const ADMIN_UID = import.meta.env.VITE_ADMIN_UID as string | undefined;
 const expireRequested = new Set<string>(); // evita pedir a mesma expiração várias vezes
 
 const PENDING_ORDER_KEY = 'dindin_pending_order';
+// Tentativa pendente da encomenda em chave própria: não bloqueia nem é
+// bloqueada pela tentativa do checkout normal.
+const PENDING_ENCOMENDA_KEY = 'dindin_pending_encomenda';
 const CART_SNAPSHOT_KEY = 'dindin_cart_before_payment';
 
 // Tentativa de checkout pendente (D3): só orderId + hash do payload, sem
 // perfil/guestId — é o essencial para não duplicar pedido/pagamento.
-function readPendingAttempt(): PendingOrderAttempt | null {
+function readPendingAttempt(key: string = PENDING_ORDER_KEY): PendingOrderAttempt | null {
   try {
-    const raw = localStorage.getItem(PENDING_ORDER_KEY);
+    const raw = localStorage.getItem(key);
     return raw ? normalizePendingAttempt(JSON.parse(raw)) : null;
   } catch {
     return null;
   }
 }
-function writePendingAttempt(attempt: PendingOrderAttempt | null): void {
+function writePendingAttempt(
+  attempt: PendingOrderAttempt | null,
+  key: string = PENDING_ORDER_KEY
+): void {
   try {
-    if (attempt) localStorage.setItem(PENDING_ORDER_KEY, JSON.stringify(attempt));
-    else localStorage.removeItem(PENDING_ORDER_KEY);
+    if (attempt) localStorage.setItem(key, JSON.stringify(attempt));
+    else localStorage.removeItem(key);
   } catch {
     // ignore quota
   }
@@ -639,6 +649,22 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
   });
 
   const [isFeedbackOpen, setIsFeedbackOpen] = useState(false);
+  const [isEncomendaOpen, setIsEncomendaOpen] = useState(
+    () => new URLSearchParams(window.location.search).get('encomenda') === '1'
+  );
+  // Abrir por ?encomenda=1 limpa o parâmetro da URL: recarregar/compartilhar
+  // não reabre a encomenda sem querer (outros parâmetros ficam).
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (!params.has('encomenda')) return;
+    params.delete('encomenda');
+    const query = params.toString();
+    window.history.replaceState(
+      null,
+      '',
+      `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`
+    );
+  }, []);
   const [isReviewsOpen, setIsReviewsOpen] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const params = new URLSearchParams(window.location.search);
@@ -699,6 +725,7 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
     drawerOpen ||
     !!selectedProductId ||
     isFeedbackOpen ||
+    isEncomendaOpen ||
     isReviewsOpen ||
     showIosInstallHelp;
   const swipeStateRef = useRef({ blocked: swipeBlocked, tab: activeTab });
@@ -1016,6 +1043,7 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
   const [stockNotice, setStockNotice] = useState<string>('');
   const [submittingOrder, setSubmittingOrder] = useState<boolean>(false);
   const submittingRef = useRef<boolean>(false);
+  const encomendaSubmittingRef = useRef<boolean>(false);
   const [checkoutError, setCheckoutError] = useState<string>('');
   // Erros junto ao campo (A18) e confirmação quando o total do servidor
   // diverge do exibido (A15).
@@ -2287,6 +2315,76 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
     }
   };
 
+  // Encomenda de festa/evento: cria no servidor sem debitar estoque; só
+  // Pix ou cartão, segue para o link InfinitePay do devido agora (50%/100%).
+  const handleSubmitEncomenda = async (payloadWithoutId: Record<string, unknown>) => {
+    if (encomendaSubmittingRef.current) {
+      throw new Error('A encomenda já está sendo enviada. Aguarde um instante.');
+    }
+    if (!firebaseReady) throw new Error('Loja indisponível no momento. Tente novamente em instantes.');
+    // Tentativa pendente + idempotência iguais ao checkout normal: retry
+    // após erro incerto reusa orderId/chave e o servidor devolve a mesma
+    // encomenda, sem duplicar. Payload mudou com tentativa sem confirmação
+    // não duplica em silêncio: pede conferência em Meus Pedidos.
+    const hash = hashPayload(payloadWithoutId);
+    const pending = readPendingAttempt(PENDING_ENCOMENDA_KEY);
+    const resolved = resolveAttemptOrderId(pending, hash, newOrderId);
+    if (resolved.conflict) {
+      throw new Error(
+        `Há uma tentativa anterior (${resolved.orderId}) sem confirmação e a encomenda mudou desde então. Confira em Meus Pedidos antes de tentar de novo: se ela já estiver lá, não envie outra vez.`
+      );
+    }
+    writePendingAttempt(
+      { orderId: resolved.orderId, hash, createdAt: pending?.createdAt ?? Date.now() },
+      PENDING_ENCOMENDA_KEY
+    );
+    encomendaSubmittingRef.current = true;
+    try {
+      await resolveDeviceSession(saveAllowed);
+      let placed: Order | null = null;
+      let attemptOrderId = resolved.orderId;
+      for (let attempt = 0; attempt < 2 && !placed; attempt++) {
+        try {
+          placed = await placeEncomendaOnServer({
+            orderId: attemptOrderId,
+            idempotencyKey: `${attemptOrderId}-${hash}`,
+            ...payloadWithoutId,
+          });
+        } catch (err) {
+          if (err instanceof OrderError && err.code === 'id_conflict' && attempt === 0) {
+            attemptOrderId = newOrderId();
+            writePendingAttempt(
+              { orderId: attemptOrderId, hash, createdAt: Date.now() },
+              PENDING_ENCOMENDA_KEY
+            );
+            continue;
+          }
+          throw err;
+        }
+      }
+      if (!placed) throw new Error('Não foi possível registrar a encomenda. Tente novamente.');
+      writePendingAttempt(null, PENDING_ENCOMENDA_KEY);
+      setHasOrderSession(true);
+      setGuestOrders((prev) => mergeOrders([placed as Order], prev));
+      setIsEncomendaOpen(false);
+      if (placed.checkoutUrl) {
+        window.location.href = placed.checkoutUrl;
+        return;
+      }
+      setActiveTab('orders');
+    } catch (err) {
+      // Erro definitivo (validação/loja fechada) libera a tentativa; erro
+      // incerto mantém orderId/chave para o reenvio idempotente.
+      const orderErr = err instanceof OrderError ? err : null;
+      if (orderErr && !orderErr.uncertain && orderErr.code !== 'id_conflict') {
+        writePendingAttempt(null, PENDING_ENCOMENDA_KEY);
+      }
+      throw err;
+    } finally {
+      encomendaSubmittingRef.current = false;
+    }
+  };
+
   // Cancelar pedido aguardando pagamento (devolve os itens ao estoque).
   // A posse é provada pelo cookie de sessão no servidor.
   const handleCancelOrder = async (order: Order) => {
@@ -2375,10 +2473,26 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
     const prevAll = allOrders;
     const prevGuest = guestOrders;
     const applyStatus = (status: OrderStatus, link?: string) => {
-      const patch = (o: Order): Order =>
-        o.id === orderId
-          ? { ...o, status, ...(link ? { deliveryTrackingUrl: link } : {}) }
-          : o;
+      const patch = (o: Order): Order => {
+        if (o.id !== orderId) return o;
+        const next: Order = {
+          ...o,
+          status,
+          ...(link ? { deliveryTrackingUrl: link } : {}),
+        };
+        // Espelho local do servidor: Entregue quita o saldo da encomenda.
+        if (o.kind === 'encomenda' && o.encomenda) {
+          if (status === 'Entregue') {
+            next.encomenda = {
+              ...o.encomenda,
+              paidCents: o.encomenda.totalCents,
+              balanceCents: 0,
+            };
+            next.cashConfirmationPending = false;
+          }
+        }
+        return next;
+      };
       setAllOrders((prev) => prev.map(patch));
       setGuestOrders((prev) => prev.map(patch));
     };
@@ -2519,7 +2633,15 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
     [guestOrders]
   );
   const pendingReviewOrders = useMemo(
-    () => finishedGuestOrders.filter((o) => o.status === 'Entregue' && o.reviewed !== true),
+    () =>
+      finishedGuestOrders.filter(
+        (o) =>
+          o.status === 'Entregue' &&
+          o.reviewed !== true &&
+          // Encomenda/mini não entra no lembrete de avaliação de sabor.
+          o.kind !== 'encomenda' &&
+          !o.items.some((i) => i.product.id.startsWith('mini-'))
+      ),
     [finishedGuestOrders]
   );
 
@@ -2899,6 +3021,27 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
             </div>
           </div>
         </div>
+
+        {/* Encomenda para festa/evento: botão grande + card de serviço */}
+        <button
+          type="button"
+          onClick={() => setIsEncomendaOpen(true)}
+          className="w-full text-left rounded-3xl bg-gradient-to-r from-indigo-950 via-fuchsia-900 to-rose-600 text-white p-4 sm:p-5 lg:p-7 shadow-lg shadow-fuchsia-200 dark:shadow-none hover:shadow-xl active:scale-[0.99] transition-all"
+        >
+          <span className="inline-block bg-white/15 text-[10px] font-bold uppercase tracking-wide px-2.5 py-0.5 rounded-full">
+            🎉 Serviços / Encomendas
+          </span>
+          <span className="block font-extrabold text-lg sm:text-2xl lg:text-3xl leading-tight mt-2">
+            Quero Encomendar para Festa ou Evento
+          </span>
+          <span className="block text-xs sm:text-sm text-white/85 mt-1 leading-snug">
+            Mini dindins (~5 cm) a partir de R$ 2,00. Confirme com 50% agora e o restante na
+            entrega.
+          </span>
+          <span className="inline-flex items-center gap-1.5 bg-white text-fuchsia-700 font-extrabold text-sm px-5 py-2.5 rounded-full mt-3 shadow">
+            Montar minha encomenda <ChevronRight className="w-4 h-4" />
+          </span>
+        </button>
 
         {renderPushBanner()}
 
@@ -4151,6 +4294,25 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
                   </span>
                 </div>
 
+                {order.kind === 'encomenda' && order.encomenda && (
+                  <div className="rounded-2xl bg-fuchsia-50 border border-fuchsia-200 p-3.5 text-xs text-fuchsia-900 space-y-1">
+                    <p className="font-extrabold text-sm">🎉 Encomenda para festa/evento</p>
+                    <p>
+                      {order.encomenda.totalUnits} mini dindins · festa em{' '}
+                      {order.encomenda.eventDate.split('-').reverse().join('/')}
+                      {order.encomenda.eventTime ? ` às ${order.encomenda.eventTime}` : ''} ·{' '}
+                      {order.encomenda.fulfillment === 'flash' ? 'entrega flash' : 'retirada no local'}
+                    </p>
+                    <p>
+                      {order.encomenda.payPlan === 'half'
+                        ? `Sinal de 50%: R$ ${(order.encomenda.dueNowCents / 100).toFixed(2).replace('.', ',')} · restante na entrega: R$ ${(order.encomenda.balanceCents / 100).toFixed(2).replace('.', ',')}`
+                        : 'Pagamento integral'}
+                      {order.encomenda.tagText ? ` · Tagzinha: ${order.encomenda.tagText}` : ''}
+                    </p>
+                    <p className="text-fuchsia-700">Ao chegar, mantenha congelado na caixa. 🧊</p>
+                  </div>
+                )}
+
                 {/* Aviso de Pagamento Pendente + Timer + Reabrir Checkout + Cancelar */}
                 {isWaitingPayment && (
                   <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3.5 space-y-3">
@@ -4589,9 +4751,27 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
     )
   }
 
-    {/* Modal de detalhes do produto */ }
-  {
-    selectedProduct && (() => {
+    {/* Página de encomenda para festa/evento */}
+    {isEncomendaOpen && (
+      <Suspense fallback={null}>
+        <EncomendaPage
+          initialName={profile.name}
+          initialWhatsapp={profile.whatsapp}
+          initialCep={profile.cep}
+          initialNumber={profile.number}
+          initialStreet={profile.street}
+          initialNeighborhood={profile.neighborhood}
+          initialCity={profile.city}
+          storeOpen={storeSettings.open}
+          closedMessage={storeSettings.closedMessage}
+          onClose={() => setIsEncomendaOpen(false)}
+          onSubmit={handleSubmitEncomenda}
+        />
+      </Suspense>
+    )}
+
+    {/* Modal de detalhes do produto */}
+    {selectedProduct && (() => {
       const modalQty = getProductQty(selectedProduct.id);
       const modalStock = stockOf(selectedProduct.id);
       const modalSoldOut = modalStock <= 0 || !selectedProduct.available;

@@ -9,6 +9,7 @@ import {
   verifyAdmin,
 } from './_lib.js';
 import { processOrder } from './_notify.js';
+import { placeEncomenda } from './_encomenda.js';
 import { consumeAlertQuota, sendAdminNewOrderPush, sendLowStockPush } from './_push.js';
 import { getVerifiedGuestId, newGuestId, sessionCookieHeader } from './_session.js';
 import { calculateShippingOnServer, validateScheduledWindow } from './_shipping.js';
@@ -67,10 +68,24 @@ function publicOrder(order) {
 }
 
 async function createCheckoutLink(order, origin) {
-  const totalCents = Math.round(Number(order.total || 0) * 100);
+  // Encomenda: cobra o devido agora (50% sinal ou 100%), não o total.
+  const totalCents =
+    order.kind === 'encomenda' && Number(order.encomenda?.dueNowCents) > 0
+      ? Number(order.encomenda.dueNowCents)
+      : Math.round(Number(order.total || 0) * 100);
   if (!(totalCents >= 100)) throw new Error('total_invalido');
   let items;
-  if (Number(order.discount) > 0) {
+  if (order.kind === 'encomenda') {
+    const half = order.encomenda?.payPlan === 'half';
+    items = [
+      {
+        name: `Encomenda festa ${order.id}${half ? ' (sinal 50%)' : ''}`.slice(0, 80),
+        description: `${order.encomenda?.totalUnits || ''} mini dindins para ${String(order.encomenda?.eventDate || '').split('-').reverse().join('/')}`.slice(0, 120),
+        price: totalCents,
+        quantity: 1,
+      },
+    ];
+  } else if (Number(order.discount) > 0) {
     const summary = (order.items || [])
       .map((i) => `${i.quantity}x ${i.product?.name || 'Dindin'}`)
       .join(', ')
@@ -173,9 +188,70 @@ const rateLimited = (res) =>
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Método não permitido.' });
   try {
-    const db = getDb();
     const rawBody = readBody(req);
     const ip = clientIp(req);
+    // Cálculo de frete oficial no servidor (Google Maps TWO_WHEELER/DRIVE + trânsito + cache)
+    if (rawBody?.action === 'calculate-shipping') {
+      // Rate limit é best-effort aqui: se o banco não abrir (ex.: preview
+      // sem credencial de produção), o cálculo segue sem ele em vez de
+      // cair no erro genérico de registrar pedido.
+      try {
+        const rl = await checkRateLimit(getDb(), `calculate-shipping:ip:${ip}`, { limit: 60, windowMs: HOUR_MS });
+        if (!rl.ok) return rateLimited(res);
+      } catch { /* segue sem rate limit */ }
+      const deliveryMode = rawBody.deliveryMode === 'scheduled' ? 'scheduled' : 'flash';
+      let ship;
+      try {
+        ship = await calculateShippingOnServer({
+        cep: rawBody.cep,
+        number: rawBody.number,
+        deliveryMode,
+        street: rawBody.street,
+        neighborhood: rawBody.neighborhood,
+        city: rawBody.city,
+      });
+      } catch (err) {
+        console.error('place-order calculate-shipping', err);
+        return res.status(503).json({
+          error: 'Não foi possível calcular o frete agora. Tente novamente em instantes.',
+          code: 'shipping_unavailable',
+        });
+      }
+      if (!ship?.ok) {
+        const status =
+          ship?.error === 'cep_not_found' ||
+          ship?.error === 'invalid_cep' ||
+          ship?.error === 'missing_number' ||
+          ship?.error === 'missing_street' ||
+          ship?.error === 'out_of_area'
+            ? 400
+            : 503;
+        return res.status(status).json({
+          error: ship?.message || 'Não foi possível calcular o frete agora.',
+          code: ship?.error || 'shipping_error',
+        });
+      }
+      return res.status(200).json({
+        ok: true,
+        cep: ship.cep,
+        street: ship.street,
+        neighborhood: ship.neighborhood,
+        city: ship.city,
+        distanceKm: ship.distanceKm,
+        fee: ship.fee,
+        normalFee: ship.normalFee,
+        flashFee: ship.flashFee,
+        flashEstimateMin: ship.flashEstimateMin,
+        flashEstimateMax: ship.flashEstimateMax,
+        durationMin: ship.durationMin,
+        trafficRatio: ship.trafficRatio,
+        isPeakTraffic: ship.isPeakTraffic,
+        travelModeUsed: ship.travelModeUsed,
+        mapsUrl: ship.mapsUrl,
+      });
+    }
+
+    const db = getDb();
     // Identidade só pelo cookie assinado; guestId do corpo nunca é prova.
     const verifiedGuestId = getVerifiedGuestId(req);
 
@@ -293,51 +369,156 @@ export default async function handler(req, res) {
       }
     }
 
-    // Cálculo de frete oficial no servidor (Google Maps TWO_WHEELER/DRIVE + trânsito + cache)
-    if (rawBody?.action === 'calculate-shipping') {
-      const rl = await checkRateLimit(db, `calculate-shipping:ip:${ip}`, { limit: 60, windowMs: HOUR_MS });
-      if (!rl.ok) return rateLimited(res);
-      const deliveryMode = rawBody.deliveryMode === 'scheduled' ? 'scheduled' : 'flash';
-      const ship = await calculateShippingOnServer({
-        cep: rawBody.cep,
-        number: rawBody.number,
-        deliveryMode,
-        street: rawBody.street,
-        neighborhood: rawBody.neighborhood,
-        city: rawBody.city,
-      });
-      if (!ship?.ok) {
-        const status =
-          ship?.error === 'cep_not_found' ||
-          ship?.error === 'invalid_cep' ||
-          ship?.error === 'missing_number' ||
-          ship?.error === 'missing_street' ||
-          ship?.error === 'out_of_area'
-            ? 400
-            : 503;
-        return res.status(status).json({
-          error: ship?.message || 'Não foi possível calcular o frete agora.',
-          code: ship?.error || 'shipping_error',
+    // ---- Encomenda para festa/evento (mini/baby, sem baixa de estoque) ----
+    if (rawBody?.action === 'place-encomenda') {
+      const whatsappEnc = validateWhatsapp(rawBody?.customer?.whatsapp);
+      if (!whatsappEnc.ok) return res.status(400).json({ error: whatsappEnc.error, code: 'invalid' });
+      const attemptLimitsEnc = [[`place-encomenda:ip:${ip}`, 10]];
+      for (const [key, limit] of attemptLimitsEnc) {
+        const rl = await checkRateLimit(db, key, { limit, windowMs: HOUR_MS, failClosed: true });
+        if (!rl.ok) return rateLimited(res);
+      }
+      const guestIdEnc = verifiedGuestId || newGuestId();
+      if (!verifiedGuestId) {
+        const cookie = sessionCookieHeader(req, guestIdEnc);
+        if (cookie) res.setHeader('Set-Cookie', cookie);
+      }
+      // Entrega da encomenda é só flash, com o mesmo cálculo do dindin
+      // normal: o servidor recalcula o frete pelo CEP/número (nunca o valor
+      // declarado pelo cliente) e o endereço gravado é o resolvido aqui.
+      let encShipping = null;
+      const encFulfillment = rawBody?.encomenda?.fulfillment;
+      if (encFulfillment === 'flash' || encFulfillment === 'delivery') {
+        const enc = rawBody.encomenda || {};
+        if (!String(enc.cep || '').replace(/\D/g, '') || !String(enc.number || '').trim()) {
+          return res.status(400).json({
+            error: 'Preencha CEP e número para calcular a entrega flash da encomenda.',
+            code: 'invalid',
+          });
+        }
+        const ship = await calculateShippingOnServer({
+          cep: enc.cep,
+          number: enc.number,
+          deliveryMode: 'flash',
+          street: enc.street,
+          neighborhood: enc.neighborhood,
+          city: enc.city,
+        });
+        if (!ship?.ok) {
+          return res.status(400).json({
+            error:
+              ship?.message ||
+              'Não foi possível conferir o frete desse endereço. Recalcule e tente novamente.',
+            code: ship?.error || 'shipping_error',
+          });
+        }
+        encShipping = {
+          feeCents: Math.round(Number(ship.fee) * 100),
+          distanceKm: ship.distanceKm,
+          cep: ship.cep,
+          street: ship.street,
+          neighborhood: ship.neighborhood,
+          city: ship.city,
+          flashEstimateMin: ship.flashEstimateMin,
+          flashEstimateMax: ship.flashEstimateMax,
+          trafficRatio: ship.trafficRatio,
+        };
+      }
+      let encOrder;
+      try {
+        encOrder = await placeEncomenda(db, rawBody, {
+          guestId: guestIdEnc,
+          shipping: encShipping,
+        });
+      } catch (err) {
+        if (err instanceof OrderError) {
+          const status = err.code === 'id_conflict' ? 409 : 400;
+          return res.status(status).json({ error: err.message, code: err.code });
+        }
+        throw err;
+      }
+      const encReplay = Boolean(encOrder.idempotentReplay);
+      if (encReplay && encOrder.checkoutUrl) {
+        return res.status(200).json({ order: publicOrder(encOrder) });
+      }
+      const originEnc = (
+        process.env.SITE_URL || `https://${req.headers['x-forwarded-host'] || req.headers.host}`
+      ).replace(/\/$/, '');
+      let encUrl;
+      try {
+        if (!HANDLE) {
+          const noHandle = new Error('sem_handle');
+          noHandle.definitive = true;
+          throw noHandle;
+        }
+        encUrl = await createCheckoutLink(encOrder, originEnc);
+      } catch (err) {
+        console.error('link de pagamento encomenda', err instanceof Error ? err.message : err);
+        if (shouldCancelAfterLinkFailure({ isReplay: encReplay, order: encOrder, error: err })) {
+          await releaseOrder(db, encOrder.id, 'link_failed').catch((e) =>
+            console.error('cancelar encomenda sem link', e)
+          );
+          return res.status(502).json({
+            error: 'Não foi possível gerar o pagamento. Tente novamente.',
+            code: 'payment_link',
+          });
+        }
+        return res.status(502).json({
+          error: 'Não foi possível gerar o pagamento agora. Tente de novo com a mesma encomenda; se já pagou, confira em Meus Pedidos.',
+          code: 'payment_link_retry',
+          order: publicOrder(encOrder),
         });
       }
-      return res.status(200).json({
-        ok: true,
-        cep: ship.cep,
-        street: ship.street,
-        neighborhood: ship.neighborhood,
-        city: ship.city,
-        distanceKm: ship.distanceKm,
-        fee: ship.fee,
-        normalFee: ship.normalFee,
-        flashFee: ship.flashFee,
-        flashEstimateMin: ship.flashEstimateMin,
-        flashEstimateMax: ship.flashEstimateMax,
-        durationMin: ship.durationMin,
-        trafficRatio: ship.trafficRatio,
-        isPeakTraffic: ship.isPeakTraffic,
-        travelModeUsed: ship.travelModeUsed,
-        mapsUrl: ship.mapsUrl,
-      });
+      encOrder = { ...encOrder, checkoutUrl: encUrl, checkoutLinkState: 'created' };
+      await db
+        .collection('orders')
+        .doc(encOrder.id)
+        .update({ checkoutUrl: encUrl, checkoutLinkState: 'created', checkoutLinkUpdatedAt: Date.now() })
+        .catch((err) => console.error('place-encomenda salvar checkoutUrl', err?.message || err));
+      if (!encReplay) {
+        // Mesmo caminho do pedido normal: claim por canal + cota global de
+        // alertas para o e-mail (canal 'order'); o push consome a cota
+        // dentro de sendAdminNewOrderPush. Sem cota, libera o claim.
+        const depsEnc = makeDeps();
+        const claimedEnc = [];
+        if (await depsEnc.claim(encOrder.id, 'created_email').catch(() => false)) claimedEnc.push('created_email');
+        if (await depsEnc.claim(encOrder.id, 'created_admin_push').catch(() => false)) claimedEnc.push('created_admin_push');
+        if (claimedEnc.length > 0) {
+          const emailWithinQuota = claimedEnc.includes('created_email')
+            ? await consumeAlertQuota('order').catch(() => false)
+            : true;
+          if (!emailWithinQuota) {
+            await depsEnc.release(encOrder.id, 'created_email').catch(() => {});
+            console.error('place-encomenda aviso criado sem cota global de alertas');
+          }
+          await Promise.all([
+            claimedEnc.includes('created_email') && emailWithinQuota
+              ? depsEnc
+                  .sendEmail(encOrder)
+                  .then(async (mailRes) => {
+                    if (!mailRes?.ok) await depsEnc.release(encOrder.id, 'created_email').catch(() => {});
+                  })
+                  .catch(async (err) => {
+                    console.error('place-encomenda email erro:', err);
+                    await depsEnc.release(encOrder.id, 'created_email').catch(() => {});
+                  })
+              : Promise.resolve(),
+            claimedEnc.includes('created_admin_push')
+              ? sendAdminNewOrderPush(encOrder, { event: 'created' })
+                  .then(async (pushRes) => {
+                    if (!pushRes?.ok) {
+                      await depsEnc.release(encOrder.id, 'created_admin_push').catch(() => {});
+                    }
+                  })
+                  .catch(async (err) => {
+                    console.error('place-encomenda push erro:', err);
+                    await depsEnc.release(encOrder.id, 'created_admin_push').catch(() => {});
+                  })
+              : Promise.resolve(),
+          ]);
+        }
+      }
+      return res.status(200).json({ order: publicOrder(encOrder) });
     }
 
     // ---- Criação de pedido ----

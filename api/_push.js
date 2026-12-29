@@ -226,6 +226,16 @@ export function adminModerationPushUrl(kind, itemId) {
 export function productPushUrl(productId) {
   return productId ? `/?produto=${encodeURIComponent(productId)}` : '/';
 }
+// Encomenda de festa (kind ou itens mini-*) não entra no lembrete de
+// avaliação de sabor.
+export function isEncomendaOrder(order) {
+  return (
+    order?.kind === 'encomenda' ||
+    (Array.isArray(order?.items) &&
+      order.items.some((i) => String(i?.product?.id || '').startsWith('mini-')))
+  );
+}
+
 export function reviewReminderPushUrl(orderId) {
   return orderId
     ? `/?reviews=1&orderId=${encodeURIComponent(orderId)}`
@@ -292,8 +302,9 @@ export async function sendOrderStatusPush(orderId, status) {
     tag: `order-${orderId}`,
   });
 
-  // Marca entrega para liberar e iniciar lembretes aleatórios e insistentes de avaliação
-  if (status === 'Entregue' && order.reviewed !== true) {
+  // Marca entrega para liberar e iniciar lembretes aleatórios e insistentes
+  // de avaliação (encomenda/mini fica fora).
+  if (status === 'Entregue' && order.reviewed !== true && !isEncomendaOrder(order)) {
     const now = Date.now();
     await db
       .collection('orders')
@@ -344,9 +355,10 @@ export async function sendAdminPush({
   return { ok: true, sent };
 }
 
-export async function sendAdminNewOrderPush(order, { event = 'created' } = {}) {
-  if (!order?.id) return { ok: false, reason: 'pedido_invalido' };
-
+// Texto do push de pedido novo ao admin (puro/testável). Encomenda nunca
+// é anunciada como "pago integral" nem com o total como pago enquanto o
+// pagamento/sinal não foi confirmado: aguardando mostra o devido agora.
+export function buildAdminNewOrderPush(order, { event = 'created' } = {}) {
   const customerName = order.customer?.name || 'Cliente';
   const totalLabel = money(order.total);
   const payLabel =
@@ -355,6 +367,37 @@ export async function sendAdminNewOrderPush(order, { event = 'created' } = {}) {
       : order.paymentMethod === 'pix'
         ? 'Pix'
         : 'Cartão';
+
+  const isEncomenda = order.kind === 'encomenda';
+  if (isEncomenda) {
+    const enc = order.encomenda || {};
+    const half = enc.payPlan === 'half';
+    const totalCents =
+      Math.round(Number(enc.totalCents) || 0) || Math.round(Number(order.total || 0) * 100);
+    const dueNowCents =
+      Math.round(Number(enc.dueNowCents) || 0) || (half ? Math.round(totalCents / 2) : totalCents);
+    const paidCents = Math.max(0, Math.round(Number(enc.paidCents) || 0));
+    const balanceCents = Math.max(0, totalCents - Math.max(paidCents, dueNowCents));
+    const confirmed =
+      event === 'paid' || order.paidVerified === true || (dueNowCents > 0 && paidCents >= dueNowCents);
+    const festa = `Encomenda festa ${(enc.eventDate || '').split('-').reverse().join('/')} · ${enc.totalUnits || ''} minis`;
+    if (confirmed) {
+      const paidLabel = half
+        ? `sinal de 50% pago (${money(dueNowCents / 100)}) · restante ${money(balanceCents / 100)} na entrega`
+        : `pago integral (${money(totalCents / 100)})`;
+      return {
+        title: `🎉 Encomenda paga! ${order.id}`,
+        body: `${customerName} — total ${totalLabel} (${payLabel} · ${festa} · ${paidLabel}).`,
+      };
+    }
+    const dueLabel = half
+      ? `sinal de 50% de ${money(dueNowCents / 100)}`
+      : `pagamento integral de ${money(dueNowCents / 100)}`;
+    return {
+      title: `🎉 Nova Encomenda (Aguardando Pagamento) ${order.id}`,
+      body: `${customerName} — total ${totalLabel} · aguardando ${dueLabel} (${payLabel} · ${festa}).`,
+    };
+  }
 
   const modeTag =
     order.deliveryMode === 'pickup'
@@ -374,7 +417,12 @@ export async function sendAdminNewOrderPush(order, { event = 'created' } = {}) {
   } else {
     title = `Novo Pedido Recebido! ${order.id}`;
   }
+  return { title, body };
+}
 
+export async function sendAdminNewOrderPush(order, { event = 'created' } = {}) {
+  if (!order?.id) return { ok: false, reason: 'pedido_invalido' };
+  const { title, body } = buildAdminNewOrderPush(order, { event });
   return sendAdminPush({
     title,
     body,
@@ -901,7 +949,7 @@ export async function sendReviewReminderPushes({ force = false } = {}) {
     const order = docSnap.data() || {};
     const orderId = order.id || docSnap.id;
     const guestId = order.customer?.guestId;
-    if (!guestId || order.reviewed === true) continue;
+    if (!guestId || order.reviewed === true || isEncomendaOrder(order)) continue;
     if (Number(order.reviewReminderCount || 0) >= REVIEW_MAX_ATTEMPTS) continue;
 
     const baseDeliveredAt = Number(order.deliveredAt || order.createdAtTimestamp || 0);
@@ -954,7 +1002,7 @@ export async function sendReviewReminderPushes({ force = false } = {}) {
         const snap = await tx.get(target.ref);
         if (!snap.exists) return false;
         const data = snap.data() || {};
-        if (data.reviewed === true) return false;
+        if (data.reviewed === true || isEncomendaOrder(data)) return false;
         if (Number(data.reviewReminderCount || 0) >= REVIEW_MAX_ATTEMPTS) return false;
         const nextAt = Number(
           data.reviewReminderNextAt ||

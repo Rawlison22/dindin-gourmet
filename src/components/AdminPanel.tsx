@@ -1323,7 +1323,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   {order.refundPending ? ': reembolso pendente' : ': pagamento/estoque divergente'}
                   {order.attentionReason ? ` (${order.attentionReason})` : ''} · Status:{' '}
                   {order.status} · {isPaidOrder(order) ? 'pago' : 'pagamento não confirmado'} · R${' '}
-                  {order.total.toFixed(2).replace('.', ',')}
+                  {(
+                    (Number(order.attentionAmountCents) > 0
+                      ? Number(order.attentionAmountCents)
+                      : Number(order.refundPendingAmountCents) > 0
+                        ? Number(order.refundPendingAmountCents)
+                        : order.kind === 'encomenda' &&
+                            Number(order.encomenda?.paidCents) > 0
+                          ? Number(order.encomenda?.paidCents)
+                          : Math.round(order.total * 100)) / 100
+                  )
+                    .toFixed(2)
+                    .replace('.', ',')}
                 </p>
                 <p className="font-semibold">
                   Confira o pagamento no InfinitePay e fale com o cliente antes de entregar ou
@@ -1382,7 +1393,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               {order.customer.neighborhood}) — <strong>{order.customer.distanceKm} km</strong>
             </p>
             <p className="text-xs text-slate-600 mt-1 flex flex-wrap items-center gap-1.5">
-              {order.deliveryMode === 'pickup' || order.customer.number === 'Retirada' ? (
+              {order.kind === 'encomenda' && order.encomenda ? (
+                <span className="bg-fuchsia-600 text-white font-extrabold px-2.5 py-0.5 rounded-full text-[11px]">
+                  🎉 ENCOMENDA FESTA · {order.encomenda.totalUnits} minis ·{' '}
+                  {order.encomenda.eventDate.split('-').reverse().join('/')}
+                  {order.encomenda.eventTime ? ` às ${order.encomenda.eventTime}` : ''}
+                </span>
+              ) : order.deliveryMode === 'pickup' || order.customer.number === 'Retirada' ? (
                 <span className="bg-slate-100 text-slate-700 font-bold px-2 py-0.5 rounded-full text-[11px]">
                   🏪 Retirada no local
                 </span>
@@ -1425,6 +1442,61 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </button>
                 </p>
               )}
+            {order.kind === 'encomenda' && order.encomenda && (
+              <div className="text-xs text-fuchsia-900 bg-fuchsia-50 border border-fuchsia-200 rounded-2xl p-2.5 mt-2 space-y-1">
+                <p>
+                  <strong>
+                    {order.encomenda.payPlan === 'half'
+                      ? `Sinal 50%: R$ ${(order.encomenda.dueNowCents / 100).toFixed(2).replace('.', ',')} · Saldo na entrega: R$ ${(order.encomenda.balanceCents / 100).toFixed(2).replace('.', ',')}`
+                      : 'Pagamento integral'}
+                  </strong>
+                  {' · '}
+                  {Number(order.encomenda.paidCents) > 0 || order.paidVerified
+                    ? 'pago/confirmado'
+                    : 'aguardando pagamento/confirmação'}
+                </p>
+                <p>
+                  {order.encomenda.fulfillment === 'flash'
+                    ? `Entrega Flash: ${order.encomenda.address || order.customer.street}${
+                        order.encomenda.deliveryFeeCents
+                          ? ` · frete R$ ${(order.encomenda.deliveryFeeCents / 100).toFixed(2).replace('.', ',')}`
+                          : ''
+                      }`
+                    : 'Retirada no local'}
+                </p>
+                <p>
+                  {order.encomenda.boxOption === 'buy'
+                    ? `Caixas personalizadas compradas: ${(order.encomenda.boxes || [])
+                        .map((b) => `${b.quantity}x ${b.name}${b.unitPriceCents != null ? ` (R$ ${(b.unitPriceCents / 100).toFixed(2).replace('.', ',')} cada, personalização inclusa)` : ''}`)
+                        .join(', ')}${
+                        order.encomenda.boxesPricePending ? ' · valor das caixas a confirmar' : ''
+                      }${order.encomenda.tagText ? ` · Tag: ${order.encomenda.tagText}` : ''}`
+                    : `Não fica com as caixas — ${
+                        order.encomenda.boxReturnNotice ||
+                        'devolução obrigatória no mesmo estado em que foram entregues.'
+                      }`}
+                </p>
+                {order.encomenda.referenceImage && (
+                  <div>
+                    <p className="font-bold">📷 Foto de referência da personalização:</p>
+                    <img
+                      src={order.encomenda.referenceImage}
+                      alt="Foto de referência enviada pelo cliente para a personalização das caixas"
+                      className="mt-1 max-h-56 w-auto rounded-2xl border border-fuchsia-200"
+                    />
+                    <a
+                      href={order.encomenda.referenceImage}
+                      download={`foto-referencia-${order.id}.jpg`}
+                      className="inline-block mt-1 font-bold underline text-fuchsia-700"
+                    >
+                      Baixar a foto de referência
+                    </a>
+                  </div>
+                )}
+                {order.encomenda.notes && <p>Obs.: {order.encomenda.notes}</p>}
+                <p className="text-fuchsia-700">Sem baixa de estoque · manter congelado na caixa ao entregar.</p>
+              </div>
+            )}
             <p className="text-xs text-slate-500 mt-1">
               Pagamento: <strong>{paymentLabel(order.paymentMethod)}</strong>
               {order.changeFor ? ` (Troco p/ ${order.changeFor})` : ''}

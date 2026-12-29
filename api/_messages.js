@@ -73,19 +73,51 @@ export function buildAlert(order) {
     order.flashEstimateMax !== undefined
       ? ` · Base estimada moto: ${money(order.flashEstimateMin)}–${money(order.flashEstimateMax)}${order.trafficRatio && order.trafficRatio > 1.12 ? ` (trânsito +${Math.round((order.trafficRatio - 1) * 100)}%)` : ''}`
       : '';
-  const modeLine =
-    deliveryMode === 'pickup'
+  const isEncomenda = order.kind === 'encomenda';
+  const enc = order.encomenda || {};
+  const encLines = isEncomenda
+    ? [
+        `🎉 ENCOMENDA PARA FESTA/EVENTO — ${enc.totalUnits || ''} mini dindins (~5 cm)`,
+        `Data do evento: ${(enc.eventDate || '').split('-').reverse().join('/')}${enc.eventTime ? ` às ${enc.eventTime}` : ''}`,
+        enc.boxOption === 'buy'
+          ? `Caixas personalizadas compradas: ${(enc.boxes || [])
+              .map((b) => `${b.quantity}x ${b.name}`)
+              .join(', ')}${enc.boxesPricePending ? ' (valor das caixas a confirmar)' : ''}`
+          : `Caixas: cliente não fica com elas — ${
+              enc.boxReturnNotice ||
+              'devolução obrigatória no mesmo estado em que foram entregues.'
+            }`,
+        enc.boxOption === 'buy'
+          ? enc.tagText
+            ? `Tag personalizada: ${enc.tagText}`
+            : 'Tag personalizada: sem texto informado'
+          : '',
+        enc.boxOption === 'buy' && enc.referenceImage
+          ? 'Foto de referência da personalização: enviada pelo cliente (ver no painel, na encomenda)'
+          : '',
+        enc.fulfillment === 'flash'
+          ? `Entrega Flash: ${enc.address || ''}${enc.complement ? ` (${enc.complement})` : ''} · frete ${money((enc.deliveryFeeCents || 0) / 100)}`
+          : 'Retirada no local',
+        enc.notes ? `Observações: ${enc.notes}` : '',
+        `Plano: ${enc.payPlan === 'half' ? `sinal de 50% (${money((enc.dueNowCents || 0) / 100)}) e restante de ${money((enc.balanceCents || 0) / 100)} na entrega` : 'pagamento integral'}`,
+        'Manter congelado na caixa ao chegar.',
+      ].filter(Boolean)
+    : [];
+  const modeLine = isEncomenda
+    ? 'Modalidade: Encomenda para festa/evento (sem baixa de estoque)'
+    : deliveryMode === 'pickup'
       ? 'Modalidade: Retirada no local'
       : deliveryMode === 'scheduled'
         ? `Modalidade: Entrega Agendada (Noite) — ${schedDate} às ${schedTime}`
         : `Modalidade: Entrega Flash (Moto terceiro · Uber/99 agora${flashEstimateNote})`;
 
   const text = [
-    `NOVO PEDIDO ${order.id}`,
+    isEncomenda ? `🎉 NOVA ENCOMENDA ${order.id}` : `NOVO PEDIDO ${order.id}`,
     late,
     `Cliente: ${c.name || '-'}`,
     `WhatsApp: ${c.whatsapp || '-'}${phone ? `  ->  https://wa.me/${phone}` : ''}`,
     modeLine,
+    ...encLines,
     '',
     'Itens:',
     items,
@@ -97,13 +129,14 @@ export function buildAlert(order) {
       : []),
     `Total: ${money(order.total)}`,
     `Pagamento: ${pay}`,
-    site ? `\nPainel: ${site}/#admin` : '',
+    site ? `\nPainel: ${site}/admin?adminOrder=${order.id}` : '',
   ]
     .filter((l) => l !== undefined)
     .join('\n');
 
-  const prefix =
-    order.paymentMethod !== 'cash' && !isPaidOnline
+  const prefix = isEncomenda
+    ? `🎉 Encomenda festa ${order.id}`
+    : order.paymentMethod !== 'cash' && !isPaidOnline
       ? `Pedido aguardando pagamento ${order.id}`
       : `Novo pedido ${order.id}`;
   const subject = `${prefix} - ${money(order.total)}${
