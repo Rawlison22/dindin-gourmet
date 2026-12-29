@@ -65,6 +65,9 @@ export interface EncomendaInput {
   boxOption: BoxOption;
   boxQuantities?: Partial<Record<BoxSizeId, number>>;
   tagText?: string;
+  // Foto de referência da personalização (data URL JPEG comprimida no
+  // aparelho); opcional e só com caixas personalizadas compradas.
+  referenceImage?: string;
   fulfillment: 'flash' | 'pickup';
   cep?: string;
   number?: string;
@@ -147,6 +150,8 @@ export function buildEncomendaPayload(input: EncomendaInput) {
         : [],
       // Tag personalizada só com compra das caixas personalizadas.
       tagText: buy ? (input.tagText || '').trim().slice(0, 80) : '',
+      // Foto de referência só com compra das caixas personalizadas.
+      referenceImage: buy ? (input.referenceImage || '').trim() : '',
       fulfillment: input.fulfillment,
       cep: input.fulfillment === 'flash' ? (input.cep || '').replace(/\D/g, '') : '',
       number: input.fulfillment === 'flash' ? (input.number || '').trim().slice(0, 20) : '',

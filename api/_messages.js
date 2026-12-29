@@ -92,6 +92,9 @@ export function buildAlert(order) {
             ? `Tag personalizada: ${enc.tagText}`
             : 'Tag personalizada: sem texto informado'
           : '',
+        enc.boxOption === 'buy' && enc.referenceImage
+          ? 'Foto de referência da personalização: enviada pelo cliente (ver no painel, na encomenda)'
+          : '',
         enc.fulfillment === 'flash'
           ? `Entrega Flash: ${enc.address || ''}${enc.complement ? ` (${enc.complement})` : ''} · frete ${money((enc.deliveryFeeCents || 0) / 100)}`
           : 'Retirada no local',

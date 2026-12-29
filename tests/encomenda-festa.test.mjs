@@ -678,3 +678,88 @@ test('front da encomenda: 50%, cotação, validação, Enter, safe-area e retry'
   );
   assert.match(encBlock, /consumeAlertQuota\('order'\)/);
 });
+
+// ---------- Foto de referência da personalização (2026-12-29) ----------
+
+// JPEG mínimo válido (assinatura FF D8 FF) em data URL, como o front envia
+// depois de comprimir no aparelho.
+const REF_JPEG =
+  'data:image/jpeg;base64,' + Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]).toString('base64');
+
+test('foto de referência: opcional, só com caixas personalizadas, chega no admin', async () => {
+  const db = baseDb();
+  const order = await placeEncomenda(
+    db,
+    {
+      ...realPayload({ referenceImage: REF_JPEG }),
+      orderId: 'PED-ENCOMENDA-FOTO1',
+      idempotencyKey: 'foto-chave-1',
+    },
+    { guestId: 'guest-teste-1', now: NOW, shipping: SHIPPING }
+  );
+  assert.equal(order.encomenda.referenceImage, REF_JPEG);
+  // Pix/sinal intactos com a foto junto
+  assert.equal(order.encomenda.dueNowCents, 7490);
+  const normalized = normalizeOrder(db.get(`orders/${order.id}`));
+  assert.equal(normalized.encomenda.referenceImage, REF_JPEG);
+  // Alerta avisa que há foto, sem embutir a imagem no e-mail
+  const alert = buildAlert(order);
+  assert.match(alert.text, /Foto de referência da personalização: enviada pelo cliente/);
+  assert.doesNotMatch(alert.text, /data:image/);
+  // Admin mostra a foto com download; tela oferece upload só na caixa comprada
+  const admin = readSource('src/components/AdminPanel.tsx');
+  assert.match(admin, /Foto de referência da personalização/);
+  assert.match(admin, /download=\{`foto-referencia-/);
+  const page = readSource('src/components/EncomendaPage.tsx');
+  assert.match(page, /Foto de referência da personalização \(opcional\)/);
+  assert.match(page, /base no tema das caixas/);
+  assert.match(page, /accept="image\/\*"/);
+  assert.match(page, /processReferencePhoto/);
+  // Sem foto também fecha (opcional) e devolução descarta a foto
+  const semFoto = priceEncomenda(realPayload(), { now: NOW, shipping: SHIPPING });
+  assert.equal(semFoto.referenceImage, '');
+  const devolucao = priceEncomenda(
+    realPayload({ boxOption: 'return', fulfillment: 'pickup', referenceImage: REF_JPEG }),
+    { now: NOW }
+  );
+  assert.equal(devolucao.referenceImage, '');
+  assert.equal(realPayload({ boxOption: 'return', referenceImage: REF_JPEG }).encomenda.referenceImage, '');
+});
+
+test('foto de referência inválida/grande é recusada com erro claro, sem gravar', async () => {
+  const db = baseDb();
+  // URL externa, HTML disfarçado e assinatura errada não entram
+  for (const bad of [
+    'https://exemplo.com/foto.jpg',
+    'data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==',
+    'data:image/jpeg;base64,' + Buffer.from('nao-e-jpeg!!').toString('base64'),
+    'data:image/jpeg;base64,' + 'A'.repeat(300_000),
+  ]) {
+    assert.throws(
+      () => priceEncomenda(realPayload({ referenceImage: bad }), { now: NOW, shipping: SHIPPING }),
+      /foto de referência/
+    );
+  }
+  await assert.rejects(
+    placeEncomenda(
+      db,
+      {
+        ...realPayload({ referenceImage: 'https://exemplo.com/foto.jpg' }),
+        orderId: 'PED-ENCOMENDA-FOTO2',
+        idempotencyKey: 'foto-chave-2',
+      },
+      { guestId: 'guest-teste-1', now: NOW, shipping: SHIPPING }
+    ),
+    /foto de referência/
+  );
+  assert.equal(db.get('orders/PED-ENCOMENDA-FOTO2'), undefined);
+  // normalize também descarta foto malformada vinda do banco
+  const normalized = normalizeOrder({
+    id: 'PED-X',
+    kind: 'encomenda',
+    customer: {},
+    items: [],
+    encomenda: { boxOption: 'buy', referenceImage: 'data:text/html;base64,AAAA', totalCents: 1, dueNowCents: 1, balanceCents: 0 },
+  });
+  assert.equal(normalized.encomenda.referenceImage, undefined);
+});

@@ -45,6 +45,9 @@ export const ENCOMENDA_MAX_FLAVORS = 4;
 // tamanhos). Linhas duplicadas do mesmo tamanho somam ANTES do teto.
 export const ENCOMENDA_MAX_BOXES_PER_SIZE = 200;
 export const ENCOMENDA_MAX_BOXES_TOTAL = ENCOMENDA_MAX_BOXES_PER_SIZE * BOX_SIZES.length;
+// Teto da foto de referência (data URL): ~195 KB de imagem, bem abaixo do
+// limite de 1 MB do documento da encomenda no Firestore.
+export const REFERENCE_IMAGE_MAX_CHARS = 260_000;
 
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
@@ -183,6 +186,33 @@ export function priceEncomenda(raw, { now = Date.now(), shipping = null } = {}) 
   }
   // Tag personalizada só com compra das caixas.
   const tagText = boxOption === 'buy' ? str(e.tagText, 80) : '';
+  // Foto de referência da personalização (opcional, só com caixas
+  // personalizadas): o cliente envia data URL comprimida no aparelho
+  // (Storage inativo; nenhum segredo envolvido). O servidor valida tipo,
+  // tamanho e assinatura real do arquivo — nada de URL externa nem HTML.
+  let referenceImage = '';
+  if (boxOption === 'buy' && typeof e.referenceImage === 'string' && e.referenceImage.trim()) {
+    const candidate = e.referenceImage.trim();
+    const match = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(candidate);
+    if (!match || candidate.length > REFERENCE_IMAGE_MAX_CHARS) {
+      throw new OrderError(
+        'A foto de referência está inválida ou grande demais. Envie uma foto JPG ou PNG menor, ou remova a foto para continuar.'
+      );
+    }
+    const bytes = Buffer.from(match[2].slice(0, 24), 'base64');
+    const signatureOk =
+      match[1] === 'jpeg'
+        ? bytes[0] === 0xff && bytes[1] === 0xd8
+        : match[1] === 'png'
+          ? bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
+          : bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP';
+    if (!signatureOk) {
+      throw new OrderError(
+        'A foto de referência está inválida. Envie uma foto JPG ou PNG, ou remova a foto para continuar.'
+      );
+    }
+    referenceImage = candidate;
+  }
 
   // Entrega só flash (mesma base do dindin normal) ou retirada.
   // 'delivery' é o formato antigo do payload: trata como flash.
@@ -272,6 +302,7 @@ export function priceEncomenda(raw, { now = Date.now(), shipping = null } = {}) 
     trafficRatio,
     complement,
     tagText,
+    referenceImage,
     boxOption,
     boxes,
     notes: str(e.notes, 300),
@@ -311,6 +342,9 @@ export async function placeEncomenda(db, raw, { guestId, now = Date.now(), shipp
         boxOption: priced.boxOption,
         boxes: priced.boxes.map((b) => [b.size.id, b.quantity]).sort(),
         tagText: priced.tagText,
+        referenceImageHash: priced.referenceImage
+          ? crypto.createHash('sha256').update(priced.referenceImage).digest('hex')
+          : '',
         cep: priced.cep,
         number: priced.number,
       })
@@ -438,6 +472,7 @@ export async function placeEncomenda(db, raw, { guestId, now = Date.now(), shipp
           quantity,
         })),
         tagText: priced.tagText,
+        ...(priced.referenceImage ? { referenceImage: priced.referenceImage } : {}),
         boxOption: priced.boxOption,
         boxes: priced.boxes.map(({ size, quantity }) => ({
           sizeId: size.id,

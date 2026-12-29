@@ -190,6 +190,12 @@ function normalizeEncomenda(raw: unknown) {
     totalUnits: Math.max(0, Math.floor(Number(raw.totalUnits) || 0)),
     flavors,
     ...(asString(raw.tagText) ? { tagText: asString(raw.tagText).slice(0, 80) } : {}),
+    // Foto de referência: só data URL de imagem pequena e bem-formada.
+    ...(raw.boxOption === 'buy' &&
+    /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(asString(raw.referenceImage)) &&
+    asString(raw.referenceImage).length <= 260_000
+      ? { referenceImage: asString(raw.referenceImage) }
+      : {}),
     boxOption: raw.boxOption === 'buy' ? ('buy' as const) : ('return' as const),
     boxes: (Array.isArray(raw.boxes) ? raw.boxes : [])
       .filter(isRecord)

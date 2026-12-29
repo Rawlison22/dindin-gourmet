@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, CreditCard, ExternalLink, Minus, PartyPopper, Plus, QrCode, Snowflake, Tag } from 'lucide-react';
+import { ArrowLeft, Camera, CreditCard, ExternalLink, Minus, PartyPopper, Plus, QrCode, Snowflake, Tag, X } from 'lucide-react';
 import {
   BOX_RETURN_NOTICE,
   BOX_SIZES,
@@ -26,6 +26,7 @@ import {
   reconcileAddressFieldErrors,
   type ShippingResult,
 } from '../services/shippingService';
+import { processReferencePhoto } from '../services/mediaService';
 
 interface Props {
   initialName: string;
@@ -105,6 +106,10 @@ export function EncomendaPage({
   const [boxOption, setBoxOption] = useState<BoxOption>('return');
   const [boxQuantities, setBoxQuantities] = useState<Partial<Record<BoxSizeId, number>>>({});
   const [tagText, setTagText] = useState('');
+  const [referenceImage, setReferenceImage] = useState('');
+  const [referenceName, setReferenceName] = useState('');
+  const [photoError, setPhotoError] = useState('');
+  const [photoProcessing, setPhotoProcessing] = useState(false);
   const [fulfillment, setFulfillment] = useState<'flash' | 'pickup'>('flash');
   const [cep, setCep] = useState(maskCep(initialCep));
   const [number, setNumber] = useState(initialNumber);
@@ -218,6 +223,32 @@ export function EncomendaPage({
       ...prev,
       [id]: Math.max(0, (prev[id] || 0) + delta),
     }));
+  };
+
+  const handleReferencePhoto = async (file: File | undefined) => {
+    setPhotoError('');
+    setError('');
+    if (!file) return;
+    setPhotoProcessing(true);
+    try {
+      const dataUrl = await processReferencePhoto(file);
+      setReferenceImage(dataUrl);
+      setReferenceName(file.name);
+    } catch (err) {
+      setReferenceImage('');
+      setReferenceName('');
+      setPhotoError(
+        err instanceof Error ? err.message : 'Não foi possível usar essa foto. Tente outra imagem.'
+      );
+    } finally {
+      setPhotoProcessing(false);
+    }
+  };
+
+  const removeReferencePhoto = () => {
+    setReferenceImage('');
+    setReferenceName('');
+    setPhotoError('');
   };
 
   // Editar o endereço descarta cotação em andamento (resposta velha não
@@ -367,6 +398,11 @@ export function EncomendaPage({
     if (boxOption === 'buy' && totals.boxCount === 0) {
       errors.boxes = 'Escolha o tamanho e a quantidade das caixas personalizadas.';
     }
+    if (boxOption === 'buy' && photoProcessing) {
+      errors.boxes = 'Aguarde a foto de referência terminar de carregar.';
+    } else if (boxOption === 'buy' && photoError) {
+      errors.boxes = photoError;
+    }
     if (fulfillment === 'flash') {
       if (cep.replace(/\D/g, '').length !== 8) errors.cep = 'Informe o CEP da entrega (8 números).';
       if (!number.trim()) errors.number = 'Informe o número do endereço.';
@@ -408,6 +444,7 @@ export function EncomendaPage({
         boxOption,
         boxQuantities,
         tagText: boxOption === 'buy' ? tagText : '',
+        referenceImage: boxOption === 'buy' ? referenceImage : '',
         fulfillment,
         cep,
         number,
@@ -700,6 +737,74 @@ export function EncomendaPage({
                     onChange={(e) => setTagText(e.target.value)}
                     placeholder="Ex.: Aniversário da Maria — 5 anos"
                   />
+                </div>
+                <div>
+                  <span className={labelCls}>
+                    <span className="inline-flex items-center gap-1"><Camera className="w-3.5 h-3.5" /> Foto de referência da personalização (opcional)</span>
+                  </span>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mb-2">
+                    Adicione uma foto para usarmos como base no tema das caixas ou para mostrar como
+                    você quer a personalização. A foto vai junto com a encomenda para a loja ver.
+                  </p>
+                  {referenceImage ? (
+                    <div className="flex items-start gap-3">
+                      <img
+                        src={referenceImage}
+                        alt="Foto de referência escolhida para a personalização"
+                        className="w-24 h-24 object-cover rounded-2xl border border-fuchsia-200 dark:border-fuchsia-700"
+                      />
+                      <div className="space-y-2">
+                        <p className="text-xs font-semibold text-slate-600 dark:text-slate-300 break-all">
+                          {referenceName || 'Foto escolhida'} ✓
+                        </p>
+                        <label className="inline-flex items-center gap-1 text-xs font-bold text-fuchsia-700 dark:text-fuchsia-300 underline cursor-pointer">
+                          Trocar a foto
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={(e) => {
+                              void handleReferencePhoto(e.target.files?.[0]);
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          onClick={removeReferencePhoto}
+                          className="flex items-center gap-1 text-xs font-bold text-rose-600 dark:text-rose-300 active:scale-95"
+                        >
+                          <X className="w-3.5 h-3.5" /> Remover a foto
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <label
+                      className={`flex items-center justify-center gap-2 rounded-2xl border border-dashed px-3 py-3.5 text-sm font-bold cursor-pointer active:scale-[0.98] ${
+                        photoError
+                          ? 'border-rose-500 dark:border-rose-400 ring-2 ring-rose-500/70 text-rose-600 dark:text-rose-300 bg-white dark:bg-slate-800'
+                          : 'border-fuchsia-300 dark:border-fuchsia-600 text-fuchsia-700 dark:text-fuchsia-200 bg-fuchsia-50 dark:bg-fuchsia-950'
+                      }`}
+                    >
+                      <Camera className="w-5 h-5" />
+                      {photoProcessing ? 'Carregando a foto...' : 'Adicionar foto de referência'}
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        disabled={photoProcessing}
+                        onChange={(e) => {
+                          void handleReferencePhoto(e.target.files?.[0]);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                  )}
+                  {photoError && (
+                    <p role="alert" className="text-xs font-semibold text-rose-600 dark:text-rose-300 mt-1">
+                      {photoError}
+                    </p>
+                  )}
                 </div>
               </div>
             )}

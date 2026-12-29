@@ -1476,6 +1476,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         'devolução obrigatória no mesmo estado em que foram entregues.'
                       }`}
                 </p>
+                {order.encomenda.referenceImage && (
+                  <div>
+                    <p className="font-bold">📷 Foto de referência da personalização:</p>
+                    <img
+                      src={order.encomenda.referenceImage}
+                      alt="Foto de referência enviada pelo cliente para a personalização das caixas"
+                      className="mt-1 max-h-56 w-auto rounded-2xl border border-fuchsia-200"
+                    />
+                    <a
+                      href={order.encomenda.referenceImage}
+                      download={`foto-referencia-${order.id}.jpg`}
+                      className="inline-block mt-1 font-bold underline text-fuchsia-700"
+                    >
+                      Baixar a foto de referência
+                    </a>
+                  </div>
+                )}
                 {order.encomenda.notes && <p>Obs.: {order.encomenda.notes}</p>}
                 <p className="text-fuchsia-700">Sem baixa de estoque · manter congelado na caixa ao entregar.</p>
               </div>

@@ -272,6 +272,39 @@ async function compressImageForInline(file: File): Promise<string> {
   return last;
 }
 
+// Foto de referência da personalização (encomenda): valida tipo/tamanho,
+// comprime no aparelho e devolve data URL JPEG pequena o bastante para
+// viajar no payload e ficar guardada junto da encomenda (o Firebase
+// Storage do Luan está inativo e a rota de produtos é do admin; nenhum
+// segredo é exposto). Erro claro se o arquivo não for foto ou não couber.
+export const REFERENCE_PHOTO_MAX_BYTES = 15 * 1024 * 1024; // 15 MB
+export const REFERENCE_PHOTO_MAX_CHARS = 260_000;
+
+export async function processReferencePhoto(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Esse arquivo não é uma foto. Escolha uma imagem (JPG, PNG ou foto da galeria).');
+  }
+  if (file.size > REFERENCE_PHOTO_MAX_BYTES) {
+    throw new Error('Essa foto é grande demais (máximo 15 MB). Escolha uma foto menor.');
+  }
+  const steps: Array<[number, number]> = [
+    [1200, 0.8],
+    [1000, 0.72],
+    [800, 0.62],
+    [640, 0.52],
+    [520, 0.45],
+  ];
+  try {
+    for (const [width, quality] of steps) {
+      const dataUrl = await blobToDataUrl(await compressImage(file, width, quality));
+      if (dataUrl.length <= REFERENCE_PHOTO_MAX_CHARS) return dataUrl;
+    }
+  } catch {
+    throw new Error('Não foi possível ler essa foto. Tente outra imagem (JPG ou PNG).');
+  }
+  throw new Error('Não foi possível reduzir essa foto. Tente uma foto menor ou em JPG.');
+}
+
 async function uploadToStorage(blob: Blob, contentType: string, ext: string): Promise<string> {
   if (!storage) throw new Error('Firebase Storage não configurado.');
   const name = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;

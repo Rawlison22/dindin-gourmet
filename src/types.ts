@@ -65,6 +65,9 @@ export interface EncomendaInfo {
   totalUnits: number;
   flavors: { flavorId: string; name: string; kind: 'fruta' | 'gourmet'; unitPrice: number; quantity: number }[];
   tagText?: string;
+  // Foto de referência da personalização enviada pelo cliente (data URL
+  // JPEG pequena, guardada junto da encomenda; só com caixas compradas).
+  referenceImage?: string;
   // Caixas: 'return' = não fica com as caixas (devolução obrigatória no
   // mesmo estado); 'buy' = caixas personalizadas compradas (tamanho/qtd,
   // tag liberada). styrofoamBox é o campo antigo, mantido p/ leitura.
