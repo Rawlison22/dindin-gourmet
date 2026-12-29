@@ -136,3 +136,80 @@ test('toque rápido durante a animação não reverte a aba nem clica na página
   // Os timeouts de conclusão e de retorno limpam o destino pendente.
   assert.equal((app.match(/swipePendingRef\.current = null/g) || []).length, 3);
 });
+
+// Deslize entre as abas do admin (pedido do Luan em 2026-12-29): mesmo
+// gesto da vitrine, ordem Painel → Pedidos → Produtos → Cupons →
+// Contabilidade → Moderação → Estoque de produção, ida e volta.
+import {
+  ADMIN_TAB_ORDER,
+  neighborInOrder,
+  neighborTranslateXInOrder,
+  resistedOffsetInOrder,
+  swipeCompleteOffsetInOrder,
+  swipeDecisionInOrder,
+} from '../src/services/tabSwipe.ts';
+
+test('admin: ordem das abas e vizinhas ida e volta', () => {
+  assert.deepEqual(ADMIN_TAB_ORDER, [
+    'panel',
+    'orders',
+    'products',
+    'coupons',
+    'accounting',
+    'moderation',
+    'production',
+  ]);
+  // Arrastar para a esquerda avança na ordem; para a direita volta.
+  assert.equal(neighborInOrder(ADMIN_TAB_ORDER, 'panel', -50), 'orders');
+  assert.equal(neighborInOrder(ADMIN_TAB_ORDER, 'orders', -50), 'products');
+  assert.equal(neighborInOrder(ADMIN_TAB_ORDER, 'products', 50), 'orders');
+  assert.equal(neighborInOrder(ADMIN_TAB_ORDER, 'production', 50), 'moderation');
+  // Pontas não passam além.
+  assert.equal(neighborInOrder(ADMIN_TAB_ORDER, 'panel', 50), null);
+  assert.equal(neighborInOrder(ADMIN_TAB_ORDER, 'production', -50), null);
+  // Resistência nas pontas, dedo acompanhado no meio.
+  assert.equal(resistedOffsetInOrder(ADMIN_TAB_ORDER, 'orders', -80), -80);
+  assert.equal(resistedOffsetInOrder(ADMIN_TAB_ORDER, 'production', -400), -90);
+  // Soltar completa por distância/velocidade; curto e devagar volta.
+  assert.equal(swipeDecisionInOrder(ADMIN_TAB_ORDER, 'panel', -100, -0.1, 390), 'orders');
+  assert.equal(swipeDecisionInOrder(ADMIN_TAB_ORDER, 'orders', 100, 0.1, 390), 'panel');
+  assert.equal(swipeDecisionInOrder(ADMIN_TAB_ORDER, 'orders', -40, -0.1, 390), null);
+  assert.equal(swipeDecisionInOrder(ADMIN_TAB_ORDER, 'production', -200, -1, 390), null);
+  // Vizinha ao lado acompanhando o dedo, sem tela branca.
+  assert.equal(
+    neighborTranslateXInOrder(ADMIN_TAB_ORDER, 'orders', 'products', -80),
+    `translateX(calc(100% + ${SWIPE_PAGE_GAP_PX - 80}px))`
+  );
+  assert.equal(
+    swipeCompleteOffsetInOrder(ADMIN_TAB_ORDER, 'orders', 'panel', 390),
+    390 + SWIPE_PAGE_GAP_PX
+  );
+});
+
+test('admin: gesto desligado com modal e sem brigar com rolagem/campos', () => {
+  const panel = read('src/components/AdminPanel.tsx');
+  // Trava com confirmação e card de produto abertos, e qualquer modal.
+  assert.match(panel, /const adminSwipeBlocked = !!confirmDialog \|\| !!productDraft/);
+  assert.match(panel, /document\.querySelector\('\[role="dialog"\], \.safe-modal-overlay'\)/);
+  // Não começa em campo, fileira de abas nem rolagem horizontal própria.
+  assert.match(panel, /\[role="tablist"\]/);
+  assert.match(panel, /scrollWidth > node\.clientWidth/);
+  assert.match(panel, /touchAction: 'pan-y'/);
+  assert.match(panel, /Math\.abs\(dx\) > Math\.abs\(dy\) \* 1\.2/);
+  // Todas as sete seções renderizam também como vizinha do slide.
+  for (const tab of ADMIN_TAB_ORDER) {
+    assert.match(
+      panel,
+      new RegExp(`adminSection === '${tab}' \\|\\| adminSwipeNeighbor === '${tab}'`)
+    );
+  }
+  // Vizinha inerte e sem toque; toque rápido assenta no destino e o
+  // clique dele é suprimido no documento inteiro.
+  assert.match(panel, /inert: tab === adminSwipeNeighbor/);
+  assert.match(panel, /adminSuppressClickUntilRef\.current = Date\.now\(\) \+ 450/);
+  assert.match(panel, /el\.addEventListener\('click', onClickCapture, \{ capture: true \}\)/);
+  assert.match(panel, /if \(pendingTarget\) \{\s+setAdminSection\(pendingTarget\);/);
+  // Aba selecionada entra na vista da fileira sem rolar a página.
+  assert.match(panel, /data-admin-tab=/);
+  assert.match(panel, /list\.scrollTo\(/);
+});

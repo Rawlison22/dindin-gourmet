@@ -56,6 +56,16 @@ import {
   saveStoreSettings,
 } from '../services/storeSettingsService';
 import { isCombo, unitsAvailable } from '../stock';
+import {
+  ADMIN_TAB_ORDER,
+  SWIPE_EDGE_PX,
+  neighborInOrder,
+  neighborTranslateXInOrder,
+  resistedOffsetInOrder,
+  swipeCompleteOffsetInOrder,
+  swipeDecisionInOrder,
+  type AdminTab,
+} from '../services/tabSwipe';
 import type {
   Coupon,
   CouponType,
@@ -188,9 +198,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // Abas do topo em um nível só (pedido do Luan em 2026-12-22): Painel da
   // loja, Pedidos, Produtos, Cupons, Contabilidade, Moderação e Estoque de
   // produção. O card de controle da loja é o conteúdo da aba Painel.
-  const [adminSection, setAdminSection] = useState<
-    'panel' | 'orders' | 'products' | 'coupons' | 'accounting' | 'moderation' | 'production'
-  >(initialSection);
+  const [adminSection, setAdminSection] = useState<AdminTab>(initialSection);
 
   // Confirmação dentro do painel (QA admin): window.confirm não apareceu no
   // navegador do dono e excluir produto/cupom parecia "não responder".
@@ -553,6 +561,251 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [editingCouponActive, setEditingCouponActive] = useState<boolean>(true);
   const [editingCouponUsedCount, setEditingCouponUsedCount] = useState<number>(0);
   const [savingCoupon, setSavingCoupon] = useState(false);
+
+  // Deslize entre as abas do admin (pedido do Luan em 2026-12-29):
+  // mesmo gesto provado da vitrine (services/tabSwipe), na ordem
+  // Painel → Pedidos → Produtos → Cupons → Contabilidade → Moderação →
+  // Estoque de produção. A vizinha acompanha o dedo ao lado da atual,
+  // toque rápido durante a animação assenta no destino sem clicar na
+  // página que sai, e o gesto desliga com modal/card aberto, em campo
+  // de formulário, na fileira de abas e em rolagem horizontal própria.
+  const adminTrackRef = useRef<HTMLDivElement | null>(null);
+  const adminTablistRef = useRef<HTMLDivElement | null>(null);
+  const [adminSwipeOffset, setAdminSwipeOffset] = useState(0);
+  const [adminSwipeAnimating, setAdminSwipeAnimating] = useState(false);
+  const [adminSwipeNeighbor, setAdminSwipeNeighbor] = useState<AdminTab | null>(null);
+  const [adminSwipeNeighborTop, setAdminSwipeNeighborTop] = useState(0);
+  const adminSwipeAnimTimeoutRef = useRef<number | null>(null);
+  const adminSwipePendingRef = useRef<{ target: AdminTab | null } | null>(null);
+  const adminSwipeRef = useRef<{
+    startX: number;
+    startY: number;
+    startTime: number;
+    lastX: number;
+    axis: 'pending' | 'horizontal' | 'vertical';
+    tab: AdminTab;
+  } | null>(null);
+  const adminSuppressClickUntilRef = useRef(0);
+  const adminSwipeBlocked = !!confirmDialog || !!productDraft;
+  const adminSwipeStateRef = useRef({ blocked: adminSwipeBlocked, tab: adminSection });
+  adminSwipeStateRef.current = { blocked: adminSwipeBlocked, tab: adminSection };
+
+  // Aba selecionada sempre visível na fileira (deslize ou clique), sem
+  // rolar a página: só a própria fileira anda na horizontal.
+  useEffect(() => {
+    const list = adminTablistRef.current;
+    const button = list?.querySelector<HTMLElement>(`[data-admin-tab="${adminSection}"]`);
+    if (!list || !button) return;
+    list.scrollTo({
+      left: button.offsetLeft - (list.clientWidth - button.clientWidth) / 2,
+      behavior: 'smooth',
+    });
+  }, [adminSection]);
+
+  const adminSlideStyle = (tab: AdminTab): React.CSSProperties | undefined => {
+    const transition = adminSwipeAnimating
+      ? 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)'
+      : undefined;
+    if (tab === adminSwipeNeighbor && tab !== adminSection) {
+      return {
+        position: 'absolute',
+        top: adminSwipeNeighborTop,
+        left: 0,
+        right: 0,
+        zIndex: 10,
+        pointerEvents: 'none',
+        minHeight: '70dvh',
+        transform: neighborTranslateXInOrder(
+          ADMIN_TAB_ORDER,
+          adminSection,
+          tab,
+          adminSwipeOffset
+        ),
+        transition,
+        willChange: 'transform',
+      };
+    }
+    if (tab === adminSection && (adminSwipeNeighbor || adminSwipeOffset)) {
+      return {
+        position: 'relative',
+        zIndex: 1,
+        pointerEvents: adminSwipeAnimating ? 'none' : undefined,
+        transform: `translateX(${adminSwipeOffset}px)`,
+        transition,
+        willChange: 'transform',
+      };
+    }
+    return undefined;
+  };
+  const adminSlideClass = (tab: AdminTab, base: string): string => {
+    const enter =
+      tab === adminSection && !adminSwipeNeighbor && !adminSwipeOffset
+        ? ' animate-tab-enter'
+        : '';
+    const neighbor =
+      tab === adminSwipeNeighbor && tab !== adminSection
+        ? ' bg-slate-50 px-3 sm:px-4 lg:px-8 pb-6 dark:bg-slate-900'
+        : '';
+    return `${base}${enter}${neighbor}`;
+  };
+  const adminSlideProps = (tab: AdminTab, base: string) => ({
+    'data-admin-section': tab,
+    'aria-hidden': tab === adminSwipeNeighbor && tab !== adminSection,
+    inert: tab === adminSwipeNeighbor && tab !== adminSection,
+    style: adminSlideStyle(tab),
+    className: adminSlideClass(tab, base),
+  });
+
+  useEffect(() => {
+    const el = document;
+    const isInteractiveTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof Element)) return true;
+      if (
+        target.closest(
+          'input, textarea, select, [contenteditable="true"], [data-no-swipe], header, nav, aside, [role="dialog"], [role="tablist"]'
+        )
+      ) {
+        return true;
+      }
+      let node: Element | null = target;
+      while (node && node !== document.body) {
+        if (node instanceof HTMLElement && node.scrollWidth > node.clientWidth + 4) {
+          const overflowX = window.getComputedStyle(node).overflowX;
+          if (overflowX === 'auto' || overflowX === 'scroll') return true;
+        }
+        node = node.parentElement;
+      }
+      return false;
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      const { blocked } = adminSwipeStateRef.current;
+      let { tab } = adminSwipeStateRef.current;
+      if (blocked || e.touches.length !== 1) return;
+      // Modal do App (link de acompanhamento, ajuda de instalação) ou
+      // do painel aberto: gesto desligado, igual ao cliente.
+      if (document.querySelector('[role="dialog"], .safe-modal-overlay')) return;
+      if (adminSwipeAnimTimeoutRef.current !== null) {
+        window.clearTimeout(adminSwipeAnimTimeoutRef.current);
+        adminSwipeAnimTimeoutRef.current = null;
+        const pendingTarget = adminSwipePendingRef.current?.target ?? null;
+        adminSwipePendingRef.current = null;
+        adminSuppressClickUntilRef.current = Date.now() + 450;
+        setAdminSwipeAnimating(false);
+        setAdminSwipeNeighbor(null);
+        setAdminSwipeNeighborTop(0);
+        setAdminSwipeOffset(0);
+        if (pendingTarget) {
+          setAdminSection(pendingTarget);
+          tab = pendingTarget;
+        }
+      }
+      const touch = e.touches[0];
+      if (touch.clientX < SWIPE_EDGE_PX || touch.clientX > window.innerWidth - SWIPE_EDGE_PX) {
+        return;
+      }
+      if (isInteractiveTarget(e.target)) return;
+      adminSwipeRef.current = {
+        startX: touch.clientX,
+        startY: touch.clientY,
+        startTime: e.timeStamp,
+        lastX: touch.clientX,
+        axis: 'pending',
+        tab,
+      };
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      const swipe = adminSwipeRef.current;
+      if (!swipe || e.touches.length !== 1) return;
+      const touch = e.touches[0];
+      const dx = touch.clientX - swipe.startX;
+      const dy = touch.clientY - swipe.startY;
+      if (swipe.axis === 'pending') {
+        if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+        swipe.axis = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'horizontal' : 'vertical';
+        if (swipe.axis === 'vertical') {
+          adminSwipeRef.current = null;
+          return;
+        }
+      }
+      if (swipe.axis !== 'horizontal') return;
+      e.preventDefault();
+      swipe.lastX = touch.clientX;
+      setAdminSwipeAnimating(false);
+      const neighbor = neighborInOrder(ADMIN_TAB_ORDER, swipe.tab, dx);
+      setAdminSwipeNeighbor(neighbor);
+      if (neighbor && adminTrackRef.current) {
+        const rect = adminTrackRef.current.getBoundingClientRect();
+        const headerHeight = document.querySelector('header')?.clientHeight ?? 0;
+        setAdminSwipeNeighborTop(rect.top < 0 ? -rect.top + headerHeight : 0);
+      }
+      setAdminSwipeOffset(resistedOffsetInOrder(ADMIN_TAB_ORDER, swipe.tab, dx));
+    };
+
+    const finishSwipe = (e: TouchEvent, cancelled: boolean) => {
+      const swipe = adminSwipeRef.current;
+      adminSwipeRef.current = null;
+      if (!swipe || swipe.axis !== 'horizontal') return;
+      const touch = e.changedTouches[0];
+      const dx = (touch ? touch.clientX : swipe.lastX) - swipe.startX;
+      const elapsed = Math.max(1, e.timeStamp - swipe.startTime);
+      const velocity = dx / elapsed;
+      const target = cancelled
+        ? null
+        : swipeDecisionInOrder(ADMIN_TAB_ORDER, swipe.tab, dx, velocity, window.innerWidth);
+      if (Math.abs(dx) > 12) adminSuppressClickUntilRef.current = Date.now() + 350;
+      setAdminSwipeAnimating(true);
+      adminSwipePendingRef.current = { target };
+      if (!target) {
+        setAdminSwipeOffset(0);
+        adminSwipeAnimTimeoutRef.current = window.setTimeout(() => {
+          adminSwipeAnimTimeoutRef.current = null;
+          adminSwipePendingRef.current = null;
+          setAdminSwipeNeighbor(null);
+          setAdminSwipeNeighborTop(0);
+          setAdminSwipeAnimating(false);
+        }, 250);
+        return;
+      }
+      setAdminSwipeNeighbor(target);
+      const pageWidth = adminTrackRef.current?.clientWidth ?? window.innerWidth;
+      setAdminSwipeOffset(
+        swipeCompleteOffsetInOrder(ADMIN_TAB_ORDER, swipe.tab, target, pageWidth)
+      );
+      adminSwipeAnimTimeoutRef.current = window.setTimeout(() => {
+        adminSwipeAnimTimeoutRef.current = null;
+        adminSwipePendingRef.current = null;
+        setAdminSection(target);
+        setAdminSwipeNeighbor(null);
+        setAdminSwipeNeighborTop(0);
+        setAdminSwipeOffset(0);
+        setAdminSwipeAnimating(false);
+      }, 250);
+    };
+
+    const onTouchEnd = (e: TouchEvent) => finishSwipe(e, false);
+    const onTouchCancel = (e: TouchEvent) => finishSwipe(e, true);
+    const onClickCapture = (e: MouseEvent) => {
+      if (Date.now() < adminSuppressClickUntilRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', onTouchEnd, { passive: true });
+    el.addEventListener('touchcancel', onTouchCancel, { passive: true });
+    el.addEventListener('click', onClickCapture, { capture: true });
+    return () => {
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchcancel', onTouchCancel);
+      el.removeEventListener('click', onClickCapture, { capture: true });
+    };
+  }, []);
   const couponFormRef = useRef<HTMLFormElement | null>(null);
 
   // Contabilidade
@@ -1582,11 +1835,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   return (
     <div className="space-y-4 animate-tab-enter">
-      <div role="tablist" aria-label="Abas da administração" className="flex flex-nowrap gap-2 overflow-x-auto pb-1 -mx-1 px-1 lg:justify-center">
+      <div ref={adminTablistRef} role="tablist" aria-label="Abas da administração" className="flex flex-nowrap gap-2 overflow-x-auto pb-1 -mx-1 px-1 lg:justify-center">
         <button
           type="button"
           role="tab"
           aria-selected={adminSection === 'panel'}
+          data-admin-tab="panel"
           onClick={() => setAdminSection('panel')}
           className={adminTabClass(adminSection === 'panel')}
         >
@@ -1597,6 +1851,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           type="button"
           role="tab"
           aria-selected={adminSection === 'orders'}
+          data-admin-tab="orders"
           onClick={() => setAdminSection('orders')}
           className={adminTabClass(adminSection === 'orders')}
         >
@@ -1611,6 +1866,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           type="button"
           role="tab"
           aria-selected={adminSection === 'products'}
+          data-admin-tab="products"
           onClick={() => setAdminSection('products')}
           className={adminTabClass(adminSection === 'products')}
         >
@@ -1620,6 +1876,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           type="button"
           role="tab"
           aria-selected={adminSection === 'coupons'}
+          data-admin-tab="coupons"
           onClick={() => setAdminSection('coupons')}
           className={adminTabClass(adminSection === 'coupons')}
         >
@@ -1630,6 +1887,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           type="button"
           role="tab"
           aria-selected={adminSection === 'accounting'}
+          data-admin-tab="accounting"
           onClick={() => setAdminSection('accounting')}
           className={adminTabClass(adminSection === 'accounting')}
         >
@@ -1640,6 +1898,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           type="button"
           role="tab"
           aria-selected={adminSection === 'moderation'}
+          data-admin-tab="moderation"
           onClick={() => setAdminSection('moderation')}
           className={adminTabClass(adminSection === 'moderation')}
         >
@@ -1650,6 +1909,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           type="button"
           role="tab"
           aria-selected={adminSection === 'production'}
+          data-admin-tab="production"
           onClick={() => setAdminSection('production')}
           className={adminTabClass(adminSection === 'production')}
         >
@@ -1658,11 +1918,34 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         </button>
       </div>
 
+{adminMessage && (
+        <p
+          role={adminMessageKind(adminMessage) === 'error' ? 'alert' : 'status'}
+          className={`text-xs text-center font-semibold rounded-2xl px-3 py-2 ${
+            adminMessageKind(adminMessage) === 'error'
+              ? 'text-rose-700 bg-rose-50 border border-rose-200'
+              : adminMessageKind(adminMessage) === 'info'
+                ? 'text-slate-600 bg-slate-100 border border-slate-200'
+                : 'text-emerald-700 bg-emerald-50 border border-emerald-200'
+          }`}
+        >
+          {adminMessage}
+        </p>
+      )}
+
+      {/* Trilha do deslize entre as abas do admin: a vizinha renderiza
+          ao lado da atual durante o arrasto, recortada na largura da
+          tela, igual à vitrine. */}
+      <div
+        ref={adminTrackRef}
+        style={{ touchAction: 'pan-y' }}
+        className="relative overflow-x-clip -mx-3 sm:-mx-4 lg:-mx-8 px-3 sm:px-4 lg:px-8"
+      >
       {/* Aba Painel da loja: card de controle (loja aberta/fechada, entrega
           agendada, alertas, som e Sair) só aparece aqui, não acima das
           outras abas. */}
-      {adminSection === 'panel' && (
-        <>
+      {(adminSection === 'panel' || adminSwipeNeighbor === 'panel') && (
+        <div {...adminSlideProps('panel', 'space-y-4')}>
       <div className="bg-slate-800 text-white rounded-3xl p-4 space-y-3">
         <div className="flex items-start justify-between gap-2">
           <div>
@@ -1834,28 +2117,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           )}
         </div>
       )}
-        </>
+        </div>
       )}
 
-      {adminMessage && (
-        <p
-          role={adminMessageKind(adminMessage) === 'error' ? 'alert' : 'status'}
-          className={`text-xs text-center font-semibold rounded-2xl px-3 py-2 ${
-            adminMessageKind(adminMessage) === 'error'
-              ? 'text-rose-700 bg-rose-50 border border-rose-200'
-              : adminMessageKind(adminMessage) === 'info'
-                ? 'text-slate-600 bg-slate-100 border border-slate-200'
-                : 'text-emerald-700 bg-emerald-50 border border-emerald-200'
-          }`}
-        >
-          {adminMessage}
-        </p>
+      {(adminSection === 'production' || adminSwipeNeighbor === 'production') && (
+        <div {...adminSlideProps('production', 'space-y-4')}>{productionContent}</div>
       )}
 
-      {adminSection === 'production' && productionContent}
-
-      {adminSection === 'products' && (
-        <div className="space-y-3">
+      {(adminSection === 'products' || adminSwipeNeighbor === 'products') && (
+        <div {...adminSlideProps('products', 'space-y-3')}>
           <div className="flex gap-2">
             <button
               type="button"
@@ -1964,8 +2234,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         </div>
       )}
 
-      {adminSection === 'orders' && (
-        <div className="space-y-4 animate-tab-enter">
+      {(adminSection === 'orders' || adminSwipeNeighbor === 'orders') && (
+        <div {...adminSlideProps('orders', 'space-y-4')}>
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
@@ -2026,8 +2296,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         </div>
       )}
 
-      {adminSection === 'moderation' && (
-        <div id="admin-moderation-section" className="space-y-3 animate-tab-enter">
+      {(adminSection === 'moderation' || adminSwipeNeighbor === 'moderation') && (
+        <div id="admin-moderation-section" {...adminSlideProps('moderation', 'space-y-3')}>
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -2163,8 +2433,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         </div>
       )}
 
-      {adminSection === 'coupons' && (
-        <div className="space-y-4 animate-tab-enter">
+      {(adminSection === 'coupons' || adminSwipeNeighbor === 'coupons') && (
+        <div {...adminSlideProps('coupons', 'space-y-4')}>
           <form
             ref={couponFormRef}
             onSubmit={handleSaveCoupon}
@@ -2407,8 +2677,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         </div>
       )}
 
-      {adminSection === 'accounting' && (
-        <div className="space-y-4 animate-tab-enter">
+      {(adminSection === 'accounting' || adminSwipeNeighbor === 'accounting') && (
+        <div {...adminSlideProps('accounting', 'space-y-4')}>
           {/* Filtro de período + Resumo Financeiro */}
           <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-200 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2751,6 +3021,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           )}
         </div>
       )}
+
+      </div>
 
       {/* Modal de produto (admin) */}
       {productDraft && (
