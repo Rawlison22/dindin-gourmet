@@ -41,8 +41,10 @@ interface Props {
   onSubmit: (payload: ReturnType<typeof buildEncomendaPayload>) => Promise<void>;
 }
 
+// text-base (16px) igual ao tamanho efetivo dos inputs da loja normal
+// (regra global em index.css): abaixo de 16px o iPhone dá zoom ao focar.
 const inputCls =
-  'w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-600 rounded-2xl px-3.5 py-2.5 text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-fuchsia-300 dark:focus:ring-fuchsia-500';
+  'w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-600 rounded-2xl px-3.5 py-2.5 text-base leading-5 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-fuchsia-300 dark:focus:ring-fuchsia-500';
 const errorInputCls = ' border-rose-500 dark:border-rose-400 ring-2 ring-rose-500/70 dark:ring-rose-400/70';
 const labelCls = 'block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1';
 const sectionCls =

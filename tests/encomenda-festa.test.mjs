@@ -367,6 +367,12 @@ test('não ficar com as caixas: devolução obrigatória registrada, sem tag', a
 
 // ---------- Varredura 2026-12-28: regressões ----------
 
+test('inputs da encomenda em 16px (text-base), sem zoom ao focar no celular', () => {
+  const page = readSource('src/components/EncomendaPage.tsx');
+  assert.match(page, /const inputCls =\n {2}'[^']*text-base leading-5/);
+  assert.doesNotMatch(page, /const inputCls =\n {2}'[^']*text-sm/);
+});
+
 test('front da encomenda só oferece Pix e cartão, sem botão dinheiro', () => {
   const page = readSource('src/components/EncomendaPage.tsx');
   assert.doesNotMatch(page, /'cash'|Dinheiro|Banknote/);
