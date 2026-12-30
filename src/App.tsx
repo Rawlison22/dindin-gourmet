@@ -641,6 +641,7 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
   const [productsLoading, setProductsLoading] = useState<boolean>(firebaseReady);
   const [productsError, setProductsError] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [searchHighlightId, setSearchHighlightId] = useState<string | null>(null);
   const [shopFilter, setShopFilter] = useState<'all' | 'available' | 'Gourmet' | 'Combos'>('all');
   const [cart, setCart] = useState<CartItem[]>(() => normalizeCart(readSavedRaw(CART_KEY, saveAllowed)));
   const [selectedProductId, setSelectedProductId] = useState<string | null>(() => {
@@ -2622,6 +2623,28 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
       });
   }, [products, searchQuery, shopFilter]);
 
+  // Confirmar a busca (Enter/botão pesquisar do teclado) direciona ao
+  // resultado: fecha o teclado e rola até o primeiro card encontrado,
+  // destacando-o. Sem resultado, rola até a mensagem de não encontrado.
+  const handleSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    const first = filteredProducts[0];
+    window.setTimeout(() => {
+      if (first) {
+        setSearchHighlightId(first.id);
+        document
+          .getElementById(`produto-card-${first.id}`)
+          ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        window.setTimeout(() => setSearchHighlightId(null), 2500);
+      } else {
+        document
+          .getElementById('busca-sem-resultado')
+          ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 60);
+  };
+
   const selectedProduct = selectedProductId
     ? products.find((p) => p.id === selectedProductId) ?? null
     : null;
@@ -2883,14 +2906,21 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
 
           {/* Barra de Busca Arredondada */}
           {activeTab === 'shop' && (
-            <div className="relative animate-fade-in">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 transition-colors" />
+            <form className="relative animate-fade-in" onSubmit={handleSearchSubmit} role="search">
+              <button
+                type="submit"
+                aria-label="Pesquisar"
+                className="absolute left-2 top-1/2 -translate-y-1/2 p-1.5 rounded-full text-slate-400 hover:text-slate-600 transition-colors z-10"
+              >
+                <Search className="w-4 h-4" />
+              </button>
               <label htmlFor="shop-search" className="sr-only">
                 Buscar sabor de dindin
               </label>
               <input
                 id="shop-search"
                 type="search"
+                enterKeyHint="search"
                 autoComplete="off"
                 placeholder="Buscar sabor de dindin..."
                 value={searchQuery}
@@ -2907,7 +2937,7 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
                   <X className="w-4 h-4" />
                 </button>
               )}
-            </div>
+            </form>
           )}
         </div>
       </header>
@@ -3147,7 +3177,7 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
           </div>
         )}
         {!productsLoading && !productsError && filteredProducts.length === 0 && (
-          <div className="text-center py-6 space-y-3">
+          <div id="busca-sem-resultado" className="text-center py-6 space-y-3 scroll-mt-40">
             <p className="text-sm text-slate-500">
               {searchQuery
                 ? `Nenhum dindin encontrado para "${searchQuery}".`
@@ -3174,8 +3204,9 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
             return (
               <div
                 key={product.id}
+                id={`produto-card-${product.id}`}
                 style={{ '--i': idx } as React.CSSProperties}
-                className="bg-white rounded-3xl overflow-hidden shadow-sm border border-slate-100 flex flex-col justify-between hover:-translate-y-1 hover:shadow-lg transition-all duration-300 ease-out animate-card-enter"
+                className={`bg-white rounded-3xl overflow-hidden shadow-sm border flex flex-col justify-between hover:-translate-y-1 hover:shadow-lg transition-all duration-300 ease-out animate-card-enter scroll-mt-40 ${searchHighlightId === product.id ? 'border-rose-500 ring-4 ring-rose-300' : 'border-slate-100'}`}
               >
                 <button
                   type="button"
