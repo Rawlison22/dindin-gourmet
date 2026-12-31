@@ -2,6 +2,9 @@
 export interface ProductComponent {
   productId: string;
   quantity: number;
+  // Nome do sabor gravado no snapshot do pedido (servidor grava ao criar o
+  // pedido); no cadastro do produto o nome vem do produto referenciado.
+  name?: string;
 }
 
 // Foto ou vídeo extra da vitrine do produto (a foto principal continua em `Product.image`)

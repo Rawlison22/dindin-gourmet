@@ -55,7 +55,7 @@ import {
   saveScheduledDeliveryEnabled,
   saveStoreSettings,
 } from '../services/storeSettingsService';
-import { isCombo, unitsAvailable } from '../stock';
+import { isCombo, orderItemComboDescription, unitsAvailable } from '../stock';
 import {
   ADMIN_TAB_ORDER,
   SWIPE_EDGE_PX,
@@ -1818,14 +1818,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         </div>
 
         <div className="bg-slate-50 rounded-2xl p-2.5 text-xs space-y-1">
-          {order.items.map((item) => (
-            <div key={item.product.id} className="flex justify-between">
-              <span>
-                {item.quantity}x {item.product.name}
-              </span>
-              <span>R$ {(item.product.price * item.quantity).toFixed(2).replace('.', ',')}</span>
-            </div>
-          ))}
+          {order.items.map((item) => {
+            // Combo: mantém o nome e mostra logo abaixo o que vem nele,
+            // para separar os dindins sem ir olhar a vitrine.
+            const comboDescription = orderItemComboDescription(item, products);
+            return (
+              <div key={item.product.id}>
+                <div className="flex justify-between">
+                  <span>
+                    {item.quantity}x {item.product.name}
+                  </span>
+                  <span>R$ {(item.product.price * item.quantity).toFixed(2).replace('.', ',')}</span>
+                </div>
+                {comboDescription && (
+                  <p className="text-[11px] text-slate-500 mt-0.5">↳ {comboDescription}</p>
+                )}
+              </div>
+            );
+          })}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">

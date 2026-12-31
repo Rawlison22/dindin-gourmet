@@ -1,4 +1,4 @@
-import type { Product } from './types';
+import type { CartItem, Product } from './types';
 
 export const OUT_OF_STOCK_MSG = 'Estoque zerado, favor aguardar reposição.';
 
@@ -29,6 +29,47 @@ export function comboIncludes(product: Product, all: Product[]): string {
   return (product.components ?? [])
     .map((c) => `${c.quantity}x ${all.find((p) => p.id === c.productId)?.name ?? 'item'}`)
     .join(', ');
+}
+
+// Descrição do que vem no combo de um item de pedido, para o admin separar
+// os dindins sem ir olhar a vitrine: "Vem: 1x Oreo, 1x Pudim". Com mais de
+// 1 combo no item, mostra o total a separar e o que vai em cada combo:
+// "Vem: 4x Mousse de Limão, 4x Mousse de Maracujá (por combo: 2x ..., 2x ...)".
+// A composição vem do snapshot gravado no pedido (com nome dos sabores);
+// pedidos antigos sem snapshot resolvem pelo cadastro atual do produto.
+// Item que não é combo devolve null; combo cuja composição não dá mais para
+// resolver (excluído do cadastro e sem snapshot) avisa em vez de sumir.
+export function orderItemComboDescription(item: CartItem, all: Product[]): string | null {
+  const snapshot = Array.isArray(item?.product?.components) ? item.product.components : [];
+  const current = all.find((p) => p.id === item?.product?.id);
+  const components = snapshot.length > 0 ? snapshot : (current?.components ?? []);
+  const looksLikeCombo =
+    snapshot.length > 0 || isCombo(current ?? ({} as Product)) || item?.product?.category === 'Combos';
+  if (!looksLikeCombo) return null;
+
+  const perCombo = new Map<string, { name: string; quantity: number }>();
+  for (const comp of components) {
+    const quantity = Number(comp?.quantity);
+    if (!comp?.productId || !Number.isInteger(quantity) || quantity < 1) continue;
+    const name =
+      (typeof comp.name === 'string' && comp.name.trim()) ||
+      all.find((p) => p.id === comp.productId)?.name ||
+      'sabor não encontrado no cadastro';
+    const cur = perCombo.get(comp.productId);
+    if (cur) cur.quantity += quantity;
+    else perCombo.set(comp.productId, { name, quantity });
+  }
+  if (perCombo.size === 0) return 'Vem: composição não encontrada no cadastro atual';
+
+  const itemQuantity =
+    Number.isInteger(Number(item.quantity)) && Number(item.quantity) > 0
+      ? Number(item.quantity)
+      : 1;
+  const parts = [...perCombo.values()];
+  const total = parts.map((c) => `${c.quantity * itemQuantity}x ${c.name}`).join(', ');
+  if (itemQuantity === 1) return `Vem: ${total}`;
+  const each = parts.map((c) => `${c.quantity}x ${c.name}`).join(', ');
+  return `Vem: ${total} (por combo: ${each})`;
 }
 
 // "Última 1 unidade" / "Últimas 3 unidades" (concordância)
