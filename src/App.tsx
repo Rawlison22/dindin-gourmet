@@ -2742,7 +2742,7 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
   return (
     <div className="safe-page bg-slate-50 text-slate-800">
       {/* Header Estilo Marketplace */}
-      <header className="sticky top-0 z-30 safe-header bg-gradient-to-r from-rose-500 via-pink-500 to-orange-500 text-white shadow-md rounded-b-3xl">
+      <header className="sticky top-0 z-30 safe-header bg-gradient-to-r from-rose-500/85 via-pink-500/85 to-orange-500/85 backdrop-blur-xl backdrop-saturate-150 text-white shadow-md rounded-b-3xl">
         <div className="max-w-4xl lg:max-w-7xl mx-auto px-3 sm:px-4 lg:px-8 pt-3 sm:pt-4 lg:pt-6 pb-4 sm:pb-5 lg:pb-7">
           <div className="flex items-start justify-between gap-2.5 mb-3">
             <div
@@ -5132,7 +5132,7 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
 
   {/* Barra de Navegação Inferior Fixa — só na loja do cliente */ }
   {!adminEntry && (
-      <nav className="fixed bottom-0 inset-x-0 z-30 safe-bottom-bar bg-white/90 backdrop-blur-lg border-t border-slate-200 rounded-t-3xl shadow-lg overflow-hidden">
+      <nav className="fixed bottom-0 inset-x-0 z-30 safe-bottom-bar bg-white/75 backdrop-blur-xl backdrop-saturate-150 border-t border-slate-200 rounded-t-3xl shadow-lg overflow-hidden">
         <div className="max-w-4xl lg:max-w-7xl mx-auto grid grid-cols-3 lg:px-8">
           <button
             type="button"

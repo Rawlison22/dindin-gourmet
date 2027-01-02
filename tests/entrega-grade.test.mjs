@@ -89,3 +89,18 @@ test('ícone à esquerda do texto, centralizado verticalmente (checkout e encome
   assert.equal((block.match(/flex flex-row items-center gap-2\.5/g) || []).length, 2);
   assert.doesNotMatch(block, /flex flex-col items-start/);
 });
+
+test('cabeçalho fixo: sticky no topo e overflow-x clip não quebra o sticky', () => {
+  const css = read('src/index.css');
+  assert.match(app, /<header className="sticky top-0 z-30 safe-header/);
+  // overflow-x: hidden em html/body quebra position: sticky; clip não.
+  assert.match(css, /overflow-x: clip;/);
+  assert.ok(css.indexOf('overflow-x: clip;') > css.indexOf('overflow-x: hidden;'));
+  // Âncoras/busca não ficam escondidas atrás do cabeçalho fixo.
+  assert.match(css, /scroll-padding-top:/);
+});
+
+test('cabeçalho e rodapé vidro: transparência moderada com desfoque de fundo', () => {
+  assert.match(app, /from-rose-500\/85 via-pink-500\/85 to-orange-500\/85 backdrop-blur-xl/);
+  assert.match(app, /safe-bottom-bar bg-white\/75 backdrop-blur-xl/);
+});

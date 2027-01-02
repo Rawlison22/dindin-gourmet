@@ -4,8 +4,15 @@
 
 html {
   scroll-behavior: smooth;
-  /* âncoras/foco não ficam escondidos atrás da barra inferior fixa */
+  /* âncoras/foco não ficam escondidos atrás do cabeçalho fixo nem da barra inferior fixa */
+  scroll-padding-top: calc(10.5rem + env(safe-area-inset-top));
   scroll-padding-bottom: calc(9rem + env(safe-area-inset-bottom));
+}
+@media (min-width: 1024px) {
+  html {
+    /* cabeçalho do PC é mais alto (logo e busca maiores) */
+    scroll-padding-top: calc(13.5rem + env(safe-area-inset-top));
+  }
 }
 
 html,
@@ -16,7 +23,10 @@ body {
   -webkit-tap-highlight-color: transparent;
   /* pinch-zoom liberado: não bloquear o zoom de acessibilidade */
   touch-action: pan-x pan-y pinch-zoom;
+  /* clip (não hidden): hidden cria contêiner de rolagem e quebra o
+     position: sticky do cabeçalho fixo; clip só corta o excesso lateral. */
   overflow-x: hidden;
+  overflow-x: clip;
 }
 
 .no-scrollbar {
@@ -101,6 +111,7 @@ input[type='search']::-webkit-search-cancel-button {
 .dark .bg-slate-50 { background-color: #0b1120; }
 .dark .bg-white { background-color: #1e293b; }
 .dark .bg-white\/90 { background-color: rgba(30, 41, 59, 0.92); }
+.dark .bg-white\/75 { background-color: rgba(30, 41, 59, 0.78); }
 .dark .bg-white\/95 { background-color: rgba(30, 41, 59, 0.96); }
 .dark .bg-slate-100 { background-color: #334155; }
 .dark .bg-slate-200 { background-color: #475569; }
