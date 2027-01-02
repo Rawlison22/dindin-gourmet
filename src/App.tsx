@@ -3457,24 +3457,25 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
                 </div>
               </div>
 
-              {/* Opção de modalidade: Flash (Moto), Agendada (Noite) ou Retirada */}
+              {/* Opção de modalidade: Flash (Moto), Agendada (Noite) ou Retirada.
+                  Grade em UMA linha (3 caixas lado a lado) também no celular —
+                  em lista o pessoal se confundia (pedido do Luan, 2027-01-02). */}
               <div className="space-y-1.5">
                 <p className="text-xs font-bold text-slate-700">Como deseja receber?</p>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
                   <button
                     type="button"
                     disabled={loadingCep}
+                    aria-pressed={deliveryMode === 'flash'}
                     onClick={() => handleSelectDeliveryMode('flash')}
-                    className={`py-2.5 px-3 rounded-2xl border text-left transition-all flex sm:flex-col items-center sm:items-start justify-between gap-1 ${
+                    className={`py-2.5 px-2 sm:px-3 rounded-2xl border-2 text-left transition-all flex flex-col items-start justify-start gap-1 h-full ${
                       deliveryMode === 'flash'
-                        ? 'border-amber-500 bg-amber-50 text-amber-900 shadow-xs'
+                        ? 'border-amber-500 bg-amber-50 text-amber-900 shadow-sm ring-2 ring-amber-200'
                         : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
                     }`}
                   >
-                    <span className="flex items-center gap-1.5 text-xs font-extrabold">
-                      <Zap className="w-4 h-4 text-amber-500 shrink-0" />
-                      <span>Entrega Flash (Moto)</span>
-                    </span>
+                    <Zap className="w-5 h-5 text-amber-500 shrink-0" />
+                    <span className="text-[11px] sm:text-xs font-extrabold leading-tight">Entrega Flash (Moto)</span>
                     <span className="text-[10px] leading-tight opacity-85">
                       {scheduledUnavailable
                         ? 'Qualquer hora · a partir de R$ 5,00'
@@ -3486,22 +3487,21 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
                     type="button"
                     disabled={loadingCep || scheduledUnavailable}
                     aria-disabled={scheduledUnavailable}
+                    aria-pressed={deliveryMode === 'scheduled'}
                     onClick={() => handleSelectDeliveryMode('scheduled')}
-                    className={`py-2.5 px-3 rounded-2xl border text-left transition-all flex sm:flex-col items-center sm:items-start justify-between gap-1 ${
+                    className={`py-2.5 px-2 sm:px-3 rounded-2xl border-2 text-left transition-all flex flex-col items-start justify-start gap-1 h-full ${
                       scheduledUnavailable
                         ? 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed opacity-70'
                         : deliveryMode === 'scheduled'
-                          ? 'border-rose-500 bg-rose-50 text-rose-800 shadow-xs'
+                          ? 'border-rose-500 bg-rose-50 text-rose-800 shadow-sm ring-2 ring-rose-200'
                           : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
                     }`}
                   >
-                    <span className="flex items-center gap-1.5 text-xs font-extrabold">
-                      <Calendar className="w-4 h-4 text-rose-500 shrink-0" />
-                      <span>Entrega Agendada</span>
-                    </span>
+                    <Calendar className="w-5 h-5 text-rose-500 shrink-0" />
+                    <span className="text-[11px] sm:text-xs font-extrabold leading-tight">Entrega Agendada</span>
                     <span className="text-[10px] leading-tight opacity-85">
                       {scheduledUnavailable
-                        ? 'Entrega agendada indisponível no momento. Fale com a loja.'
+                        ? 'Indisponível no momento. Fale com a loja.'
                         : 'Noite a partir das 19h · grátis até 1 km, depois R$ 2,00/km'}
                     </span>
                   </button>
@@ -3509,17 +3509,16 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
                   <button
                     type="button"
                     disabled={loadingCep}
+                    aria-pressed={deliveryMode === 'pickup'}
                     onClick={() => handleSelectDeliveryMode('pickup')}
-                    className={`py-2.5 px-3 rounded-2xl border text-left transition-all flex sm:flex-col items-center sm:items-start justify-between gap-1 ${
+                    className={`py-2.5 px-2 sm:px-3 rounded-2xl border-2 text-left transition-all flex flex-col items-start justify-start gap-1 h-full ${
                       deliveryMode === 'pickup'
-                        ? 'border-emerald-500 bg-emerald-50 text-emerald-800 shadow-xs'
+                        ? 'border-emerald-500 bg-emerald-50 text-emerald-800 shadow-sm ring-2 ring-emerald-200'
                         : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
                     }`}
                   >
-                    <span className="flex items-center gap-1.5 text-xs font-extrabold">
-                      <Store className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <span>Retirada</span>
-                    </span>
+                    <Store className="w-5 h-5 text-emerald-600 shrink-0" />
+                    <span className="text-[11px] sm:text-xs font-extrabold leading-tight">Retirada</span>
                     <span className="text-[10px] leading-tight opacity-85">
                       Bosque Tropical · sem taxa de entrega
                     </span>

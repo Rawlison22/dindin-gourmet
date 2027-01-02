@@ -813,12 +813,15 @@ export function EncomendaPage({
 
           <section className={sectionCls}>
             <h3 className={sectionTitleCls}>Entrega flash ou retirada</h3>
+            {/* Caixas lado a lado em uma linha, igual ao checkout normal */}
             <div className="grid grid-cols-2 gap-2">
-              <button type="button" onClick={() => { setFulfillment('flash'); setError(''); }} className={optionCls(fulfillment === 'flash')}>
-                🛵 Entrega Flash
+              <button type="button" aria-pressed={fulfillment === 'flash'} onClick={() => { setFulfillment('flash'); setError(''); }} className={optionCls(fulfillment === 'flash') + ' text-left flex flex-col items-start gap-1 h-full' + (fulfillment === 'flash' ? ' border-2 ring-2 ring-fuchsia-200 dark:ring-fuchsia-800' : '')}>
+                <span>🛵 Entrega Flash</span>
+                <span className="text-[11px] font-semibold leading-tight opacity-80">Calculada pelo endereço · a partir de R$ 5,00</span>
               </button>
-              <button type="button" onClick={() => { setFulfillment('pickup'); setError(''); }} className={optionCls(fulfillment === 'pickup')}>
-                🏪 Retirada no local
+              <button type="button" aria-pressed={fulfillment === 'pickup'} onClick={() => { setFulfillment('pickup'); setError(''); }} className={optionCls(fulfillment === 'pickup') + ' text-left flex flex-col items-start gap-1 h-full' + (fulfillment === 'pickup' ? ' border-2 ring-2 ring-fuchsia-200 dark:ring-fuchsia-800' : '')}>
+                <span>🏪 Retirada no local</span>
+                <span className="text-[11px] font-semibold leading-tight opacity-80">Bosque Tropical · sem taxa de entrega</span>
               </button>
             </div>
             {fulfillment === 'flash' ? (
