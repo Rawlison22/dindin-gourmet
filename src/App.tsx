@@ -3407,16 +3407,18 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
                     disabled={loadingCep}
                     aria-pressed={deliveryMode === 'flash'}
                     onClick={() => handleSelectDeliveryMode('flash')}
-                    className={`py-3 px-3 rounded-2xl border-2 text-left transition-all flex flex-col items-start justify-start gap-1 h-full ${
+                    className={`py-3 px-3 rounded-2xl border-2 text-left transition-all flex flex-row items-center gap-2.5 h-full ${
                       deliveryMode === 'flash'
                         ? 'border-amber-500 bg-amber-50 text-amber-900 shadow-sm ring-2 ring-amber-200'
                         : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
                     }`}
                   >
                     <Zap className="w-6 h-6 text-amber-500 shrink-0" />
-                    <span className="text-sm font-extrabold leading-tight">Entrega Flash (Moto)</span>
-                    <span className="text-[11px] leading-tight opacity-85">
-                      Receber em casa · qualquer hora · a partir de R$ 5,00
+                    <span className="flex flex-col gap-1 min-w-0">
+                      <span className="text-sm font-extrabold leading-tight">Entrega Flash (Moto)</span>
+                      <span className="text-[11px] leading-tight opacity-85">
+                        Receber em casa · qualquer hora · a partir de R$ 5,00
+                      </span>
                     </span>
                   </button>
 
@@ -3425,16 +3427,18 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
                     disabled={loadingCep}
                     aria-pressed={deliveryMode === 'pickup'}
                     onClick={() => handleSelectDeliveryMode('pickup')}
-                    className={`py-3 px-3 rounded-2xl border-2 text-left transition-all flex flex-col items-start justify-start gap-1 h-full ${
+                    className={`py-3 px-3 rounded-2xl border-2 text-left transition-all flex flex-row items-center gap-2.5 h-full ${
                       deliveryMode === 'pickup'
                         ? 'border-emerald-500 bg-emerald-50 text-emerald-800 shadow-sm ring-2 ring-emerald-200'
                         : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
                     }`}
                   >
                     <Store className="w-6 h-6 text-emerald-600 shrink-0" />
-                    <span className="text-sm font-extrabold leading-tight">Retirada</span>
-                    <span className="text-[11px] leading-tight opacity-85">
-                      Condomínio Bosque Tropical · sem taxa de entrega
+                    <span className="flex flex-col gap-1 min-w-0">
+                      <span className="text-sm font-extrabold leading-tight">Retirada</span>
+                      <span className="text-[11px] leading-tight opacity-85">
+                        Condomínio Bosque Tropical · sem taxa de entrega
+                      </span>
                     </span>
                   </button>
                 </div>

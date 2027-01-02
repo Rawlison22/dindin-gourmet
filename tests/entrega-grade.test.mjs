@@ -73,3 +73,18 @@ test('PC: checkout em coluna única centralizada, resumo no final da lista', () 
   assert.ok(order.every((pos) => pos >= 0));
   assert.deepEqual([...order].sort((a, b) => a - b), order);
 });
+
+test('ícone à esquerda do texto, centralizado verticalmente (checkout e encomenda)', () => {
+  // Checkout: botões em linha (flex-row items-center), ícone antes do bloco de texto.
+  assert.equal((checkoutBlock.match(/flex flex-row items-center gap-2\.5/g) || []).length, 2);
+  assert.doesNotMatch(checkoutBlock, /flex flex-col items-start/);
+  assert.match(checkoutBlock, /<Zap[^>]*\/>\s*<span className="flex flex-col gap-1 min-w-0">/);
+  assert.match(checkoutBlock, /<Store[^>]*\/>\s*<span className="flex flex-col gap-1 min-w-0">/);
+  // Encomenda: mesmo padrão.
+  const block = encomenda.slice(
+    encomenda.indexOf('Você vai Retirar ou Receber ?'),
+    encomenda.indexOf("fulfillment === 'flash' ? ("),
+  );
+  assert.equal((block.match(/flex flex-row items-center gap-2\.5/g) || []).length, 2);
+  assert.doesNotMatch(block, /flex flex-col items-start/);
+});
