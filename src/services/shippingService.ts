@@ -26,8 +26,8 @@ const FLASH_EXTRA_BASE = 5;
 
 // ---------- Utilidades puras do checkout (testáveis, sem dependências) ----------
 
-// Regra do dono: frete grátis até 1 km SOMENTE na entrega agendada; a Flash
-// sempre cobra (taxa da agendada + base, com mínimo de R$ 5,00).
+// Regra do dono (2027-01-02): só Flash e Retirada. A Flash sempre cobra
+// (base de R$ 5,00 + distância excedente); retirada sem taxa.
 export const SHIPPING_RULES = {
   freeRadiusKm: FREE_RADIUS_KM,
   extraFeePerKm: EXTRA_FEE_PER_KM,
@@ -39,7 +39,7 @@ export function feeForMode(
   mode: DeliveryMode
 ): number {
   if (mode === 'pickup') return 0;
-  return mode === 'flash' ? quote.flashFee : quote.normalFee;
+  return quote.flashFee;
 }
 
 // Snapshot da cotação: se CEP/número/modalidade/endereço mudarem durante o
@@ -92,8 +92,8 @@ export function matchesSearch(query: string, ...fields: (string | undefined)[]):
   return terms.every((term) => haystack.includes(term));
 }
 
-// Chave do endereço cotado (sem modalidade): a cotação traz normalFee e
-// flashFee, então trocar Flash <-> Agendada reusa a mesma cotação (F5).
+// Chave do endereço cotado (sem modalidade): trocar Flash <-> Retirada
+// reusa a mesma cotação do endereço (F5).
 export function addressQuoteKey(input: Omit<QuoteSnapshotInput, 'deliveryMode'>): string {
   return quoteSnapshotKey({ ...input, deliveryMode: 'flash' }).split('|').filter((_, i) => i !== 2).join('|');
 }
@@ -449,6 +449,30 @@ export function pickFallbackGeocode(
   return streetLevel;
 }
 
+// Último recurso da reserva (relato do Luan, 2027-01-02): rua real fora do
+// OSM — Rua Susana Carreira Câmara de Mendonça, 58066-074 — não geocodifica
+// no Photon. A AwesomeAPI traz coordenadas do trecho do CEP; só aceita com
+// CEP idêntico e rua/cidade conferindo, na região da loja.
+export function pickAwesomeCepCoords(
+  data: Record<string, unknown> | null | undefined,
+  expected: { cep: string; street: string; city: string }
+): { lat: number; lon: number } | null {
+  const lat = Number(data?.lat);
+  const lon = Number(data?.lng);
+  if (!isWithinRegion(lat, lon)) return null;
+  if (String(data?.cep ?? '').replace(/\D/g, '') !== expected.cep.replace(/\D/g, '')) return null;
+  const norm = (v: unknown) =>
+    String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  if (norm(data?.city) !== norm(expected.city)) return null;
+  const tokens = (v: unknown) =>
+    norm(v).replace(/^(rua|avenida|av|travessa|alameda|estrada|rodovia|praca|largo|beco|via)\s+/, '').split(' ').filter((t) => t.length > 2);
+  const expectedTokens = tokens(expected.street);
+  const candidate = new Set(tokens(data?.address));
+  const hits = expectedTokens.filter((t) => candidate.has(t)).length;
+  if (expectedTokens.length === 0 || hits < Math.ceil(expectedTokens.length * 0.6)) return null;
+  return { lat, lon };
+}
+
 export async function calculateShippingByCep(input: string | ShippingInput): Promise<ShippingResult> {
   const opts: ShippingInput = typeof input === 'string' ? { cep: input, number: '' } : input;
   const cleanCep = opts.cep.replace(/\D/g, '');
@@ -585,6 +609,30 @@ export async function calculateShippingByCep(input: string | ShippingInput): Pro
       }
     } catch {
       // tenta próxima consulta
+    }
+  }
+
+  if (destLat === null || destLon === null) {
+    // Rua fora do OSM: coordenadas do trecho do CEP (validado acima).
+    try {
+      const awesomeRes = await fetchWithTimeout(
+        `https://cep.awesomeapi.com.br/json/${cleanCep}`,
+        {},
+        8000
+      );
+      if (awesomeRes.ok) {
+        const picked = pickAwesomeCepCoords(await awesomeRes.json(), {
+          cep: cleanCep,
+          street,
+          city: localidade,
+        });
+        if (picked) {
+          destLat = picked.lat;
+          destLon = picked.lon;
+        }
+      }
+    } catch {
+      // segue para o erro claro abaixo
     }
   }
 

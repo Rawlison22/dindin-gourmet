@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { FieldValue } from 'firebase-admin/firestore';
-import { MAX_DELIVERY_DISTANCE_KM, validateScheduledWindow } from './_shipping.js';
+import { MAX_DELIVERY_DISTANCE_KM } from './_shipping.js';
 
 export class OrderError extends Error {
   constructor(message, code = 'invalid') {
@@ -342,18 +342,16 @@ function validateInput(raw, now = Date.now()) {
   const cepDigits = String(c.cep || '').replace(/\D/g, '').slice(0, 8);
   const rawMode = raw?.deliveryMode || c.deliveryMode;
   const deliveryMode = pickup ? 'pickup' : rawMode === 'scheduled' ? 'scheduled' : 'flash';
-  let scheduledDate = '';
-  let scheduledTime = '';
+  // Agendada removida (2027-01-02): recusa já na normalização, antes de
+  // qualquer validação de janela/estoque. Pedidos antigos não passam aqui.
   if (deliveryMode === 'scheduled') {
-    const sched = validateScheduledWindow(
-      raw?.scheduledDate || c.scheduledDate,
-      raw?.scheduledTime || c.scheduledTime,
-      now
+    throw new OrderError(
+      'Essa forma de entrega não está mais disponível. Escolha a Entrega Flash ou a retirada no local.',
+      'scheduled_unavailable'
     );
-    if (!sched.ok) throw new OrderError(sched.error, 'invalid_schedule');
-    scheduledDate = sched.scheduledDate;
-    scheduledTime = sched.scheduledTime;
   }
+  const scheduledDate = '';
+  const scheduledTime = '';
 
   const distanceKm = pickup ? 0 : Number(c.distanceKm);
   if (!pickup && (!Number.isFinite(distanceKm) || distanceKm < 0 || distanceKm > MAX_DELIVERY_DISTANCE_KM)) {
@@ -704,17 +702,13 @@ export async function placeOrder(db, raw, { now = Date.now() } = {}) {
       const msg = str(storeSnap.data()?.closedMessage, 240) || 'A loja está fechada no momento para novos pedidos.';
       throw new OrderError(msg, 'store_closed');
     }
-    // Interruptor do painel: entrega agendada desligada pelo dono (ele faz
-    // as entregas agendadas). Campo ausente = disponível, como sempre.
-    // Recusa ANTES de qualquer baixa de estoque/cupom, com mensagem clara;
-    // flash e retirada seguem normais.
-    if (
-      input.deliveryMode === 'scheduled' &&
-      storeSnap.exists &&
-      storeSnap.data()?.scheduledDeliveryEnabled === false
-    ) {
+    // Agendada removida de tudo (2027-01-02): pedido novo nesse modo é
+    // recusado sempre, mesmo vindo de página antiga em cache. Pedidos
+    // antigos já gravados continuam legíveis no painel. Flash e retirada
+    // seguem normais; recusa antes de qualquer baixa de estoque/cupom.
+    if (input.deliveryMode === 'scheduled') {
       throw new OrderError(
-        'A entrega agendada está indisponível no momento. Escolha a Entrega Flash ou a retirada no local, ou fale com a loja.',
+        'Essa forma de entrega não está mais disponível. Escolha a Entrega Flash ou a retirada no local.',
         'scheduled_unavailable'
       );
     }

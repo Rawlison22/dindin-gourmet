@@ -52,7 +52,6 @@ import {
 import { checkLowStockPush, isPushSupported, sendProductHighlightPush, sendRestockPush } from '../services/pushService';
 import { recordManualStockLog, recordManualStockLogResult } from '../services/stockLogService';
 import {
-  saveScheduledDeliveryEnabled,
   saveStoreSettings,
 } from '../services/storeSettingsService';
 import { isCombo, orderItemComboDescription, unitsAvailable } from '../stock';
@@ -512,30 +511,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setAdminMessage('Não foi possível salvar o status da loja.');
     } finally {
       setSavingStoreStatus(false);
-    }
-  };
-
-  // Interruptor da entrega agendada (noites em que o Luan não entrega):
-  // desligada = checkout mostra indisponível e o servidor recusa pedidos
-  // agendados novos. Flash e retirada não mudam.
-  const [savingScheduledToggle, setSavingScheduledToggle] = useState(false);
-  const scheduledEnabled = storeSettings.scheduledDeliveryEnabled !== false;
-  const handleToggleScheduled = async (nextEnabled: boolean) => {
-    setSavingScheduledToggle(true);
-    setAdminMessage('Salvando entrega agendada...');
-    try {
-      await saveScheduledDeliveryEnabled(nextEnabled, storeSettings);
-      setAdminMessage(
-        nextEnabled
-          ? 'Entrega agendada LIGADA: clientes já podem pedir agendado de novo.'
-          : 'Entrega agendada DESLIGADA: o site mostra indisponível e não aceita pedido agendado novo. Flash e retirada seguem normais.'
-      );
-    } catch {
-      setAdminMessage(
-        'Não foi possível salvar a entrega agendada. Se as regras novas do Firebase (firestore.rules) ainda não foram publicadas, publique e tente de novo — por enquanto a agendada continua como está.'
-      );
-    } finally {
-      setSavingScheduledToggle(false);
     }
   };
 
@@ -2033,7 +2008,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         className="relative overflow-x-clip -mx-3 sm:-mx-4 lg:-mx-8 px-3 sm:px-4 lg:px-8"
       >
       {/* Aba Painel da loja: card de controle (loja aberta/fechada, entrega
-          agendada, alertas, som e Sair) só aparece aqui, não acima das
+          alertas, som e Sair) só aparece aqui, não acima das
           outras abas. */}
       {(adminSection === 'panel' || adminSwipeNeighbor === 'panel') && (
         <div {...adminSlideProps('panel', 'space-y-4')}>
@@ -2104,44 +2079,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   : 'Abrir loja agora'}
             </button>
           </div>
-          {/* Interruptor da entrega agendada (noite) */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2">
-            <span className="text-xs font-bold flex items-center gap-1.5">
-              <span
-                className={`w-2.5 h-2.5 rounded-full ${
-                  scheduledEnabled ? 'bg-emerald-400' : 'bg-rose-400'
-                }`}
-              />
-              {scheduledEnabled
-                ? 'Entrega agendada DISPONÍVEL (noite)'
-                : 'Entrega agendada INDISPONÍVEL (desligada por você)'}
-            </span>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={scheduledEnabled}
-              aria-label="Entrega agendada disponível"
-              disabled={savingScheduledToggle}
-              onClick={() => void handleToggleScheduled(!scheduledEnabled)}
-              className={`px-3 py-1 rounded-full text-xs font-bold transition-all disabled:opacity-50 ${
-                scheduledEnabled
-                  ? 'bg-rose-500 hover:bg-rose-600 text-white'
-                  : 'bg-emerald-500 hover:bg-emerald-600 text-white'
-              }`}
-            >
-              {savingScheduledToggle
-                ? 'Salvando...'
-                : scheduledEnabled
-                  ? 'Desligar entrega agendada'
-                  : 'Ligar entrega agendada'}
-            </button>
-          </div>
-          {!scheduledEnabled && (
-            <p className="text-[11px] text-slate-200">
-              No site, o botão "Entrega Agendada" aparece indisponível e nenhum pedido agendado
-              novo é aceito. Entrega flash e retirada continuam normais.
-            </p>
-          )}
           {!storeSettings.open && (
             <div className="flex gap-2">
               <input

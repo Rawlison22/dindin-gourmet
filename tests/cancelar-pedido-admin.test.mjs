@@ -317,23 +317,13 @@ test('modal de cancelar avisa reembolso quando o pedido está pago', () => {
   assert.match(adminSource, /REEMBOLSADO ao cliente/);
 });
 
-test('banner da página inicial segue o interruptor da agendada', () => {
-  const on = homeDeliveryBanner(true);
-  assert.match(on.title, /Frete GRÁTIS até 1 km na entrega agendada/);
-
-  const off = homeDeliveryBanner(false);
-  assert.match(off.badge, /indisponível no momento/);
-  assert.doesNotMatch(`${off.badge} ${off.title} ${off.detail}`, /GRÁTIS|grátis/);
-  assert.match(off.title, /Entrega Flash/);
-  assert.match(off.detail, /sempre cobra/);
-
-  // O interruptor vem do settings/store: só false explícito desliga.
-  assert.equal(
-    normalizeStoreSettings({ scheduledDeliveryEnabled: false }).scheduledDeliveryEnabled,
-    false
-  );
-  assert.equal(normalizeStoreSettings({}).scheduledDeliveryEnabled, true);
-  // E o App usa o banner condicionado, não texto fixo.
-  assert.match(appSource, /const deliveryBanner = homeDeliveryBanner\(!scheduledUnavailable\)/);
+test('vitrine sem banner grande de frete: só faixinha curtinha (2027-01-02)', () => {
+  // Luan pediu pra tirar a mensagem inicial grande com a moto animada —
+  // escondia os dindins. Fica só a frase dele, bem menorzinha.
+  const banner = homeDeliveryBanner();
+  assert.equal(banner.title, 'Receba seu dindin geladinho na hora');
+  assert.doesNotMatch(banner.title, /agendada|GRÁTIS|frete/i);
+  assert.match(appSource, /const deliveryBanner = homeDeliveryBanner\(\)/);
   assert.match(appSource, /\{deliveryBanner\.title\}/);
+  assert.doesNotMatch(appSource, /animate-moto-ride|animate-road-dash/);
 });

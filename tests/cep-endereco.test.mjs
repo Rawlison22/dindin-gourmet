@@ -11,6 +11,7 @@ import {
   isShippingApiUnavailable,
   buildMapsRouteUrl,
   pickFallbackGeocode,
+  pickAwesomeCepCoords,
   reconcileAddressFieldErrors,
 } from '../src/services/shippingService.ts';
 import { readFileSync } from 'node:fs';
@@ -318,4 +319,26 @@ test('reserva do navegador: valida rua/cidade e prefere o número exato, igual a
   // Sem o número exato, centroide da rua serve para distância; número errado, não.
   assert.deepEqual(pickFallbackGeocode([wrongNumber, centroid], expected), { lat: -7.2060163, lon: -34.8502116 });
   assert.equal(pickFallbackGeocode([otherStreet], expected), null);
+});
+
+test('rua fora do OSM (Susana Carreira, 58066-074): trecho do CEP validado', () => {
+  // Resposta real da AwesomeAPI para o CEP do relato do Luan (2027-01-02).
+  const awesome = {
+    cep: '58066074', address: 'Rua Susana Carreira Câmara de Mendonça',
+    state: 'PB', district: 'Muçumagro', lat: '-7.21043', lng: '-34.84008',
+    city: 'João Pessoa',
+  };
+  const expected = {
+    street: 'Rua Susana Carreira Câmara de Mendonça',
+    city: 'João Pessoa', uf: 'PB', cep: '58066074',
+  };
+  assert.deepEqual(shipping.validateAwesomeCepResult(awesome, expected),
+    { lat: -7.21043, lon: -34.84008, precise: false });
+  assert.deepEqual(pickAwesomeCepCoords(awesome, expected),
+    { lat: -7.21043, lon: -34.84008 });
+  // CEP/rua/cidade divergentes continuam recusados.
+  assert.equal(shipping.validateAwesomeCepResult({ ...awesome, cep: '58066126' }, expected), null);
+  assert.equal(shipping.validateAwesomeCepResult({ ...awesome, address: 'Rua Rosa Mística' }, expected), null);
+  assert.equal(shipping.validateAwesomeCepResult({ ...awesome, city: 'Cabedelo' }, expected), null);
+  assert.equal(pickAwesomeCepCoords({ ...awesome, address: 'Rua Rosa Mística' }, expected), null);
 });

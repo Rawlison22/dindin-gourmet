@@ -204,8 +204,6 @@ function realPayload(mode, overrides = {}) {
   const built = buildCheckoutPayload({
     profile: { ...profile, ...(overrides.profile || {}) },
     deliveryMode: mode,
-    scheduledDate: '2026-12-22',
-    scheduledTime: '19:00',
     items: [{ productId: 'manga', quantity: 2 }],
     deliveryFee: mode === 'flash' ? 5 : 0,
     distanceKm: 0.5,
@@ -229,17 +227,19 @@ test('complemento: payload real flash com complemento é aceito e salvo', async 
   assert.equal(db.get('products/manga').stock, 8);
 });
 
-test('complemento: payload real agendada com complemento é aceito e salvo', async () => {
+test('agendada removida: payload nesse modo é recusado, sem pedido nem baixa', async () => {
   const db = baseDb();
-  const order = await placeOrder(db, realPayload('scheduled'), { now: NOW });
-  const saved = db.get(`orders/${order.id}`);
-  assert.equal(saved.customer.complement, 'Bloco B, apto 202');
-  assert.equal(saved.scheduledDate, '2026-12-22');
-  assert.equal(saved.scheduledTime, '19:00');
+  await assert.rejects(placeOrder(db, realPayload('scheduled'), { now: NOW }), (err) => {
+    assert.equal(err.code, 'scheduled_unavailable');
+    assert.match(err.message, /não está mais disponível/i);
+    return true;
+  });
+  assert.equal(db.get('products/manga').stock, 10);
+  assert.equal([...db.store.keys()].filter((k) => k.startsWith('orders/')).length, 0);
 });
 
-test('complemento: sem complemento (vazio) não bloqueia flash nem agendada', async () => {
-  for (const mode of ['flash', 'scheduled']) {
+test('complemento: sem complemento (vazio) não bloqueia flash nem retirada', async () => {
+  for (const mode of ['flash', 'pickup']) {
     const db = baseDb();
     const order = await placeOrder(
       db,
@@ -251,7 +251,7 @@ test('complemento: sem complemento (vazio) não bloqueia flash nem agendada', as
 });
 
 test('complemento: pedido antigo sem o campo (página em cache) é aceito', async () => {
-  for (const mode of ['flash', 'scheduled']) {
+  for (const mode of ['flash', 'pickup']) {
     const db = baseDb();
     const payload = realPayload(mode);
     delete payload.customer.complement;
@@ -266,56 +266,19 @@ test('complemento: retirada limpa o complemento', () => {
   assert.equal(payload.deliveryFee, 0);
 });
 
-// ---------- 2) Toggle da entrega agendada ----------
-test('toggle: settings ausente/malformado = agendada disponível (padrão)', () => {
-  assert.equal(normalizeStoreSettings(null).scheduledDeliveryEnabled, true);
-  assert.equal(normalizeStoreSettings({}).scheduledDeliveryEnabled, true);
-  assert.equal(
-    normalizeStoreSettings({ open: true, closedMessage: 'x' }).scheduledDeliveryEnabled,
-    true
-  );
-  assert.equal(
-    normalizeStoreSettings({ open: true, scheduledDeliveryEnabled: 'sim' })
-      .scheduledDeliveryEnabled,
-    true
-  );
-  assert.equal(
-    normalizeStoreSettings({ open: true, scheduledDeliveryEnabled: false })
-      .scheduledDeliveryEnabled,
-    false
-  );
-  assert.equal(
-    normalizeStoreSettings({ open: true, scheduledDeliveryEnabled: true })
-      .scheduledDeliveryEnabled,
-    true
-  );
-});
-
-test('toggle ligado (agendada desligada): servidor recusa agendada com mensagem clara, sem pedido nem baixa de estoque', async () => {
-  const db = baseDb({ open: true, closedMessage: 'x', scheduledDeliveryEnabled: false });
-  await assert.rejects(placeOrder(db, realPayload('scheduled'), { now: NOW }), (err) => {
-    assert.equal(err.code, 'scheduled_unavailable');
-    assert.match(err.message, /entrega agendada está indisponível/i);
-    return true;
-  });
-  assert.equal(db.get('products/manga').stock, 10);
-  assert.equal([...db.store.keys()].filter((k) => k.startsWith('orders/')).length, 0);
-});
-
-test('toggle desligado/ausente: agendada funciona como hoje', async () => {
-  for (const settings of [undefined, { open: true, closedMessage: 'x' }, { open: true, closedMessage: 'x', scheduledDeliveryEnabled: true }]) {
+// ---------- 2) Agendada removida (2027-01-02) ----------
+test('agendada recusada com qualquer settings (legado ignorado); flash/retirada normais', async () => {
+  for (const settings of [undefined, { open: true, closedMessage: 'x' }, { open: true, closedMessage: 'x', scheduledDeliveryEnabled: true }, { open: true, closedMessage: 'x', scheduledDeliveryEnabled: false }]) {
     const db = baseDb(settings);
-    const order = await placeOrder(db, realPayload('scheduled'), { now: NOW });
-    assert.equal(db.get(`orders/${order.id}`).deliveryMode, 'scheduled');
+    await assert.rejects(placeOrder(db, realPayload('scheduled'), { now: NOW }), (err) => {
+      assert.equal(err.code, 'scheduled_unavailable');
+      return true;
+    });
+    const flash = await placeOrder(db, realPayload('flash'), { now: NOW });
+    assert.equal(db.get(`orders/${flash.id}`).deliveryMode, 'flash');
+    const pickup = await placeOrder(db, realPayload('pickup'), { now: NOW });
+    assert.equal(db.get(`orders/${pickup.id}`).deliveryMode, 'pickup');
   }
-});
-
-test('toggle ligado: flash e retirada seguem normais', async () => {
-  const db = baseDb({ open: true, closedMessage: 'x', scheduledDeliveryEnabled: false });
-  const flash = await placeOrder(db, realPayload('flash'), { now: NOW });
-  assert.equal(db.get(`orders/${flash.id}`).deliveryMode, 'flash');
-  const pickup = await placeOrder(db, realPayload('pickup'), { now: NOW });
-  assert.equal(db.get(`orders/${pickup.id}`).deliveryMode, 'pickup');
 });
 
 // ---------- 3) Link de acompanhamento da flash ----------

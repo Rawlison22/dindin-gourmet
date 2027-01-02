@@ -16,18 +16,20 @@ test('desktop: grade de produtos com 4 colunas em lg, 2/3 abaixo', () => {
   assert.match(app, /grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4/);
 });
 
-test('desktop: checkout em duas colunas com resumo fixo em lg', () => {
-  assert.match(app, /lg:grid lg:grid-cols-\[minmax\(0,1fr\)_24rem\]/);
-  assert.match(app, /lg:col-start-2 lg:row-start-1 lg:sticky/);
-  assert.match(css, /@media \(min-width: 1024px\) \{\s*\.checkout-form > \[role='alert'\]/);
+test('desktop: checkout em coluna única centralizada, resumo no final', () => {
+  // Luan (2027-01-02): pagamento/resumo não vai na direita no PC;
+  // fica no final da lista, em sequência, sem coluna lateral.
+  assert.match(app, /checkout-form space-y-4 lg:space-y-6 w-full lg:max-w-3xl lg:mx-auto/);
+  assert.doesNotMatch(app, /lg:grid-cols-\[minmax\(0,1fr\)_24rem\]|lg:col-start-2|lg:sticky/);
+  assert.doesNotMatch(css, /\.checkout-form > \[role='alert'\]/);
 });
 
 test('regras da loja preservadas no layout novo', () => {
-  // Textos do banner moram em homeDeliveryBanner (normalize.ts), ligados ao
-  // interruptor da agendada; o App só renderiza o resultado.
+  // Faixinha da vitrine (2027-01-02): banner grande de frete com moto
+  // animada removido a pedido do Luan; frase curtinha em homeDeliveryBanner.
   const normalize = readFileSync(new URL('../src/normalize.ts', import.meta.url), 'utf8');
-  assert.match(normalize, /Frete GRÁTIS até 1 km na entrega agendada/);
-  assert.match(normalize, /mínimo de R\$ 5,00/);
-  assert.match(normalize, /Muçumago, João Pessoa\/PB/);
+  assert.match(normalize, /Receba seu dindin geladinho na hora/);
+  assert.doesNotMatch(normalize, /Entrega agendada/);
   assert.match(app, /\{deliveryBanner\.title\}/);
+  assert.doesNotMatch(app, /animate-moto-ride|animate-road-dash/);
 });
