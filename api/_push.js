@@ -92,6 +92,37 @@ export async function consumeAlertQuota(channel = 'admin', db = null) {
 
 const PUSH_CONCURRENCY = 40; // paralelismo limitado do broadcast (N10)
 
+// ---------- Validade do push (não entregar aviso velho) ----------
+// Sem TTL explícito, a biblioteca web-push usa 4 SEMANAS: o serviço de
+// push (FCM/APNs) guarda a mensagem enquanto o aparelho/navegador está
+// fechado e entrega TUDO de uma vez ao reabrir — inclusive avisos de dias
+// atrás (relato do Luan em 2027-01-02). Aviso de pedido/status só faz
+// sentido recente: passado o TTL, o serviço descarta e nada chega.
+// O payload leva sentAt + maxAgeMs para o service worker descartar
+// também qualquer entrega atrasada que escape do TTL.
+export const PUSH_TTL_SECONDS = {
+  admin: 60 * 60, // pedido novo/pagamento/atenção/feedback: 1 h
+  orderStatus: 2 * 60 * 60, // status do pedido ao cliente: 2 h
+  default: 60 * 60, // nenhum chamador volta ao padrão de 4 semanas
+};
+const PUSH_MAX_AGE_GRACE_MS = 10 * 60 * 1000; // folga de trânsito/relógio
+
+// Pura/testável: resolve o TTL (segundos) e monta o payload com carimbo.
+export function resolvePushTtlSeconds(ttl) {
+  if (ttl === null || ttl === undefined || ttl === '') return PUSH_TTL_SECONDS.default;
+  const value = Number(ttl);
+  return Number.isFinite(value) && value >= 0 ? value : PUSH_TTL_SECONDS.default;
+}
+
+export function buildPushPayload(payloadObj, { ttl, now = Date.now() } = {}) {
+  const ttlSeconds = resolvePushTtlSeconds(ttl);
+  return {
+    ...payloadObj,
+    sentAt: now,
+    maxAgeMs: ttlSeconds * 1000 + PUSH_MAX_AGE_GRACE_MS,
+  };
+}
+
 // Erro permanente da assinatura (chave/endpoint inválidos): apagar o
 // documento para não envenenar os próximos envios (S7). 413 (payload) e
 // erros transitórios (429/5xx/rede) NÃO apagam.
@@ -115,10 +146,12 @@ function isUsableStoredSubscription(sub) {
 }
 
 // Envia com paralelismo limitado (pool de workers) e limpa assinaturas
-// mortas/inválidas. ttl: quanto tempo o aviso vale com o aparelho offline.
+// mortas/inválidas. ttl (segundos): quanto tempo o aviso vale com o
+// aparelho offline — SEMPRE explícito, nunca o padrão de 4 semanas.
 async function deliverPushToDocs(docs, payloadObj, { ttl } = {}) {
-  const payload = JSON.stringify(payloadObj);
-  const options = { timeout: 8000, ...(ttl ? { TTL: ttl } : {}) };
+  const ttlSeconds = resolvePushTtlSeconds(ttl);
+  const payload = JSON.stringify(buildPushPayload(payloadObj, { ttl: ttlSeconds }));
+  const options = { timeout: 8000, TTL: ttlSeconds };
   let sent = 0;
   let cursor = 0;
 
@@ -292,15 +325,19 @@ export async function sendOrderStatusPush(orderId, status) {
   if (subsSnap.empty) return { ok: true, sent: 0 };
 
   const pushUrl = orderStatusPushUrl({ ...order, id: orderId }, status);
-  const sent = await deliverPushToDocs(subsSnap.docs, {
-    title: copy.title,
-    body:
-      pushUrl.includes('track=')
-        ? `O entregador já está a caminho com seu pedido ${orderId}! Toque para acompanhar a entrega.`
-        : copy.body(orderId),
-    url: pushUrl,
-    tag: `order-${orderId}`,
-  });
+  const sent = await deliverPushToDocs(
+    subsSnap.docs,
+    {
+      title: copy.title,
+      body:
+        pushUrl.includes('track=')
+          ? `O entregador já está a caminho com seu pedido ${orderId}! Toque para acompanhar a entrega.`
+          : copy.body(orderId),
+      url: pushUrl,
+      tag: `order-${orderId}`,
+    },
+    { ttl: PUSH_TTL_SECONDS.orderStatus }
+  );
 
   // Marca entrega para liberar e iniciar lembretes aleatórios e insistentes
   // de avaliação (encomenda/mini fica fora).
@@ -345,12 +382,16 @@ export async function sendAdminPush({
 
   if (subsSnap.empty) return { ok: true, sent: 0 };
 
-  const sent = await deliverPushToDocs(subsSnap.docs, {
-    title,
-    body,
-    url,
-    tag,
-  });
+  const sent = await deliverPushToDocs(
+    subsSnap.docs,
+    {
+      title,
+      body,
+      url,
+      tag,
+    },
+    { ttl: PUSH_TTL_SECONDS.admin }
+  );
 
   return { ok: true, sent };
 }

@@ -32,7 +32,7 @@ import {
 import { sweepExpiredOnServer } from '../services/orderService';
 import { adminMessageKind, escapeCsvCell, parseStockInput, summarizeAccounting } from '../normalize';
 import { parseMoneyBR } from '../services/shippingService';
-import { playNotificationSound } from '../services/notificationSound';
+import { playNotificationSound, shouldAlertNewOrders } from '../services/notificationSound';
 import { deleteCoupon, normalizeCouponCode, saveCoupon, toggleCouponActive } from '../services/couponService';
 import {
   INLINE_BUDGET_CHARS,
@@ -455,13 +455,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       return true;
     }
   });
-  const prevOrderCountRef = useRef<number | null>(null);
+  // Só pedido realmente novo e recente faz barulho: abrir o painel num
+  // aparelho que ficou dias sem abrir carrega a lista com pedidos
+  // antigos e isso tem que ser silencioso (tela/contadores atualizam).
+  const prevOrderIdsRef = useRef<Set<string> | null>(null);
   useEffect(() => {
-    if (prevOrderCountRef.current !== null && ordersToShowInAdmin.length > prevOrderCountRef.current) {
+    if (shouldAlertNewOrders(prevOrderIdsRef.current, ordersToShowInAdmin)) {
       playNotificationSound(soundEnabled, { vibrate: true });
     }
-    prevOrderCountRef.current = ordersToShowInAdmin.length;
-  }, [ordersToShowInAdmin.length, soundEnabled]);
+    prevOrderIdsRef.current = new Set(ordersToShowInAdmin.map((o) => o.id));
+  }, [ordersToShowInAdmin, soundEnabled]);
 
   const toggleSound = () => {
     setSoundEnabled((prev) => {
