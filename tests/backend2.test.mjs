@@ -289,17 +289,15 @@ test('dinheiro agendado distante expira em 2h da criação, não na entrega', ()
   assert.equal(cashExpiresAt({ deliveryMode: 'flash' }, NOW), NOW + 2 * 60 * 60 * 1000);
 });
 
-test('pedido em dinheiro agendado nasce com prazo de confirmação de 2h', async () => {
+test('pedido em dinheiro flash nasce com prazo de confirmação de 2h', async () => {
   const db = baseDb();
   const order = await placeOrder(
     db,
     payload({
       paymentMethod: 'cash',
       pickup: false,
-      deliveryMode: 'scheduled',
-      scheduledDate: '2026-12-25',
-      scheduledTime: '19:00',
-      deliveryFee: 0,
+      deliveryMode: 'flash',
+      deliveryFee: 5,
       customer: {
         guestId: 'guest-123456',
         name: 'Cliente Teste',
@@ -310,9 +308,7 @@ test('pedido em dinheiro agendado nasce com prazo de confirmação de 2h', async
         city: 'João Pessoa - PB',
         number: '33',
         distanceKm: 0.5,
-        deliveryMode: 'scheduled',
-        scheduledDate: '2026-12-25',
-        scheduledTime: '19:00',
+        deliveryMode: 'flash',
       },
     }),
     { now: NOW }

@@ -16,11 +16,11 @@ import {
 } from '../src/services/shippingService.ts';
 import { lowStockLabel } from '../src/stock.ts';
 
-test('regra de frete: grátis até 1 km só na agendada, Flash sempre cobra', () => {
+test('regra de frete: Flash sempre cobra, retirada sem taxa', () => {
   assert.equal(SHIPPING_RULES.freeRadiusKm, 1);
   assert.equal(SHIPPING_RULES.flashExtraBase, 5);
   const quote = { normalFee: 0, flashFee: 5 };
-  assert.equal(feeForMode(quote, 'scheduled'), 0);
+  assert.equal(feeForMode(quote, 'scheduled'), 5); // legado nunca grátis
   assert.equal(feeForMode(quote, 'flash'), 5);
   assert.equal(feeForMode(quote, 'pickup'), 0);
   assert.equal(feeForMode({ normalFee: 4, flashFee: 9 }, 'flash'), 9);

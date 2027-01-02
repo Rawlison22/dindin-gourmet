@@ -738,9 +738,9 @@ export function parseStockInput(raw: string): number | null {
 export const DEFAULT_CLOSED_MESSAGE =
   'Estamos fechados no momento! Voltamos em breve com dindins fresquinhos.';
 
-// Documento ausente/malformado ou campo novo ainda não gravado (regras do
-// Firestore ainda não publicadas, página antiga): loja aberta e entrega
-// agendada DISPONÍVEL, como sempre foi. Só `false` explícito desliga.
+// Documento ausente/malformado: loja aberta. scheduledDeliveryEnabled é
+// legado (agendada removida em 2027-01-02); mantido só p/ não quebrar
+// documentos antigos — nada na vitrine/painel usa mais esse campo.
 export function normalizeStoreSettings(raw: unknown): StoreSettings {
   const d = isRecord(raw) ? raw : {};
   return {
@@ -766,28 +766,18 @@ export function storeClosedOverlayVisible(
   return !adminEntry && settings.open === false;
 }
 
-// Banner da página inicial: com a agendada desligada no painel, ele NÃO
-// pode continuar anunciando frete grátis da agendada (confunde o cliente —
-// o checkout bloqueia, mas a promessa ficava na vitrine). Desligada, o
-// banner avisa a indisponibilidade e empurra flash/retirada; ligada, tudo
-// como sempre (frete grátis até 1 km só na agendada).
-export function homeDeliveryBanner(scheduledDeliveryEnabled: boolean): {
+// Banner da página inicial (2027-01-02): só Entrega Flash e Retirada —
+// a modalidade antiga foi removida de tudo a pedido do Luan, então nada
+// de anunciar frete grátis dela na vitrine.
+export function homeDeliveryBanner(): {
   badge: string;
   title: string;
   detail: string;
 } {
-  if (!scheduledDeliveryEnabled) {
-    return {
-      badge: 'Entrega agendada indisponível no momento',
-      title: 'Hoje sem entrega agendada — peça pela Entrega Flash ou retire no local',
-      detail:
-        'Entrega Flash de moto (qualquer hora) sempre cobra, a partir de R$ 5,00. Retirada no local sem taxa. Fale com a loja para saber quando a agendada volta.',
-    };
-  }
   return {
-    badge: 'Entrega agendada · à noite',
-    title: 'Frete GRÁTIS até 1 km na entrega agendada (Muçumago, João Pessoa/PB)',
+    badge: 'Entrega Flash ou Retirada',
+    title: 'Receba de moto ou retire no Condomínio Bosque Tropical (Muçumago, João Pessoa/PB)',
     detail:
-      'Agendada acima de 1 km: R$ 2,00 por km adicional. Entrega Flash de moto (qualquer hora) sempre cobra: taxa da agendada + R$ 5,00 (mínimo de R$ 5,00).',
+      'Entrega Flash de moto (qualquer hora) sempre cobra, a partir de R$ 5,00. Retirada no local sem taxa de entrega.',
   };
 }

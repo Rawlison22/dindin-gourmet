@@ -58,7 +58,7 @@ test('produção é aba do painel; controles ficam na aba Painel da loja', () =>
   assert.match(panel, /adminSection === 'panel' \|\| adminSwipeNeighbor === 'panel'/);
   const panelTab = panel.indexOf("adminSection === 'panel' || adminSwipeNeighbor === 'panel'");
   const message = panel.indexOf("adminSection === 'production' || adminSwipeNeighbor === 'production'");
-  for (const label of ['Loja ABERTA para pedidos', 'Entrega agendada DISPONÍVEL', 'Alertas do administrador', '>\n              Sair']) {
+  for (const label of ['Loja ABERTA para pedidos', 'Alertas do administrador', '>\n              Sair']) {
     const idx = label.includes('Sair') ? panel.lastIndexOf('Sair') : panel.indexOf(label);
     assert.ok(idx > panelTab && idx < message, `${label} fora da aba Painel`);
   }

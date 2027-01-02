@@ -317,23 +317,13 @@ test('modal de cancelar avisa reembolso quando o pedido está pago', () => {
   assert.match(adminSource, /REEMBOLSADO ao cliente/);
 });
 
-test('banner da página inicial segue o interruptor da agendada', () => {
-  const on = homeDeliveryBanner(true);
-  assert.match(on.title, /Frete GRÁTIS até 1 km na entrega agendada/);
-
-  const off = homeDeliveryBanner(false);
-  assert.match(off.badge, /indisponível no momento/);
-  assert.doesNotMatch(`${off.badge} ${off.title} ${off.detail}`, /GRÁTIS|grátis/);
-  assert.match(off.title, /Entrega Flash/);
-  assert.match(off.detail, /sempre cobra/);
-
-  // O interruptor vem do settings/store: só false explícito desliga.
-  assert.equal(
-    normalizeStoreSettings({ scheduledDeliveryEnabled: false }).scheduledDeliveryEnabled,
-    false
-  );
-  assert.equal(normalizeStoreSettings({}).scheduledDeliveryEnabled, true);
-  // E o App usa o banner condicionado, não texto fixo.
-  assert.match(appSource, /const deliveryBanner = homeDeliveryBanner\(!scheduledUnavailable\)/);
+test('banner da página inicial: só Flash e Retirada, sem agendada', () => {
+  const banner = homeDeliveryBanner();
+  assert.match(banner.badge, /Entrega Flash ou Retirada/);
+  assert.match(banner.title, /Condomínio Bosque Tropical/);
+  assert.match(banner.detail, /sempre cobra, a partir de R\$ 5,00/);
+  assert.match(banner.detail, /Retirada no local sem taxa/);
+  assert.doesNotMatch(`${banner.badge} ${banner.title} ${banner.detail}`, /agendada|GRÁTIS/i);
+  assert.match(appSource, /const deliveryBanner = homeDeliveryBanner\(\)/);
   assert.match(appSource, /\{deliveryBanner\.title\}/);
 });

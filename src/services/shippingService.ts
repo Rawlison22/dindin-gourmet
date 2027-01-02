@@ -26,8 +26,8 @@ const FLASH_EXTRA_BASE = 5;
 
 // ---------- Utilidades puras do checkout (testáveis, sem dependências) ----------
 
-// Regra do dono: frete grátis até 1 km SOMENTE na entrega agendada; a Flash
-// sempre cobra (taxa da agendada + base, com mínimo de R$ 5,00).
+// Regra do dono (2027-01-02): só Flash e Retirada. A Flash sempre cobra
+// (base de R$ 5,00 + distância excedente); retirada sem taxa.
 export const SHIPPING_RULES = {
   freeRadiusKm: FREE_RADIUS_KM,
   extraFeePerKm: EXTRA_FEE_PER_KM,
@@ -39,7 +39,7 @@ export function feeForMode(
   mode: DeliveryMode
 ): number {
   if (mode === 'pickup') return 0;
-  return mode === 'flash' ? quote.flashFee : quote.normalFee;
+  return quote.flashFee;
 }
 
 // Snapshot da cotação: se CEP/número/modalidade/endereço mudarem durante o
@@ -92,8 +92,8 @@ export function matchesSearch(query: string, ...fields: (string | undefined)[]):
   return terms.every((term) => haystack.includes(term));
 }
 
-// Chave do endereço cotado (sem modalidade): a cotação traz normalFee e
-// flashFee, então trocar Flash <-> Agendada reusa a mesma cotação (F5).
+// Chave do endereço cotado (sem modalidade): trocar Flash <-> Retirada
+// reusa a mesma cotação do endereço (F5).
 export function addressQuoteKey(input: Omit<QuoteSnapshotInput, 'deliveryMode'>): string {
   return quoteSnapshotKey({ ...input, deliveryMode: 'flash' }).split('|').filter((_, i) => i !== 2).join('|');
 }

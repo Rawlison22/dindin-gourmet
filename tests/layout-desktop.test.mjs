@@ -23,11 +23,12 @@ test('desktop: checkout em duas colunas com resumo fixo em lg', () => {
 });
 
 test('regras da loja preservadas no layout novo', () => {
-  // Textos do banner moram em homeDeliveryBanner (normalize.ts), ligados ao
-  // interruptor da agendada; o App só renderiza o resultado.
+  // Textos do banner moram em homeDeliveryBanner (normalize.ts): só Flash
+  // e Retirada (agendada removida em 2027-01-02); o App só renderiza.
   const normalize = readFileSync(new URL('../src/normalize.ts', import.meta.url), 'utf8');
-  assert.match(normalize, /Frete GRÁTIS até 1 km na entrega agendada/);
-  assert.match(normalize, /mínimo de R\$ 5,00/);
+  assert.match(normalize, /Entrega Flash ou Retirada/);
+  assert.doesNotMatch(normalize, /Entrega agendada/);
+  assert.match(normalize, /a partir de R\$ 5,00/);
   assert.match(normalize, /Muçumago, João Pessoa\/PB/);
   assert.match(app, /\{deliveryBanner\.title\}/);
 });

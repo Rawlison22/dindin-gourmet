@@ -9,8 +9,6 @@ import { maskCep, maskWhatsappBR } from './shippingService.ts';
 export interface CheckoutPayloadInput {
   profile: CustomerProfile;
   deliveryMode: DeliveryMode;
-  scheduledDate?: string;
-  scheduledTime?: string;
   items: { productId: string; quantity: number }[];
   deliveryFee: number;
   distanceKm?: number;
@@ -53,9 +51,6 @@ export function buildCustomerData(input: CheckoutPayloadInput): CustomerProfile 
     pickup: false,
     deliveryMode,
     distanceKm: input.distanceKm ?? profile.distanceKm,
-    ...(deliveryMode === 'scheduled'
-      ? { scheduledDate: input.scheduledDate, scheduledTime: input.scheduledTime }
-      : {}),
   };
 }
 
@@ -65,9 +60,6 @@ export function buildCheckoutPayload(input: CheckoutPayloadInput) {
   return {
     pickup: pickupMode,
     deliveryMode: input.deliveryMode,
-    ...(input.deliveryMode === 'scheduled'
-      ? { scheduledDate: input.scheduledDate, scheduledTime: input.scheduledTime }
-      : {}),
     customer: buildCustomerData(input),
     items: input.items,
     deliveryFee: pickupMode ? 0 : input.deliveryFee,

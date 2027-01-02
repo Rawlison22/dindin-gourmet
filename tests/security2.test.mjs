@@ -323,9 +323,9 @@ test('frete: orçamento de chamadas externas é duro', () => {
   assert.ok(shipping.MAX_EXTERNAL_CALLS_PER_QUOTE <= 8);
 });
 
-test('frete: grátis até 1 km só agendada; Flash mínimo R$ 5; 1,04 km cobra', () => {
-  assert.equal(shipping.shippingPricing(0.5, 'scheduled').fee, 0);
-  assert.equal(shipping.shippingPricing(1, 'scheduled').fee, 0);
+test('frete: Flash mínimo R$ 5 sempre; modo antigo não ganha grátis', () => {
+  assert.equal(shipping.shippingPricing(0.5, 'scheduled').fee, 5);
+  assert.equal(shipping.shippingPricing(1, 'scheduled').fee, 5);
   assert.ok(shipping.shippingPricing(1.04, 'scheduled').fee > 0);
   assert.equal(shipping.shippingPricing(0.5, 'flash').fee, 5);
   assert.equal(shipping.shippingPricing(0, 'flash').fee, 5);

@@ -56,23 +56,3 @@ export async function saveStoreSettings(
   );
 }
 
-// Interruptor da entrega agendada (painel). Grava o documento completo para
-// as regras validarem o conjunto; se as regras novas ainda não estiverem
-// publicadas no Firebase, a escrita é recusada e o painel avisa — a loja
-// continua vendendo com a agendada disponível, como hoje.
-export async function saveScheduledDeliveryEnabled(
-  enabled: boolean,
-  current: StoreSettings
-): Promise<void> {
-  if (!db) throw new Error('Firebase não configurado');
-  await setDoc(
-    doc(db, 'settings', 'store'),
-    {
-      open: current.open,
-      closedMessage: current.closedMessage.trim() || DEFAULT_STORE_SETTINGS.closedMessage,
-      scheduledDeliveryEnabled: enabled,
-      updatedAt: Date.now(),
-    },
-    { merge: true }
-  );
-}

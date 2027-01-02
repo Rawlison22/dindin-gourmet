@@ -1,8 +1,9 @@
-// Botões de entrega em grade de uma linha (pedido do Luan, 2027-01-02):
-// flash, agendada e retirada em caixas lado a lado também no celular —
-// em lista (grid-cols-1 no mobile) o pessoal se confundia. Regras intactas:
-// frete grátis até 1 km só na agendada, flash a partir de R$ 5,00,
-// retirada sem taxa, agendada desligada continua indisponível.
+// Entrega em grade (pedidos do Luan, 2027-01-02): só Entrega Flash e
+// Retirada, em 2 caixas lado a lado também no celular (em lista o pessoal
+// se confundia); entrega agendada removida de tudo, inclusive mensagens.
+// Título "Você vai Retirar ou Receber ?" maior/destacado. Retirada com
+// nome Condomínio Bosque Tropical + botão Local de Retirada (Maps dele).
+// Regras: flash sempre cobra a partir de R$ 5,00; retirada sem taxa.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -10,36 +11,57 @@ import { readFileSync } from 'node:fs';
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 const app = read('src/App.tsx');
 const encomenda = read('src/components/EncomendaPage.tsx');
+const normalize = read('src/normalize.ts');
+const panel = read('src/components/AdminPanel.tsx');
+const indexHtml = read('index.html');
 
 const checkoutBlock = app.slice(
-  app.indexOf('Como deseja receber?'),
-  app.indexOf('{pickupMode ? (', app.indexOf('Como deseja receber?')),
+  app.indexOf('Você vai Retirar ou Receber ?'),
+  app.indexOf('{pickupMode ? (', app.indexOf('Você vai Retirar ou Receber ?')),
 );
 
-test('checkout: 3 caixas em uma linha também no celular', () => {
-  assert.match(checkoutBlock, /grid grid-cols-3/);
-  assert.doesNotMatch(checkoutBlock, /grid-cols-1/);
-  for (const mode of ['flash', 'scheduled', 'pickup']) {
+test('checkout: título maior/destacado e 2 caixas em uma linha no celular', () => {
+  assert.match(app, /text-base sm:text-lg font-extrabold[^>]*>\s*Você vai Retirar ou Receber \?/);
+  assert.doesNotMatch(app, /Como deseja receber\?/);
+  assert.match(checkoutBlock, /grid grid-cols-2/);
+  assert.doesNotMatch(checkoutBlock, /grid-cols-1|grid-cols-3/);
+  for (const mode of ['flash', 'pickup']) {
     assert.match(checkoutBlock, new RegExp(`handleSelectDeliveryMode\\('${mode}'\\)`));
     assert.match(checkoutBlock, new RegExp(`aria-pressed=\\{deliveryMode === '${mode}'\\}`));
   }
 });
 
-test('checkout: regras e textos essenciais preservados nas caixas', () => {
+test('checkout: sem agendada; regras e local de retirada nas caixas', () => {
+  assert.doesNotMatch(checkoutBlock, /[Aa]gendada|scheduled/);
   assert.match(checkoutBlock, /a partir de R\$ 5,00/);
-  assert.match(checkoutBlock, /grátis até 1 km/);
-  assert.match(checkoutBlock, /sem taxa de entrega/);
-  // Agendada desligada: indisponível e não selecionável.
-  assert.match(checkoutBlock, /disabled=\{loadingCep \|\| scheduledUnavailable\}/);
-  assert.match(checkoutBlock, /Indisponível no momento/);
+  assert.match(checkoutBlock, /Condomínio Bosque Tropical · sem taxa de entrega/);
+  // Botão Local de Retirada com o link que o Luan mandou.
+  assert.match(app, /https:\/\/maps\.app\.goo\.gl\/L7UogDXRbxsNtcvz6/);
+  assert.match(app, /Local de Retirada/);
 });
 
-test('encomenda: flash e retirada em 2 caixas lado a lado', () => {
+test('vitrine/painel/meta: nenhuma menção à agendada para o cliente', () => {
+  assert.doesNotMatch(normalize, /Entrega agendada|frete GRÁTIS até 1 km/i);
+  assert.doesNotMatch(indexHtml, /agendada/i);
+  assert.doesNotMatch(panel, /Entrega agendada (DISPONÍVEL|INDISPONÍVEL)|Desligar entrega agendada|Ligar entrega agendada/);
+  assert.match(normalize, /Entrega Flash ou Retirada/);
+  assert.match(normalize, /Condomínio Bosque Tropical/);
+});
+
+test('encomenda: título igual, 2 caixas e Local de Retirada', () => {
   const block = encomenda.slice(
-    encomenda.indexOf('Entrega flash ou retirada'),
+    encomenda.indexOf('Você vai Retirar ou Receber ?'),
     encomenda.indexOf("fulfillment === 'flash' ? ("),
   );
+  assert.match(encomenda, /text-base sm:text-lg font-extrabold[^>]*>Você vai Retirar ou Receber \?<\/h3>/);
   assert.match(block, /grid grid-cols-2/);
   assert.match(block, /a partir de R\$ 5,00/);
-  assert.match(block, /sem taxa de entrega/);
+  assert.match(block, /Condomínio Bosque Tropical · sem taxa de entrega/);
+  assert.match(encomenda, /https:\/\/maps\.app\.goo\.gl\/L7UogDXRbxsNtcvz6/);
+  assert.match(encomenda, /Local de Retirada/);
+});
+
+test('PC: coluna esquerda agrupada, sem o vazio da grade do checkout', () => {
+  assert.match(app, /space-y-4 lg:space-y-6 lg:col-start-1 min-w-0/);
+  assert.match(app, /lg:grid lg:grid-cols-\[minmax\(0,1fr\)_24rem\]/);
 });

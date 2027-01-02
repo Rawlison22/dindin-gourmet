@@ -29,7 +29,6 @@ import {
   Share2,
   Star,
   Tag,
-  Calendar,
   Zap,
   Menu,
   Volume2,
@@ -55,13 +54,10 @@ import type { User } from 'firebase/auth';
 import { auth, firebaseReady } from './firebase';
 import { subscribeProducts } from './services/productService';
 import {
-  addDaysToDateStr,
   calculateShippingByCep,
   feeForMode,
   formatBRL,
   formatKm,
-  getAvailableNightSlots,
-  getFortalezaTodayInfo,
   isValidWhatsappBR,
   addressQuoteKey,
   clearedAddressErrors,
@@ -71,7 +67,6 @@ import {
   maskCep,
   maskWhatsappBR,
   matchesSearch,
-  NIGHT_DELIVERY_SLOTS,
   parseMoneyBR,
   whatsappDigits,
   type ShippingResult,
@@ -1013,22 +1008,11 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
     };
   }, [saveAllowed]);
 
-  // Frete, Modalidade (Flash moto / Agendada noite / Retirada), Cupom e Checkout
+  // Frete, Modalidade (Flash moto / Retirada — agendada removida em
+  // 2027-01-02 a pedido do Luan), Cupom e Checkout
   const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>('flash');
   const pickupMode = deliveryMode === 'pickup';
-  // Interruptor do painel: dono desligou a entrega agendada (ele é quem
-  // entrega à noite). Flash e retirada seguem normais.
-  const scheduledUnavailable = storeSettings.scheduledDeliveryEnabled === false;
-  const deliveryBanner = homeDeliveryBanner(!scheduledUnavailable);
-  const [scheduledDate, setScheduledDate] = useState<string>(() => {
-    const { dateStr } = getFortalezaTodayInfo();
-    return getAvailableNightSlots(dateStr).length > 0 ? dateStr : addDaysToDateStr(dateStr, 1);
-  });
-  const [scheduledTime, setScheduledTime] = useState<string>(() => {
-    const { dateStr } = getFortalezaTodayInfo();
-    const todaySlots = getAvailableNightSlots(dateStr);
-    return todaySlots[0] || NIGHT_DELIVERY_SLOTS[0];
-  });
+  const deliveryBanner = homeDeliveryBanner();
   const [shippingQuote, setShippingQuote] = useState<ShippingResult | null>(null);
   const [deliveryFee, setDeliveryFee] = useState<number>(0);
   const [loadingCep, setLoadingCep] = useState<boolean>(false);
@@ -1729,16 +1713,6 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
   }, [appliedCoupon, subtotal, effectiveShippingFee, paymentMethod]);
   const total = Math.max(0, subtotal + effectiveShippingFee - computedCouponDiscount);
 
-  const nowMinute = Math.floor(now / 60_000);
-  const availableNightSlots = useMemo(
-    () => getAvailableNightSlots(scheduledDate),
-    // Revalida conforme o relógio anda: slot que passou some da lista (N14).
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [scheduledDate, nowMinute]
-  );
-  const fortalezaToday = getFortalezaTodayInfo().dateStr;
-  const maxScheduleDate = addDaysToDateStr(fortalezaToday, 14);
-
   const clearFieldError = (field: string) =>
     setFieldErrors((prev) => {
       if (!prev[field]) return prev;
@@ -1800,7 +1774,7 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
   };
 
   const handleSelectDeliveryMode = (mode: DeliveryMode) => {
-    if (mode === 'scheduled' && scheduledUnavailable) return;
+    if (mode === 'scheduled') return;
     if (mode === deliveryMode) return;
     setDeliveryMode(mode);
     setCepError('');
@@ -1823,16 +1797,6 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
     } else {
       invalidateQuote();
     }
-    if (mode === 'scheduled') {
-      const slots = getAvailableNightSlots(scheduledDate);
-      if (slots.length === 0) {
-        const tomorrow = addDaysToDateStr(fortalezaToday, 1);
-        setScheduledDate(tomorrow);
-        setScheduledTime(NIGHT_DELIVERY_SLOTS[0]);
-      } else if (!slots.includes(scheduledTime)) {
-        setScheduledTime(slots[0]);
-      }
-    }
     if (
       mode === 'pickup' &&
       appliedCoupon &&
@@ -1845,19 +1809,6 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
       setCouponError('Cupom de frete removido porque você selecionou retirada no local.');
     }
   };
-
-  // Se a loja desligar a agendada com ela já selecionada, volta para a
-  // Flash (reaproveitando a cotação do mesmo endereço) e avisa — nunca
-  // conclui como agendada. O servidor também recusa, por segurança.
-  useEffect(() => {
-    if (scheduledUnavailable && deliveryMode === 'scheduled') {
-      handleSelectDeliveryMode('flash');
-      setCheckoutError(
-        'A entrega agendada está indisponível no momento. Escolha a Entrega Flash ou a retirada no local.'
-      );
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scheduledUnavailable, deliveryMode]);
 
   // Cálculo de Frete (exige número da casa/apto antes de calcular distância no mapa)
   const handleCalculateCep = async () => {
@@ -1875,7 +1826,7 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
       invalidateQuote();
       return;
     }
-    const mode = deliveryMode === 'scheduled' ? 'scheduled' : 'flash';
+    const mode = 'flash';
     const snapshot = currentAddressKey();
     const previousQuote = shippingQuote;
     const previousKey = quoteAddressKeyRef.current;
@@ -2181,23 +2132,6 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
       return;
     }
 
-    if (deliveryMode === 'scheduled' && scheduledUnavailable) {
-      setCheckoutError(
-        'A entrega agendada está indisponível no momento. Escolha a Entrega Flash ou a retirada no local, ou fale com a loja.'
-      );
-      return;
-    }
-    if (deliveryMode === 'scheduled') {
-      // Revalida com o relógio atual: slot que passou é recusado (N14).
-      const freshSlots = getAvailableNightSlots(scheduledDate);
-      if (!scheduledDate || !freshSlots.includes(scheduledTime)) {
-        setCheckoutError(
-          'Esse horário de entrega já passou ou não está mais disponível. Escolha outro dia/horário noturno (a partir das 19:00) acima.'
-        );
-        return;
-      }
-    }
-
     if (cartProblem.ok === false) {
       setCheckoutError(cartProblem.message);
       return;
@@ -2213,8 +2147,6 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
     const payloadWithoutId = buildCheckoutPayload({
       profile,
       deliveryMode,
-      scheduledDate,
-      scheduledTime,
       items: cart.map((i) => ({ productId: i.product.id, quantity: i.quantity })),
       deliveryFee,
       distanceKm: shippingQuote?.distanceKm ?? profile.distanceKm,
@@ -2982,8 +2914,7 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
           </div>
         )}
 
-        {/* Banner Promocional Frete 1 km — segue o interruptor da agendada:
-            desligada, nada de anunciar frete grátis da agendada. */}
+        {/* Banner: só Entrega Flash e Retirada (agendada removida). */}
         <div className="bg-gradient-to-r from-amber-100 to-orange-100 border border-orange-200 rounded-3xl p-3.5 sm:p-4 lg:p-7 flex items-center justify-between gap-3 lg:gap-8 shadow-sm hover:shadow-md transition-shadow duration-300">
           <div className="min-w-0 flex-1">
             <span className="inline-block bg-orange-500 text-white text-[10px] font-bold uppercase px-2.5 py-0.5 rounded-full mb-1">
@@ -3331,8 +3262,12 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
           </div>
         ) : (
           <form onSubmit={handleCheckout} onKeyDown={handleCheckoutKeyDown} noValidate className="checkout-form space-y-4 lg:space-y-0 lg:grid lg:grid-cols-[minmax(0,1fr)_24rem] lg:items-start lg:gap-6">
+            {/* Coluna esquerda agrupada: sem isso a grade do PC alinhava o
+                2º card pela altura do resumo (1ª linha) e abria um vazio
+                enorme entre o carrinho e a identificação (print do Luan). */}
+            <div className="space-y-4 lg:space-y-6 lg:col-start-1 min-w-0">
             {/* Lista de Itens */}
-            <div className="bg-white rounded-3xl p-4 lg:p-6 shadow-sm border border-slate-100 space-y-3 lg:col-start-1 lg:mb-6">
+            <div className="bg-white rounded-3xl p-4 lg:p-6 shadow-sm border border-slate-100 space-y-3">
               {cart.map((item) => (
                 <div
                   key={item.product.id}
@@ -3395,7 +3330,7 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
             </div>
 
             {/* Dados do Cliente e Entrega */}
-            <div className="bg-white rounded-3xl p-4 lg:p-6 shadow-sm border border-slate-100 space-y-3 lg:col-start-1 lg:mb-6">
+            <div className="bg-white rounded-3xl p-4 lg:p-6 shadow-sm border border-slate-100 space-y-3">
               <h3 className="font-bold text-sm text-slate-800 flex items-center gap-1.5">
                 <MapPin className="w-4 h-4 text-rose-500" />{' '}
                 {pickupMode ? 'Identificação para Retirada' : 'Entrega & Identificação Rápida'}
@@ -3457,52 +3392,30 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
                 </div>
               </div>
 
-              {/* Opção de modalidade: Flash (Moto), Agendada (Noite) ou Retirada.
-                  Grade em UMA linha (3 caixas lado a lado) também no celular —
-                  em lista o pessoal se confundia (pedido do Luan, 2027-01-02). */}
-              <div className="space-y-1.5">
-                <p className="text-xs font-bold text-slate-700">Como deseja receber?</p>
-                <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
+              {/* Opção de modalidade: Flash (Moto) ou Retirada, em grade de
+                  UMA linha (2 caixas lado a lado) também no celular — em
+                  lista o pessoal se confundia (pedido do Luan, 2027-01-02).
+                  Agendada removida de tudo no mesmo pedido. */}
+              <div className="space-y-2">
+                <p className="text-base sm:text-lg font-extrabold text-slate-800">
+                  Você vai Retirar ou Receber ?
+                </p>
+                <div className="grid grid-cols-2 gap-2 sm:gap-3">
                   <button
                     type="button"
                     disabled={loadingCep}
                     aria-pressed={deliveryMode === 'flash'}
                     onClick={() => handleSelectDeliveryMode('flash')}
-                    className={`py-2.5 px-2 sm:px-3 rounded-2xl border-2 text-left transition-all flex flex-col items-start justify-start gap-1 h-full ${
+                    className={`py-3 px-3 rounded-2xl border-2 text-left transition-all flex flex-col items-start justify-start gap-1 h-full ${
                       deliveryMode === 'flash'
                         ? 'border-amber-500 bg-amber-50 text-amber-900 shadow-sm ring-2 ring-amber-200'
                         : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
                     }`}
                   >
-                    <Zap className="w-5 h-5 text-amber-500 shrink-0" />
-                    <span className="text-[11px] sm:text-xs font-extrabold leading-tight">Entrega Flash (Moto)</span>
-                    <span className="text-[10px] leading-tight opacity-85">
-                      {scheduledUnavailable
-                        ? 'Qualquer hora · a partir de R$ 5,00'
-                        : 'Qualquer hora · a partir de R$ 5,00 (taxa da agendada + R$ 5,00)'}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={loadingCep || scheduledUnavailable}
-                    aria-disabled={scheduledUnavailable}
-                    aria-pressed={deliveryMode === 'scheduled'}
-                    onClick={() => handleSelectDeliveryMode('scheduled')}
-                    className={`py-2.5 px-2 sm:px-3 rounded-2xl border-2 text-left transition-all flex flex-col items-start justify-start gap-1 h-full ${
-                      scheduledUnavailable
-                        ? 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed opacity-70'
-                        : deliveryMode === 'scheduled'
-                          ? 'border-rose-500 bg-rose-50 text-rose-800 shadow-sm ring-2 ring-rose-200'
-                          : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
-                    }`}
-                  >
-                    <Calendar className="w-5 h-5 text-rose-500 shrink-0" />
-                    <span className="text-[11px] sm:text-xs font-extrabold leading-tight">Entrega Agendada</span>
-                    <span className="text-[10px] leading-tight opacity-85">
-                      {scheduledUnavailable
-                        ? 'Indisponível no momento. Fale com a loja.'
-                        : 'Noite a partir das 19h · grátis até 1 km, depois R$ 2,00/km'}
+                    <Zap className="w-6 h-6 text-amber-500 shrink-0" />
+                    <span className="text-sm font-extrabold leading-tight">Entrega Flash (Moto)</span>
+                    <span className="text-[11px] leading-tight opacity-85">
+                      Receber em casa · qualquer hora · a partir de R$ 5,00
                     </span>
                   </button>
 
@@ -3511,16 +3424,16 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
                     disabled={loadingCep}
                     aria-pressed={deliveryMode === 'pickup'}
                     onClick={() => handleSelectDeliveryMode('pickup')}
-                    className={`py-2.5 px-2 sm:px-3 rounded-2xl border-2 text-left transition-all flex flex-col items-start justify-start gap-1 h-full ${
+                    className={`py-3 px-3 rounded-2xl border-2 text-left transition-all flex flex-col items-start justify-start gap-1 h-full ${
                       deliveryMode === 'pickup'
                         ? 'border-emerald-500 bg-emerald-50 text-emerald-800 shadow-sm ring-2 ring-emerald-200'
                         : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
                     }`}
                   >
-                    <Store className="w-5 h-5 text-emerald-600 shrink-0" />
-                    <span className="text-[11px] sm:text-xs font-extrabold leading-tight">Retirada</span>
-                    <span className="text-[10px] leading-tight opacity-85">
-                      Bosque Tropical · sem taxa de entrega
+                    <Store className="w-6 h-6 text-emerald-600 shrink-0" />
+                    <span className="text-sm font-extrabold leading-tight">Retirada</span>
+                    <span className="text-[11px] leading-tight opacity-85">
+                      Condomínio Bosque Tropical · sem taxa de entrega
                     </span>
                   </button>
                 </div>
@@ -3535,64 +3448,22 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
                     <span className="font-extrabold text-emerald-700">SEM TAXA</span>
                   </div>
                   <p className="text-xs text-emerald-700">
-                    Cond. Bosque Tropical, Muçumago, João Pessoa/PB. Apenas nome e WhatsApp são obrigatórios.
+                    Retire na portaria do <strong>Condomínio Bosque Tropical</strong>, Muçumago,
+                    João Pessoa/PB. Apenas nome e WhatsApp são obrigatórios.
                   </p>
+                  <a
+                    href="https://maps.app.goo.gl/L7UogDXRbxsNtcvz6"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3.5 py-2 rounded-full transition-colors"
+                  >
+                    <MapPin className="w-3.5 h-3.5" />
+                    Local de Retirada
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
                 </div>
               ) : (
                 <>
-                  {/* Agendamento de dia e horário noturno (>= 19h) */}
-                  {deliveryMode === 'scheduled' && (
-                    <div className="bg-rose-50 border border-rose-200 rounded-2xl p-3 space-y-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-extrabold text-rose-800 flex items-center gap-1.5">
-                          <Calendar className="w-4 h-4 shrink-0" />
-                          <span>Escolha o dia e horário da entrega (à noite, a partir das 19h)</span>
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        <div className="min-w-0">
-                          <label htmlFor="checkout-scheduled-date" className="block text-[11px] font-bold text-rose-700 mb-1">Dia da entrega</label>
-                          <input
-                            id="checkout-scheduled-date"
-                            type="date"
-                            min={fortalezaToday}
-                            max={maxScheduleDate}
-                            value={scheduledDate}
-                            onChange={(e) => {
-                              const nextDate = e.target.value;
-                              setScheduledDate(nextDate);
-                              const nextSlots = getAvailableNightSlots(nextDate);
-                              if (nextSlots.length > 0 && !nextSlots.includes(scheduledTime)) {
-                                setScheduledTime(nextSlots[0]);
-                              }
-                            }}
-                            className="checkout-date-input w-full min-w-0 max-w-full bg-white border border-rose-200 rounded-xl pl-3 pr-1 py-2 text-sm text-slate-800 focus:outline-none focus:border-rose-400"
-                          />
-                        </div>
-                        <div className="min-w-0">
-                          <label className="block text-[11px] font-bold text-rose-700 mb-1">Horário (a partir das 19h)</label>
-                          {availableNightSlots.length > 0 ? (
-                            <select
-                              value={scheduledTime}
-                              onChange={(e) => setScheduledTime(e.target.value)}
-                              className="w-full bg-white border border-rose-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-rose-400"
-                            >
-                              {availableNightSlots.map((slot) => (
-                                <option key={slot} value={slot}>
-                                  {slot} (Entrega própria)
-                                </option>
-                              ))}
-                            </select>
-                          ) : (
-                            <p className="text-[11px] font-semibold text-rose-700 bg-white border border-rose-200 rounded-xl px-3 py-2">
-                              Horários de hoje encerrados. Selecione outro dia.
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
                   {/* CEP + número + endereço editável (pré-preenchido pelo CEP) */}
                   <div className="space-y-2">
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -3861,9 +3732,7 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
                             deliveryMode === 'flash' ? 'text-amber-900' : 'text-emerald-700'
                           }`}
                         >
-                          {deliveryMode === 'scheduled' && deliveryFee === 0
-                            ? 'FRETE GRÁTIS'
-                            : `Taxa: ${formatBRL(deliveryFee)}`}
+                          {`Taxa: ${formatBRL(deliveryFee)}`}
                         </span>
                       </div>
                       <p
@@ -3875,29 +3744,9 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
                         {profile.complement ? ` (${profile.complement})` : ''} — {profile.neighborhood} - {profile.city}
                       </p>
 
-                      {deliveryMode === 'flash' && shippingQuote && (
+                      {shippingQuote && (
                         <p className="pt-1 border-t border-amber-200/80 text-[11px] font-semibold text-amber-900">
-                          ⚡ Entrega Flash de moto a qualquer hora.{' '}
-                          <span className="font-normal opacity-85">
-                            {scheduledUnavailable ? (
-                              'A entrega agendada está indisponível no momento.'
-                            ) : (
-                              <>
-                                Na entrega agendada (noite, a partir das 19h) sai{' '}
-                                {shippingQuote.normalFee === 0
-                                  ? 'grátis (até 1 km)'
-                                  : formatBRL(shippingQuote.normalFee)}
-                                .
-                              </>
-                            )}
-                          </span>
-                        </p>
-                      )}
-
-                      {deliveryMode === 'scheduled' && (
-                        <p className="pt-1 border-t border-emerald-200/80 text-[11px] font-semibold text-emerald-800">
-                          📅 Entrega agendada para{' '}
-                          {scheduledDate.split('-').reverse().join('/')} às {scheduledTime}.
+                          ⚡ Entrega Flash de moto a qualquer hora.
                         </p>
                       )}
 
@@ -3921,7 +3770,7 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
             </div>
 
             {/* Forma de Pagamento (InfinitePay Pix & Cartão + Dinheiro) */}
-            <div className="bg-white rounded-3xl p-4 lg:p-6 shadow-sm border border-slate-100 space-y-3 lg:col-start-1 lg:mb-6">
+            <div className="bg-white rounded-3xl p-4 lg:p-6 shadow-sm border border-slate-100 space-y-3">
               <h3 className="font-bold text-sm text-slate-800 flex items-center gap-1.5">
                 <ShieldCheck className="w-4 h-4 text-rose-500" /> Pagamento
               </h3>
@@ -4022,7 +3871,7 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
             )}
 
             {/* Cupom de Desconto */}
-            <div className="bg-white rounded-3xl p-4 lg:p-6 shadow-sm border border-slate-100 space-y-2 lg:col-start-1 lg:mb-6">
+            <div className="bg-white rounded-3xl p-4 lg:p-6 shadow-sm border border-slate-100 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="font-bold text-sm text-slate-800 flex items-center gap-1.5">
                   <Tag className="w-4 h-4 text-rose-500" /> Cupom de desconto
@@ -4137,6 +3986,8 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
               </p>
             )}
 
+            </div>
+
             {/* Resumo Final */}
             <div className="bg-white rounded-3xl p-4 lg:p-6 shadow-sm border border-slate-100 space-y-2 lg:col-start-2 lg:row-start-1 lg:sticky lg:top-48">
               <div className="flex justify-between text-xs text-slate-500">
@@ -4150,12 +4001,8 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
                   {pickupMode
                     ? 'Modalidade: Retirada no local'
                     : shippingPending
-                      ? deliveryMode === 'scheduled'
-                        ? `Entrega Agendada (${scheduledDate.split('-').reverse().join('/')} ${scheduledTime})`
-                        : 'Entrega Flash Moto'
-                      : deliveryMode === 'scheduled'
-                        ? `Entrega Agendada (${formatKm(shippingQuote?.distanceKm ?? profile.distanceKm)} · ${scheduledDate.split('-').reverse().join('/')} ${scheduledTime})`
-                        : `Entrega Flash Moto (${formatKm(shippingQuote?.distanceKm ?? profile.distanceKm)})`}
+                      ? 'Entrega Flash Moto'
+                      : `Entrega Flash Moto (${formatKm(shippingQuote?.distanceKm ?? profile.distanceKm)})`}
                 </span>
                 <span className="shrink-0 font-semibold">
                   {pickupMode
@@ -4164,9 +4011,7 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
                       ? 'a calcular'
                       : appliedCoupon?.type === 'free_shipping'
                         ? 'Grátis (cupom)'
-                        : deliveryMode === 'scheduled' && effectiveShippingFee === 0
-                          ? 'Grátis'
-                          : formatBRL(effectiveShippingFee)}
+                        : formatBRL(effectiveShippingFee)}
                 </span>
               </div>
               {computedCouponDiscount > 0 && appliedCoupon?.type !== 'free_shipping' && (
@@ -4184,6 +4029,19 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
                 <span>{shippingPending ? 'Total parcial (sem frete)' : 'Total a Pagar'}</span>
                 <span className="text-rose-600 selectable-text">{formatBRL(total)}</span>
               </div>
+              {pickupMode && (
+                <p className="text-[11px] text-slate-500">
+                  Retire na portaria do <strong>Condomínio Bosque Tropical</strong>.{' '}
+                  <a
+                    href="https://maps.app.goo.gl/L7UogDXRbxsNtcvz6"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-bold text-emerald-700 underline"
+                  >
+                    Local de Retirada
+                  </a>
+                </p>
+              )}
               {shippingPending && (
                 <p className="text-[11px] text-slate-500">
                   O frete ainda não foi calculado: toque em Calcular Frete para ver o total final

@@ -552,7 +552,7 @@ export function shippingPricing(distanceKm, deliveryMode, { durationSec = null, 
     distanceKm,
     normalFee,
     flashFee,
-    fee: deliveryMode === 'flash' ? flashFee : normalFee,
+    fee: flashFee,
     durationMin,
     staticDurationMin,
     extraMin,
@@ -665,7 +665,7 @@ export async function calculateShippingOnServer(input) {
   const opts = typeof input === 'object' && input !== null ? input : { cep: input };
   const cleanCep = String(opts.cep || '').replace(/\D/g, '').slice(0, 8);
   const houseNumber = String(opts.number || '').trim().slice(0, 30);
-  const deliveryMode = opts.deliveryMode === 'scheduled' ? 'scheduled' : 'flash';
+  const deliveryMode = 'flash'; // agendada removida (2027-01-02): cotação é sempre Flash
 
   if (cleanCep.length !== 8) {
     return { ok: false, error: 'invalid_cep', message: 'CEP inválido. Digite os 8 números.' };

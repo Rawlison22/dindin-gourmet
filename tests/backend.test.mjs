@@ -134,12 +134,12 @@ test('troco: vazio ok, valor numérico parseado, texto recusado', () => {
   assert.equal(parseChangeForCents('-50').ok, false);
 });
 
-test('frete grátis até 1 km só na agendada; Flash sempre cobra', () => {
-  assert.equal(shippingPricing(0.5, 'scheduled').fee, 0);
-  assert.equal(shippingPricing(1, 'scheduled').fee, 0);
+test('Flash sempre cobra (mínimo R$ 5); modo antigo não ganha frete grátis', () => {
+  assert.equal(shippingPricing(0.5, 'scheduled').fee, 5);
+  assert.equal(shippingPricing(1, 'scheduled').fee, 5);
   assert.equal(shippingPricing(0.5, 'flash').fee, 5);
   assert.equal(shippingPricing(0, 'flash').fee, 5);
-  assert.equal(shippingPricing(3, 'scheduled').fee, 4); // (3-1)*2
+  assert.equal(shippingPricing(3, 'scheduled').fee, 9); // legado = preço Flash
   assert.equal(shippingPricing(3, 'flash').fee, 9); // 4 + base 5
 });
 

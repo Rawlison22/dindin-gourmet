@@ -812,7 +812,7 @@ export function EncomendaPage({
           </section>
 
           <section className={sectionCls}>
-            <h3 className={sectionTitleCls}>Entrega flash ou retirada</h3>
+            <h3 className="text-base sm:text-lg font-extrabold text-slate-800 dark:text-slate-100">Você vai Retirar ou Receber ?</h3>
             {/* Caixas lado a lado em uma linha, igual ao checkout normal */}
             <div className="grid grid-cols-2 gap-2">
               <button type="button" aria-pressed={fulfillment === 'flash'} onClick={() => { setFulfillment('flash'); setError(''); }} className={optionCls(fulfillment === 'flash') + ' text-left flex flex-col items-start gap-1 h-full' + (fulfillment === 'flash' ? ' border-2 ring-2 ring-fuchsia-200 dark:ring-fuchsia-800' : '')}>
@@ -821,7 +821,7 @@ export function EncomendaPage({
               </button>
               <button type="button" aria-pressed={fulfillment === 'pickup'} onClick={() => { setFulfillment('pickup'); setError(''); }} className={optionCls(fulfillment === 'pickup') + ' text-left flex flex-col items-start gap-1 h-full' + (fulfillment === 'pickup' ? ' border-2 ring-2 ring-fuchsia-200 dark:ring-fuchsia-800' : '')}>
                 <span>🏪 Retirada no local</span>
-                <span className="text-[11px] font-semibold leading-tight opacity-80">Bosque Tropical · sem taxa de entrega</span>
+                <span className="text-[11px] font-semibold leading-tight opacity-80">Condomínio Bosque Tropical · sem taxa de entrega</span>
               </button>
             </div>
             {fulfillment === 'flash' ? (
@@ -938,7 +938,20 @@ export function EncomendaPage({
                 </div>
               </div>
             ) : (
-              <p className="text-xs text-slate-500 dark:text-slate-400">Retirada na portaria do Cond. Bosque Tropical, Muçumago — combine o horário com a loja. Sem taxa de entrega.</p>
+              <div className="space-y-2">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Retirada na portaria do <strong>Condomínio Bosque Tropical</strong>, Muçumago —
+                  combine o horário com a loja. Sem taxa de entrega.
+                </p>
+                <a
+                  href="https://maps.app.goo.gl/L7UogDXRbxsNtcvz6"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3.5 py-2 rounded-full transition-colors"
+                >
+                  📍 Local de Retirada
+                </a>
+              </div>
             )}
             <div>
               <label htmlFor="enc-notes" className={labelCls}>Observações (opcional)</label>

@@ -12,7 +12,7 @@ import { processOrder } from './_notify.js';
 import { placeEncomenda } from './_encomenda.js';
 import { consumeAlertQuota, sendAdminNewOrderPush, sendLowStockPush } from './_push.js';
 import { getVerifiedGuestId, newGuestId, sessionCookieHeader } from './_session.js';
-import { calculateShippingOnServer, validateScheduledWindow } from './_shipping.js';
+import { calculateShippingOnServer } from './_shipping.js';
 import {
   MAX_CASH_ITEMS,
   MAX_ORDER_LINES,
@@ -594,7 +594,7 @@ export default async function handler(req, res) {
       ]);
     }
 
-    // Conferência de frete e modalidade no servidor (Flash moto, Agendada noite ou Retirada)
+    // Conferência de frete e modalidade no servidor (Flash moto ou Retirada)
     let orderPayload = rawBody;
     const rawMode = rawBody?.deliveryMode || rawBody?.customer?.deliveryMode;
     const isPickup = Boolean(rawBody?.pickup || rawBody?.customer?.pickup || rawMode === 'pickup');
@@ -610,22 +610,15 @@ export default async function handler(req, res) {
 
     if (!isPickup) {
       if (deliveryMode === 'scheduled') {
-        const sched = validateScheduledWindow(
-          rawBody?.scheduledDate || rawBody?.customer?.scheduledDate,
-          rawBody?.scheduledTime || rawBody?.customer?.scheduledTime
-        );
-        if (!sched.ok) {
-          return res.status(400).json({ error: sched.error, code: 'invalid_schedule' });
-        }
-        orderPayload = {
-          ...orderPayload,
-          deliveryMode: 'scheduled',
-          scheduledDate: sched.scheduledDate,
-          scheduledTime: sched.scheduledTime,
-        };
-      } else {
-        orderPayload = { ...orderPayload, deliveryMode: 'flash' };
+        // Agendada removida (2027-01-02): página antiga em cache não cria
+        // pedido novo nesse modo.
+        return res.status(400).json({
+          error:
+            'Essa forma de entrega não está mais disponível. Escolha a Entrega Flash ou a retirada no local.',
+          code: 'scheduled_unavailable',
+        });
       }
+      orderPayload = { ...orderPayload, deliveryMode: 'flash' };
 
       if (!rawBody?.customer?.cep) {
         return res.status(400).json({
@@ -670,8 +663,6 @@ export default async function handler(req, res) {
           neighborhood: ship.neighborhood,
           city: ship.city,
           distanceKm: ship.distanceKm,
-          ...(orderPayload.scheduledDate ? { scheduledDate: orderPayload.scheduledDate } : {}),
-          ...(orderPayload.scheduledTime ? { scheduledTime: orderPayload.scheduledTime } : {}),
         },
       };
     } else {
