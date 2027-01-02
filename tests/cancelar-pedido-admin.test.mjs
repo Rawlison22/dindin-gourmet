@@ -317,13 +317,13 @@ test('modal de cancelar avisa reembolso quando o pedido está pago', () => {
   assert.match(adminSource, /REEMBOLSADO ao cliente/);
 });
 
-test('banner da página inicial: só Flash e Retirada, sem agendada', () => {
+test('vitrine sem banner grande de frete: só faixinha curtinha (2027-01-02)', () => {
+  // Luan pediu pra tirar a mensagem inicial grande com a moto animada —
+  // escondia os dindins. Fica só a frase dele, bem menorzinha.
   const banner = homeDeliveryBanner();
-  assert.match(banner.badge, /Entrega Flash ou Retirada/);
-  assert.match(banner.title, /Condomínio Bosque Tropical/);
-  assert.match(banner.detail, /sempre cobra, a partir de R\$ 5,00/);
-  assert.match(banner.detail, /Retirada no local sem taxa/);
-  assert.doesNotMatch(`${banner.badge} ${banner.title} ${banner.detail}`, /agendada|GRÁTIS/i);
+  assert.equal(banner.title, 'Receba seu dindin geladinho na hora');
+  assert.doesNotMatch(banner.title, /agendada|GRÁTIS|frete/i);
   assert.match(appSource, /const deliveryBanner = homeDeliveryBanner\(\)/);
   assert.match(appSource, /\{deliveryBanner\.title\}/);
+  assert.doesNotMatch(appSource, /animate-moto-ride|animate-road-dash/);
 });

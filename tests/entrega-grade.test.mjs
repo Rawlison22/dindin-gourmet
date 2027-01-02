@@ -44,8 +44,9 @@ test('vitrine/painel/meta: nenhuma menção à agendada para o cliente', () => {
   assert.doesNotMatch(normalize, /Entrega agendada|frete GRÁTIS até 1 km/i);
   assert.doesNotMatch(indexHtml, /agendada/i);
   assert.doesNotMatch(panel, /Entrega agendada (DISPONÍVEL|INDISPONÍVEL)|Desligar entrega agendada|Ligar entrega agendada/);
-  assert.match(normalize, /Entrega Flash ou Retirada/);
-  assert.match(normalize, /Condomínio Bosque Tropical/);
+  // Banner grande de frete removido (2027-01-02): só a faixinha curtinha.
+  assert.match(normalize, /Receba seu dindin geladinho na hora/);
+  assert.doesNotMatch(app, /animate-moto-ride|animate-road-dash/);
 });
 
 test('encomenda: título igual, 2 caixas e Local de Retirada', () => {

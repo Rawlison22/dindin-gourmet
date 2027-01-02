@@ -25,12 +25,11 @@ test('desktop: checkout em coluna única centralizada, resumo no final', () => {
 });
 
 test('regras da loja preservadas no layout novo', () => {
-  // Textos do banner moram em homeDeliveryBanner (normalize.ts): só Flash
-  // e Retirada (agendada removida em 2027-01-02); o App só renderiza.
+  // Faixinha da vitrine (2027-01-02): banner grande de frete com moto
+  // animada removido a pedido do Luan; frase curtinha em homeDeliveryBanner.
   const normalize = readFileSync(new URL('../src/normalize.ts', import.meta.url), 'utf8');
-  assert.match(normalize, /Entrega Flash ou Retirada/);
+  assert.match(normalize, /Receba seu dindin geladinho na hora/);
   assert.doesNotMatch(normalize, /Entrega agendada/);
-  assert.match(normalize, /a partir de R\$ 5,00/);
-  assert.match(normalize, /Muçumago, João Pessoa\/PB/);
   assert.match(app, /\{deliveryBanner\.title\}/);
+  assert.doesNotMatch(app, /animate-moto-ride|animate-road-dash/);
 });

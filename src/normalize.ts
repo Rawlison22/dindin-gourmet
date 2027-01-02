@@ -766,18 +766,14 @@ export function storeClosedOverlayVisible(
   return !adminEntry && settings.open === false;
 }
 
-// Banner da página inicial (2027-01-02): só Entrega Flash e Retirada —
-// a modalidade antiga foi removida de tudo a pedido do Luan, então nada
-// de anunciar frete grátis dela na vitrine.
+// Faixinha da página inicial (2027-01-02): o Luan pediu pra tirar o
+// banner grande de frete/retirada com a moto animada — ocupava a vitrine
+// e escondia os dindins. Fica só esta frase curtinha, redação dele. As
+// regras (Flash a partir de R$ 5,00, retirada sem taxa) seguem no checkout.
 export function homeDeliveryBanner(): {
-  badge: string;
   title: string;
-  detail: string;
 } {
   return {
-    badge: 'Entrega Flash ou Retirada',
-    title: 'Receba de moto ou retire no Condomínio Bosque Tropical (Muçumago, João Pessoa/PB)',
-    detail:
-      'Entrega Flash de moto (qualquer hora) sempre cobra, a partir de R$ 5,00. Retirada no local sem taxa de entrega.',
+    title: 'Receba seu dindin geladinho na hora',
   };
 }
