@@ -61,7 +61,15 @@ test('encomenda: título igual, 2 caixas e Local de Retirada', () => {
   assert.match(encomenda, /Local de Retirada/);
 });
 
-test('PC: coluna esquerda agrupada, sem o vazio da grade do checkout', () => {
-  assert.match(app, /space-y-4 lg:space-y-6 lg:col-start-1 min-w-0/);
-  assert.match(app, /lg:grid lg:grid-cols-\[minmax\(0,1fr\)_24rem\]/);
+test('PC: checkout em coluna única centralizada, resumo no final da lista', () => {
+  // Pedido do Luan (2027-01-02): pagamento/resumo NÃO na direita;
+  // fluxo em uma coluna só também no desktop, largura confortável.
+  assert.match(app, /checkout-form space-y-4 lg:space-y-6 w-full lg:max-w-3xl lg:mx-auto/);
+  assert.doesNotMatch(app, /lg:grid-cols-\[minmax\(0,1fr\)_24rem\]|lg:col-start-2|lg:sticky/);
+  // Ordem no DOM: carrinho → entrega → pagamento → resumo/finalizar.
+  const order = ['Seu Carrinho', 'Você vai Retirar ou Receber ?', '> Pagamento', '{/* Resumo Final */}'].map(
+    (marker) => app.indexOf(marker),
+  );
+  assert.ok(order.every((pos) => pos >= 0));
+  assert.deepEqual([...order].sort((a, b) => a - b), order);
 });

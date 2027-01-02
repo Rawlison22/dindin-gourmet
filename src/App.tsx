@@ -3246,7 +3246,7 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
         style={tabSlideStyle('cart')}
         className={tabSlideClass('cart', 'space-y-4')}
       >
-        <h2 className="font-extrabold text-lg text-slate-800 flex items-center gap-2">
+        <h2 className="font-extrabold text-lg text-slate-800 flex items-center gap-2 w-full lg:max-w-3xl lg:mx-auto">
           <ShoppingBag className="w-5 h-5 text-rose-500" /> Seu Carrinho
         </h2>
 
@@ -3261,11 +3261,12 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
             </button>
           </div>
         ) : (
-          <form onSubmit={handleCheckout} onKeyDown={handleCheckoutKeyDown} noValidate className="checkout-form space-y-4 lg:space-y-0 lg:grid lg:grid-cols-[minmax(0,1fr)_24rem] lg:items-start lg:gap-6">
-            {/* Coluna esquerda agrupada: sem isso a grade do PC alinhava o
-                2º card pela altura do resumo (1ª linha) e abria um vazio
-                enorme entre o carrinho e a identificação (print do Luan). */}
-            <div className="space-y-4 lg:space-y-6 lg:col-start-1 min-w-0">
+          <form onSubmit={handleCheckout} onKeyDown={handleCheckoutKeyDown} noValidate className="checkout-form space-y-4 lg:space-y-6 w-full lg:max-w-3xl lg:mx-auto">
+            {/* Coluna única também no PC (pedido do Luan, 2027-01-02):
+                carrinho → entrega/identificação → pagamento → cupom →
+                resumo/total/finalizar no final da lista, sem coluna
+                lateral flutuando à direita. */}
+            <div className="space-y-4 lg:space-y-6 min-w-0">
             {/* Lista de Itens */}
             <div className="bg-white rounded-3xl p-4 lg:p-6 shadow-sm border border-slate-100 space-y-3">
               {cart.map((item) => (
@@ -3989,7 +3990,7 @@ export function App({ adminEntry = false }: { adminEntry?: boolean } = {}) {
             </div>
 
             {/* Resumo Final */}
-            <div className="bg-white rounded-3xl p-4 lg:p-6 shadow-sm border border-slate-100 space-y-2 lg:col-start-2 lg:row-start-1 lg:sticky lg:top-48">
+            <div className="bg-white rounded-3xl p-4 lg:p-6 shadow-sm border border-slate-100 space-y-2">
               <div className="flex justify-between text-xs text-slate-500">
                 <span>
                   {`Subtotal (${totalItems} ${totalItems === 1 ? 'item' : 'itens'})`}

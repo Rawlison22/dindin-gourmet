@@ -438,6 +438,42 @@ async function geocodeWithNominatim(queryText, expected, budget) {
   return validated;
 }
 
+// Último recurso (relato do Luan, 2027-01-02): rua real que não existe no
+// OSM (Photon/Nominatim) — ex.: Rua Susana Carreira Câmara de Mendonça,
+// 58066-074, Muçumagro — e o Google não confirmou/indisponível. A
+// AwesomeAPI devolve coordenadas do trecho do CEP; só aceitamos com CEP
+// idêntico e rua/cidade/UF conferindo com o endereço oficial do CEP, na
+// região da loja. É nível de trecho da rua, não do número — por isso só
+// entra depois de Google/Photon/Nominatim falharem.
+export function validateAwesomeCepResult(data, expected) {
+  const lat = Number(data?.lat);
+  const lon = Number(data?.lng);
+  if (!isWithinRegion(lat, lon)) return null;
+  const cep = String(data?.cep || '').replace(/\D/g, '');
+  if (cep !== String(expected.cep || '').replace(/\D/g, '')) return null;
+  if (!cityMatches(expected.city, data?.city)) return null;
+  if (!ufMatches(expected.uf, data?.state)) return null;
+  if (!streetMatches(expected.street, data?.address)) return null;
+  return { lat, lon, precise: false };
+}
+
+async function geocodeWithAwesomeCep(expected, budget) {
+  const cleanCep = String(expected.cep || '').replace(/\D/g, '');
+  if (cleanCep.length !== 8) return null;
+  const cacheKey = `awesomecep:${cleanCep}`;
+  const cached = cacheGet(geocodeCache, cacheKey);
+  if (cached) return cached;
+  const { ok, data } = await fetchJsonWithBudget(
+    `https://cep.awesomeapi.com.br/json/${cleanCep}`,
+    {},
+    budget
+  );
+  if (!ok || !data) return null;
+  const validated = validateAwesomeCepResult(data, expected);
+  if (validated) cacheSet(geocodeCache, cacheKey, validated, 6 * 60 * 60 * 1000);
+  return validated;
+}
+
 function parseGoogleDurationSeconds(value) {
   if (typeof value !== 'string') return null;
   const match = value.match(/^(\d+(?:\.\d+)?)s$/);
@@ -756,7 +792,8 @@ export async function calculateShippingOnServer(input) {
   const destCoords =
     (await geocodeWithGoogleMaps(query, expected, budget)) ||
     (await geocodeWithPhoton(query, expected, budget)) ||
-    (await geocodeWithNominatim(query, expected, budget));
+    (await geocodeWithNominatim(query, expected, budget)) ||
+    (await geocodeWithAwesomeCep(expected, budget));
 
   if (!destCoords) {
     return {
