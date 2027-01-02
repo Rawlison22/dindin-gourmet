@@ -29,7 +29,13 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(fetch(request));
 });
 
-// Recebe a notificação push mesmo com o app/navegador fechado
+// Recebe a notificação push mesmo com o app/navegador fechado.
+// Aviso velho NÃO dispara: o servidor carimba sentAt + maxAgeMs em todo
+// push e usa TTL curto, então o serviço de push descarta o que venceu
+// com o aparelho fechado. Se mesmo assim algo atrasado chegar (ou um
+// aviso antigo, de antes do carimbo, que ficou na fila do serviço),
+// descarta em silêncio — abrir o site não pode despejar notificações
+// de dias atrás de uma vez. A tela/contadores atualizam sozinhos.
 self.addEventListener('push', (event) => {
   let data = {
     title: 'Dindins Gourmet | Sonho Realizado',
@@ -45,6 +51,11 @@ self.addEventListener('push', (event) => {
       data.body = event.data.text();
     }
   }
+
+  const sentAt = Number(data.sentAt);
+  const maxAgeMs = Number(data.maxAgeMs);
+  if (!Number.isFinite(sentAt) || sentAt <= 0) return; // fila antiga, sem carimbo
+  if (Number.isFinite(maxAgeMs) && maxAgeMs > 0 && Date.now() - sentAt > maxAgeMs) return;
 
   event.waitUntil(
     self.registration.showNotification(data.title, {

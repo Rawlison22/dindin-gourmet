@@ -66,6 +66,30 @@ export function shouldPlayNotificationSound(enabled: boolean): boolean {
   return enabled === true;
 }
 
+// Janela do alerta sonoro de pedido novo no painel: só pedido criado
+// agora há pouco faz barulho. Ao abrir o painel num aparelho que ficou
+// dias sem abrir, a lista carrega com pedidos antigos — isso atualiza a
+// tela/contadores em silêncio, sem despejar alerta de coisa velha.
+export const NEW_ORDER_ALERT_WINDOW_MS = 10 * 60 * 1000;
+
+// Decisão pura (testável): toca só se apareceu pedido que não estava na
+// lista anterior E ele foi criado dentro da janela. Primeira carga
+// (previousIds null) nunca toca.
+export function shouldAlertNewOrders(
+  previousIds: ReadonlySet<string> | null,
+  orders: ReadonlyArray<{ id: string; createdAtTimestamp?: number }>,
+  now: number = Date.now()
+): boolean {
+  if (!previousIds) return false;
+  return orders.some((order) => {
+    if (previousIds.has(order.id)) return false;
+    const createdAt = Number(order.createdAtTimestamp || 0);
+    if (!Number.isFinite(createdAt) || createdAt <= 0) return false;
+    const age = now - createdAt;
+    return age >= -60_000 && age <= NEW_ORDER_ALERT_WINDOW_MS;
+  });
+}
+
 // Toca o som personalizado. Se o arquivo falhar (rede/cache), cai para o
 // apito antigo via WebAudio para o alerta não ficar mudo.
 export function playNotificationSound(
